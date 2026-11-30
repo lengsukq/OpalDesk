@@ -1,0 +1,12 @@
+# Workspace build environment.
+# Cap rustc parallelism: this box is 8-core/16GB; unbounded -j8 peaks past
+# available RAM when several agents build simultaneously (observed OOM kill).
+[build]
+jobs = 4
+
+# bindgen (used by ffmpeg-sys-next / xkbcommon) cannot resolve glibc's
+# `#include_next <limits.h>` chain without gcc's own header directory in the
+# search path. The gcc-15 path below is machine-specific; on CI the equivalent
+# value is computed from `gcc -dumpversion` in .github/workflows/linux-client.yml.
+[env]
+BINDGEN_EXTRA_CLANG_ARGS = "-I/usr/include/x86_64-linux-gnu -I/usr/lib/gcc/x86_64-linux-gnu/15/include"

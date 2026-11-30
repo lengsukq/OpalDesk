@@ -52,3 +52,6 @@ scripts/watch-ci.sh
 
 # Local project-level skills
 .agents/skills/
+
+# Local ZCode session workspace
+.zcode/

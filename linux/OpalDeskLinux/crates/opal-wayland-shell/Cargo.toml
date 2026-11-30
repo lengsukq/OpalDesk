@@ -1,0 +1,15 @@
+[package]
+name = "opal-wayland-shell"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Native Wayland window shell & low-latency present loop for the OpalDesk Linux client (owner: agent W)."
+
+# Allowed dependency set: docs/LINUX_AGENT_TASK_SPLIT.md §5.4 (wayland-protocols
+# added as an explicitly-reported small family dependency: xdg-decoration needs
+# "unstable", fractional-scale-v1 needs "staging", everything needs "client").
+[dependencies]
+opal-contract = { path = "../opal-contract" }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+smithay-client-toolkit = "0.19"
