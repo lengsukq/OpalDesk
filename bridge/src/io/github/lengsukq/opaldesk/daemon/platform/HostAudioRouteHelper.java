@@ -4,6 +4,8 @@ import io.github.lengsukq.opaldesk.daemon.util.AtomicFiles;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.Collections;
@@ -66,6 +68,11 @@ public final class HostAudioRouteHelper {
     private volatile File backupFile;
     private volatile boolean forcePhoneSpeakerActive = false;
     private volatile boolean routeModified = false;
+    private static final int PENDING_STRATEGY = 1;
+    private static final int PENDING_FORCE_USE = 2;
+    private static final int PENDING_BOTH = PENDING_STRATEGY | PENDING_FORCE_USE;
+    private static final int LEGACY_UNKNOWN = -1;
+    private int pendingRouteMask = 0;
 
     public HostAudioRouteHelper() {
         this(new ReflectionAudioRouteBackend(), null);
@@ -94,9 +101,22 @@ public final class HostAudioRouteHelper {
     public synchronized boolean recoverFromPreviousCrashIfNeeded() {
         File file = backupFile;
         if (file == null || !file.isFile()) return false;
+        // A journal from a previous process represents a possibly modified route.
+        routeModified = true;
+        pendingRouteMask = LEGACY_UNKNOWN;
+        try {
+            for (String line : Files.readAllLines(file.toPath(), StandardCharsets.UTF_8)) {
+                if (line.startsWith("pendingRouteMask=")) {
+                    int mask = Integer.parseInt(line.substring("pendingRouteMask=".length()).trim());
+                    if (mask > 0 && mask <= PENDING_BOTH) pendingRouteMask = mask;
+                }
+            }
+        } catch (IOException | NumberFormatException e) {
+            System.err.println("OPALDESK_AUDIO_BACKUP_READ_WARN");
+        }
         RouteResult res = applyForcePhoneSpeaker(false, false);
         System.out.println("OPALDESK_AUDIO_ROUTE_RECOVERED method=" + res.method + " ok=" + res.ok);
-        return true;
+        return res.ok;
     }
 
     public boolean isForcePhoneSpeakerActive() {
@@ -135,6 +155,9 @@ public final class HostAudioRouteHelper {
     synchronized RouteResult applyForcePhoneSpeaker(boolean enabled, boolean isReapply) {
         String suffix = isReapply ? "_reapply" : "";
         if (enabled) {
+            int priorMask = pendingRouteMask;
+            // Write intent before changing either independent global routing API.
+            pendingRouteMask = PENDING_BOTH;
             writeDirtyBackupLocked();
             boolean strategyOk = safeCall("setPreferredSpeakerForMediaStrategy",
                     backend::setPreferredSpeakerForMediaStrategy);
@@ -152,11 +175,17 @@ public final class HostAudioRouteHelper {
             }
             boolean ok = strategyOk || forceUseOk || fallbackOk;
             String method = formatEnableMethod(strategyOk, forceUseOk, fallbackOk) + suffix;
-            forcePhoneSpeakerActive = true;
+            forcePhoneSpeakerActive = ok;
+            pendingRouteMask = priorMask == LEGACY_UNKNOWN ? LEGACY_UNKNOWN : priorMask
+                    | (strategyOk ? PENDING_STRATEGY : 0)
+                    | ((forceUseOk || fallbackOk) ? PENDING_FORCE_USE : 0);
             if (ok) {
                 routeModified = true;
+                writeDirtyBackupLocked();
             } else if (!routeModified) {
                 deleteBackupQuietlyLocked();
+            } else {
+                writeDirtyBackupLocked();
             }
             logRoute(true, method, ok);
             return new RouteResult(true, method, ok);
@@ -165,11 +194,30 @@ public final class HostAudioRouteHelper {
                     backend::clearPreferredDevicesForMediaStrategy);
             boolean forceCleared = safeCall("setForceUse(FOR_MEDIA,FORCE_NONE)",
                     () -> backend.setAudioSystemForceUse(FOR_MEDIA, FORCE_NONE));
-            boolean ok = strategyCleared || forceCleared;
+            boolean ok;
+            if (pendingRouteMask > 0) {
+                if (strategyCleared) pendingRouteMask &= ~PENDING_STRATEGY;
+                if (forceCleared) pendingRouteMask &= ~PENDING_FORCE_USE;
+                ok = pendingRouteMask == 0;
+            } else {
+                // Old releases did not record which hidden API succeeded. Keep the
+                // legacy best-effort migration path for ROMs supporting only one API.
+                ok = strategyCleared || forceCleared;
+                if (pendingRouteMask == LEGACY_UNKNOWN && strategyCleared != forceCleared) {
+                    System.err.println("OPALDESK_AUDIO_LEGACY_RESTORE_PARTIAL_UNVERIFIED");
+                }
+            }
             String method = formatRestoreMethod(strategyCleared, forceCleared);
             forcePhoneSpeakerActive = false;
-            routeModified = false;
-            deleteBackupQuietlyLocked();
+            // Do not discard recovery evidence when both restore APIs fail.
+            // A later shutdown/reconnect must be able to retry.
+            if (ok) {
+                pendingRouteMask = 0;
+                routeModified = false;
+                deleteBackupQuietlyLocked();
+            } else if (routeModified) {
+                writeDirtyBackupLocked();
+            }
             logRoute(false, method, ok);
             return new RouteResult(false, method, ok);
         }
@@ -179,7 +227,8 @@ public final class HostAudioRouteHelper {
         File file = backupFile;
         if (file == null) return;
         try {
-            AtomicFiles.writeAtomicUtf8(file, "forcePhoneSpeaker=1\n", AtomicFiles.MODE_OWNER_RW);
+            AtomicFiles.writeAtomicUtf8(file, "forcePhoneSpeaker=1\npendingRouteMask="
+                    + pendingRouteMask + "\n", AtomicFiles.MODE_OWNER_RW);
         } catch (IOException e) {
             System.err.println("OPALDESK_AUDIO_BACKUP_SAVE_WARN: " + e.getMessage());
         }

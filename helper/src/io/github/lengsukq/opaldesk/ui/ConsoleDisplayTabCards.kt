@@ -110,6 +110,7 @@ internal fun ConsoleExternalDisplayCard(
             selectedIndex = projectionMode.coerceIn(AppPrefs.PROJECTION_MODE_AUTO, AppPrefs.PROJECTION_MODE_PRESENTATION),
             onSelect = { mode -> AppPrefs.setExternalProjectionMode(ctx, mode) },
         )
+        WiredStabilityCompatibilitySetting()
 
         Spacer(Modifier.height(12.dp))
         WiredDisplayRotationOptions()

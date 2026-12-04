@@ -178,7 +178,8 @@ public final class ExternalMouseRouter {
             }
             resyncBindings();
             if (prevPhysicalExt != hasPhysicalExternalDisplay()) notifyExternalImeContextChanged();
-            if (!localDesktopPinned) services.restoreDefaultDisplayTopFocus();
+            if (services != null && !localDesktopPinned && !remoteDesktopActive
+                    && !hasPhysicalExternalDisplay()) services.restoreDefaultDisplayTopFocus();
         }
     }
 
@@ -291,8 +292,9 @@ public final class ExternalMouseRouter {
         if (targetMode == BridgeProtocol.MOUSE_TARGET_UNPIN_LOCAL_DISPLAY0) {
             localDesktopPinned = false;
             int bound = resyncBindings(false);
-            if (services != null && MouseRoutingPolicy.shouldRestoreDefaultDisplayFocusOnLocalExit(
-                    false, getBoundDisplayId(), false)) {
+            if (services != null && !hasPhysicalExternalDisplay()
+                    && MouseRoutingPolicy.shouldRestoreDefaultDisplayFocusOnLocalExit(
+                    false, getBoundDisplayId(), remoteDesktopActive)) {
                 services.restoreDefaultDisplayTopFocus();
             }
             return bound;

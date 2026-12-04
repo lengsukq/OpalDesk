@@ -176,6 +176,13 @@ class BridgeService : Service() {
             isPresentationCapable: Boolean = true,
             userInitiated: Boolean = true,
         ) {
+            val dm = activeInstance?.displayManager ?: ctx.getSystemService(DisplayManager::class.java)
+            if (displayId <= Display.DEFAULT_DISPLAY ||
+                runCatching { dm?.getDisplay(displayId)?.isValid != true }.getOrDefault(true)
+            ) {
+                OpalLogStore.w("OpalExtDesktop", "Ignoring stale external displayId=$displayId")
+                return
+            }
             val activeSession = ExternalTrackpadBridge.sessionFlow.value
             if (!userInitiated && activeSession.isPhysicalActive && activeSession.displayId == displayId) {
                 OpalLogStore.i(
@@ -199,7 +206,9 @@ class BridgeService : Service() {
             val preferPresentation = isPresentationCapable && (
                 forcePresentation || ExternalAutoLaunchState.stabilityTracker.shouldPreferPresentation(
                     transport = transport,
-                    projectionModePref = AppPrefs.getExternalProjectionMode(ctx),
+                    projectionModePref = if (transport == ExternalDisplayTransport.WIRED &&
+                        AppPrefs.isWiredStabilityCompatibilityEnabled(ctx)
+                    ) AppPrefs.PROJECTION_MODE_PRESENTATION else AppPrefs.getExternalProjectionMode(ctx),
                     isPresentationCapable = isPresentationCapable,
                     displayFlags = displayFlags,
                 )
@@ -229,6 +238,9 @@ class BridgeService : Service() {
                                 "OpalExtDesktop",
                                 "Cancelled fallback launch for user-dismissed displayId=$displayId",
                             )
+                            return@launchExternalDesktopOnDisplayAsync
+                        }
+                        if (runCatching { dm?.getDisplay(displayId)?.isValid != true }.getOrDefault(true)) {
                             return@launchExternalDesktopOnDisplayAsync
                         }
                         intent.putExtra(ExternalDesktopActivity.EXTRA_SHELL_LAUNCHED, true)
@@ -398,11 +410,16 @@ class BridgeService : Service() {
     private var mediaRouterRegistered = false
     private var screenWakeReceiverRegistered = false
     private var pendingWiredAddScanRunnable: Runnable? = null
+    private var wiredScanBurstStartMs: Long = -1L
 
     private fun scheduleDebouncedExternalDisplayAutoScan() {
+        if (sUserStopping || activeInstance !== this) return
+        val now = android.os.SystemClock.uptimeMillis()
+        if (pendingWiredAddScanRunnable == null) wiredScanBurstStartMs = now
         pendingWiredAddScanRunnable?.let { handler.removeCallbacks(it) }
         val task = Runnable {
             pendingWiredAddScanRunnable = null
+            wiredScanBurstStartMs = -1L
             if (!sUserStopping && activeInstance === this) {
                 scanExternalDisplays(autoLaunchNew = true)
             }
@@ -410,7 +427,10 @@ class BridgeService : Service() {
         pendingWiredAddScanRunnable = task
         handler.postDelayed(
             task,
-            io.github.lengsukq.opaldesk.external.ExternalDisplayStabilityTracker.WIRED_DISPLAY_SETTLE_DEBOUNCE_MS,
+            minOf(
+                io.github.lengsukq.opaldesk.external.ExternalDisplayStabilityTracker.WIRED_DISPLAY_SETTLE_DEBOUNCE_MS,
+                (1500L - (now - wiredScanBurstStartMs)).coerceAtLeast(0L),
+            ),
         )
     }
 
@@ -423,18 +443,19 @@ class BridgeService : Service() {
             io.github.lengsukq.opaldesk.notifications.OpalCallControlBridge.syncEnabledState(this)
             io.github.lengsukq.opaldesk.cast.BleNearbyService.syncEnabledState(this)
             scanExternalDisplays(autoLaunchNew = false)
+            if (pendingWiredAddScanRunnable != null) scheduleDebouncedExternalDisplayAutoScan()
         }
     }
 
     @Suppress("DEPRECATION")
     private val mediaRouterCallback = object : MediaRouter.SimpleCallback() {
         override fun onRoutePresentationDisplayChanged(router: MediaRouter?, info: MediaRouter.RouteInfo?) {
-            handler.post { scanExternalDisplays(autoLaunchNew = true) }
+            handler.post { scheduleDebouncedExternalDisplayAutoScan() }
         }
 
         override fun onRouteSelected(router: MediaRouter?, type: Int, info: MediaRouter.RouteInfo?) {
             if ((type and MediaRouter.ROUTE_TYPE_LIVE_VIDEO) != 0) {
-                handler.post { scanExternalDisplays(autoLaunchNew = true) }
+                handler.post { scheduleDebouncedExternalDisplayAutoScan() }
             }
         }
 
@@ -476,6 +497,9 @@ class BridgeService : Service() {
             val name = runCatching { displayManager?.getDisplay(displayId)?.name }.getOrNull()
             if (ExternalDisplayPolicy.isInternalOpalDisplayName(name)) return
             scanExternalDisplays(autoLaunchNew = false)
+            if (displayId > Display.DEFAULT_DISPLAY && pendingWiredAddScanRunnable != null) {
+                scheduleDebouncedExternalDisplayAutoScan()
+            }
         }
     }
 
@@ -559,7 +583,7 @@ class BridgeService : Service() {
         val hasRemoteCast = BridgeClient.remoteStatusFlow.value.connected
         OpalLogStore.i(
             "Service",
-            "App task swiped from Recents -> restoring Display 0 mouse focus (ext=$hasPhysicalExternal, cast=$hasRemoteCast)",
+            "App task swiped from Recents -> reconcile mouse focus (ext=$hasPhysicalExternal, cast=$hasRemoteCast)",
         )
         BridgeClient.onHostTaskRemoved(hasPhysicalExternal = hasPhysicalExternal)
         if (BridgeServiceLifecyclePolicy.shouldStopSelfOnTaskRemoved(hasPhysicalExternal, hasRemoteCast)) {
@@ -740,12 +764,18 @@ class BridgeService : Service() {
                     restoreNativeIfUnset = false,
                 ),
             )
-            BridgeClient.dispatchSlotResolutionAction(
-                targetDisplayId = primary.displayId,
-                action = action,
-                slotId = activeSlot.id,
-                reason = "external_connect",
-            )
+            if (primary.transport == ExternalDisplayTransport.WIRED &&
+                AppPrefs.isWiredStabilityCompatibilityEnabled(this)
+            ) {
+                OpalLogStore.i("Slots", "Skipped automatic wired resolution override in compatibility mode")
+            } else {
+                BridgeClient.dispatchSlotResolutionAction(
+                    targetDisplayId = primary.displayId,
+                    action = action,
+                    slotId = activeSlot.id,
+                    reason = "external_connect",
+                )
+            }
             if (ExternalAutoLaunchState.tracker.shouldAutoProject(primary.displayId, autoExternalEnabled)) {
                 projectToExternalDisplay(this, primary.displayId, primary.transport, primary.isPresentationCapable)
             }

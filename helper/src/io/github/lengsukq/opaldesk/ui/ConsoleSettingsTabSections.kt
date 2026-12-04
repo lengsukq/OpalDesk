@@ -294,19 +294,7 @@ internal fun ConsoleAudioMediaCard(
             },
         )
         Spacer(Modifier.height(8.dp))
-        OpalSwitchRow(
-            title = stringResource(R.string.settings_force_phone_speaker_title),
-            subtitle = stringResource(R.string.settings_force_phone_speaker_sub),
-            checked = forcePhoneSpeaker,
-            onCheckedChange = { enabled ->
-                BridgeClient.setForcePhoneSpeakerAsync(ctx, enabled) {
-                    val msg = ctx.getString(
-                        if (enabled) R.string.settings_force_phone_speaker_toast_on else R.string.settings_force_phone_speaker_toast_off,
-                    )
-                    Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
-                }
-            },
-        )
+        HostAudioPreferenceSelector()
         Spacer(Modifier.height(8.dp))
         OpalSwitchRow(
             title = stringResource(R.string.settings_mic_title),
@@ -408,6 +396,7 @@ internal fun ConsoleEngineLowLevelCard(
                 BridgeClient.updateCompositorConfigAsync(inputBackendMode = mode)
             },
         )
+        StylusCompatibilitySetting()
 
         Spacer(Modifier.height(14.dp))
         OpalText(

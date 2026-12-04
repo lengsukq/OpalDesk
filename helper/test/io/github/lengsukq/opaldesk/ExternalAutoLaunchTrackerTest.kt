@@ -7,6 +7,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ExternalAutoLaunchTrackerTest {
+    @Test
+    fun unrelatedVirtualDisplayRemovalDoesNotInvalidatePhysicalLaunch() {
+        val tracker = ExternalAutoLaunchTracker()
+        val token = tracker.beginLaunch(22, false)
+        tracker.onDisplayRemoved(99)
+        assertTrue(tracker.isLaunchTokenActive(22, token))
+        assertFalse(tracker.isLaunchTokenActive(99, token))
+        tracker.onNoPrimaryExternalDisplay()
+        assertTrue(tracker.isLaunchTokenActive(22, token))
+        assertEquals(-1L, tracker.beginLaunch(22, false))
+        tracker.onDisplayRemoved(22)
+        assertFalse(tracker.isLaunchTokenActive(22, token))
+        assertTrue(tracker.shouldAutoProject(22, true))
+    }
 
     @Test
     fun `user dismissal suppresses subsequent auto-projection and invalidates in-flight tokens until display removed`() {

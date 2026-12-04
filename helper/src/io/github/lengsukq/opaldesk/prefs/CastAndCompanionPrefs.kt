@@ -32,6 +32,7 @@ internal object CastAndCompanionPrefs {
     private const val KEY_REMOTE_CAMERA_ENABLED = "remote_camera_mapping_enabled_v1"
     private const val KEY_AUDIO_ROUTE_MODE = "audio_route_mode_v2"
     private const val KEY_FORCE_PHONE_SPEAKER = "force_phone_speaker_v1"
+    private const val KEY_PREFER_LOCAL_AUDIO = "prefer_local_audio_compat_v1"
     private const val KEY_USB_TETHER_CAST_ENABLED = "usb_tether_cast_enabled_v1"
     private const val KEY_CALL_CONTROL_SYNC_ENABLED = "call_control_sync_enabled_v1"
     private const val KEY_BLE_NEARBY_ENABLED = "ble_nearby_enabled_v1"
@@ -66,6 +67,8 @@ internal object CastAndCompanionPrefs {
 
     private val _forcePhoneSpeakerFlow = MutableStateFlow(false)
     val forcePhoneSpeakerFlow: StateFlow<Boolean> = _forcePhoneSpeakerFlow.asStateFlow()
+    private val _preferLocalAudioFlow = MutableStateFlow(false)
+    val preferLocalAudioFlow: StateFlow<Boolean> = _preferLocalAudioFlow.asStateFlow()
 
     private val _usbTetherCastEnabledFlow = MutableStateFlow(false)
     val usbTetherCastEnabledFlow: StateFlow<Boolean> = _usbTetherCastEnabledFlow.asStateFlow()
@@ -99,6 +102,7 @@ internal object CastAndCompanionPrefs {
             BridgeProtocol.AudioRoute.SPLIT_BY_APP,
         )
         _forcePhoneSpeakerFlow.value = p.getBoolean(KEY_FORCE_PHONE_SPEAKER, false)
+        _preferLocalAudioFlow.value = p.getBoolean(KEY_PREFER_LOCAL_AUDIO, false)
         _usbTetherCastEnabledFlow.value = p.getBoolean(KEY_USB_TETHER_CAST_ENABLED, false)
         _callControlSyncEnabledFlow.value = p.getBoolean(KEY_CALL_CONTROL_SYNC_ENABLED, false)
         _bleNearbyEnabledFlow.value = p.getBoolean(KEY_BLE_NEARBY_ENABLED, false)
@@ -188,6 +192,11 @@ internal object CastAndCompanionPrefs {
     fun setForcePhoneSpeakerEnabled(ctx: Context?, enabled: Boolean) {
         AppPrefs.sharedPrefs(ctx)?.edit()?.putBoolean(KEY_FORCE_PHONE_SPEAKER, enabled)?.apply()
         _forcePhoneSpeakerFlow.value = enabled
+    }
+
+    fun setPreferLocalAudio(ctx: Context?, enabled: Boolean) {
+        AppPrefs.sharedPrefs(ctx)?.edit()?.putBoolean(KEY_PREFER_LOCAL_AUDIO, enabled)?.apply()
+        _preferLocalAudioFlow.value = enabled
     }
 
     fun isAutoBlackoutOnCast(ctx: Context?): Boolean {

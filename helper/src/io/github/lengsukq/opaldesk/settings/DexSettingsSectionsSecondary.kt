@@ -34,6 +34,8 @@ import io.github.lengsukq.opaldesk.ui.OpalPalette
 import io.github.lengsukq.opaldesk.ui.OpalSegmentedRow
 import io.github.lengsukq.opaldesk.ui.OpalStatusBadge
 import io.github.lengsukq.opaldesk.ui.OpalSwitchRow
+import io.github.lengsukq.opaldesk.ui.HostAudioPreferenceSelector
+import io.github.lengsukq.opaldesk.ui.StylusCompatibilitySetting
 import io.github.lengsukq.opaldesk.ui.OpalText
 import io.github.lengsukq.opaldesk.update.AppUpdateManager
 import java.util.Locale
@@ -58,24 +60,7 @@ internal fun DexAudioSettingsSection(
     DexSettingsGroupCard(
         title = if (isZh) "音频输出与投屏" else "Audio Output",
     ) {
-        OpalSwitchRow(
-            title = if (isZh) "全部用本机播放" else "Force Phone Speaker",
-            subtitle = if (isZh) "便携屏无音响时强制本机发声" else "Play all audio on phone speaker",
-            checked = forcePhoneSpeaker,
-            onCheckedChange = { enabled ->
-                bridge.setForcePhoneSpeakerAsync(ctx, enabled) {
-                    Toast.makeText(
-                        ctx,
-                        if (enabled) {
-                            if (isZh) "已开启全部用本机播放" else "Phone speaker playback enabled"
-                        } else {
-                            if (isZh) "已恢复默认音频输出路由" else "Default audio routing restored"
-                        },
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                }
-            },
-        )
+        HostAudioPreferenceSelector()
         DexSettingsDivider()
         OpalText(
             text = if (isZh) "投屏音频分流模式" else "Cast Audio Routing Mode",
@@ -401,6 +386,7 @@ internal fun DexWindowsSettingsSection(
                 bridge.updateCompositorConfigAsync(inputBackendMode = mode)
             },
         )
+        StylusCompatibilitySetting()
     }
 
     // 2. App Drawer & Quick Maintenance

@@ -195,6 +195,10 @@ public final class OpalDeskDaemon implements Runnable {
         this.mouseRouter.setExternalImeContextListener(() -> bgExec.execute(() -> {
             syncWindowImePolicy();
             helperBridge.pushRemoteStateChanged();
+            if (services != null && !config.shuttingDown && config.isPreferLocalAudio()
+                    && !mouseRouter.hasPhysicalExternalDisplay()) {
+                services.restoreHostAudioRouteOnShutdown();
+            }
             if (services != null && services.isHostScreenOff()
                     && !mouseRouter.hasPhysicalExternalDisplay()
                     && !remoteBridge.hasAnyActiveSession()) {
@@ -204,10 +208,12 @@ public final class OpalDeskDaemon implements Runnable {
         this.mouseRouter.setExternalDisplayAddedListener(() -> {
             if (services == null || !config.isForcePhoneSpeaker()) return;
             mainHandler.postDelayed(() -> bgExec.execute(() -> {
-                if (!config.shuttingDown && config.isForcePhoneSpeaker()) services.setForcePhoneSpeaker(true);
+                if (!config.shuttingDown && config.isForcePhoneSpeaker()
+                        && mouseRouter.hasPhysicalExternalDisplay()) services.setForcePhoneSpeaker(true, config.isPreferLocalAudio());
             }), 350L);
             mainHandler.postDelayed(() -> bgExec.execute(() -> {
-                if (!config.shuttingDown && config.isForcePhoneSpeaker()) services.reapplyForcePhoneSpeakerIfEnabled();
+                if (!config.shuttingDown && config.isForcePhoneSpeaker()
+                        && mouseRouter.hasPhysicalExternalDisplay()) services.reapplyForcePhoneSpeakerIfEnabled();
             }), 1000L);
         });
         this.displayDriver.setAllSurfacesDetachedListener(() -> {
@@ -371,6 +377,14 @@ public final class OpalDeskDaemon implements Runnable {
             services.recoverHostBlackoutFromPreviousCrash();
             services.recoverHostAudioRouteFromPreviousCrash();
             services.recoverExternalDisplayOverridesFromPreviousCrash();
+            services.observeHostAudioDevices(mainHandler, () -> {
+                if (!config.shuttingDown) bgExec.execute(() -> {
+                    if (!config.shuttingDown && config.isForcePhoneSpeaker() && config.isPreferLocalAudio()
+                            && mouseRouter.hasPhysicalExternalDisplay()) {
+                        services.setForcePhoneSpeaker(true, true);
+                    }
+                });
+            });
         }
         syncWindowImePolicy();
         remoteBridge.start();
@@ -665,6 +679,7 @@ public final class OpalDeskDaemon implements Runnable {
         try {
             if (services != null) {
                 services.clearAllForcedExternalDisplaySizes();
+                services.stopObservingHostAudioDevices();
                 services.restoreHostAudioRouteOnShutdown();
                 services.restoreDefaultDisplayTopFocus();
             }

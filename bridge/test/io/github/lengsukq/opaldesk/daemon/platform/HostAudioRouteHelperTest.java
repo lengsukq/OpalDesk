@@ -179,6 +179,58 @@ public class HostAudioRouteHelperTest {
     }
 
     @Test
+    public void failedCrashRecoveryKeepsJournalForRetry() throws Exception {
+        java.io.File dir = java.nio.file.Files.createTempDirectory("opal_audio_retry").toFile();
+        java.io.File backup = new java.io.File(dir, "audio.conf");
+        FakeAudioRouteBackend backend = new FakeAudioRouteBackend();
+        HostAudioRouteHelper original = new HostAudioRouteHelper(backend, backup);
+        assertTrue(original.setForcePhoneSpeaker(true));
+        FakeAudioRouteBackend restore = new FakeAudioRouteBackend();
+        restore.strategyClearOk = false;
+        restore.forceUseOk = false;
+        HostAudioRouteHelper restarted = new HostAudioRouteHelper(restore, backup);
+        assertFalse(restarted.recoverFromPreviousCrashIfNeeded());
+        assertTrue(backup.isFile());
+        assertTrue(restarted.isRouteModified());
+        restore.strategyClearOk = true;
+        restore.forceUseOk = true;
+        assertTrue(restarted.recoverFromPreviousCrashIfNeeded());
+        assertFalse(backup.exists());
+        assertFalse(restarted.isRouteModified());
+    }
+
+    @Test
+    public void partialRestoreKeepsJournalUntilAllAppliedPathsAreCleared() throws Exception {
+        java.io.File dir = java.nio.file.Files.createTempDirectory("opal_audio_partial").toFile();
+        java.io.File backup = new java.io.File(dir, "audio.conf");
+        FakeAudioRouteBackend backend = new FakeAudioRouteBackend();
+        HostAudioRouteHelper first = new HostAudioRouteHelper(backend, backup);
+        assertTrue(first.setForcePhoneSpeaker(true));
+        backend.forceUseOk = false;
+        assertFalse(first.setForcePhoneSpeaker(false));
+        assertTrue(first.isRouteModified());
+        assertTrue(backup.isFile());
+        FakeAudioRouteBackend retry = new FakeAudioRouteBackend();
+        retry.strategyClearOk = false;
+        HostAudioRouteHelper restarted = new HostAudioRouteHelper(retry, backup);
+        assertTrue(restarted.recoverFromPreviousCrashIfNeeded());
+        assertFalse(backup.exists());
+    }
+
+    @Test
+    public void forceUseOnlyRomDoesNotRequireUnsupportedStrategyClear() throws Exception {
+        java.io.File dir = java.nio.file.Files.createTempDirectory("opal_audio_force_only").toFile();
+        java.io.File backup = new java.io.File(dir, "audio.conf");
+        FakeAudioRouteBackend backend = new FakeAudioRouteBackend();
+        backend.strategySetOk = false;
+        backend.strategyClearOk = false;
+        HostAudioRouteHelper helper = new HostAudioRouteHelper(backend, backup);
+        assertTrue(helper.setForcePhoneSpeaker(true));
+        assertTrue(helper.setForcePhoneSpeaker(false));
+        assertFalse(backup.exists());
+    }
+
+    @Test
     public void externalDisplayDeviceMaskClassification() {
         assertTrue(HostAudioRouteHelper.isExternalDisplayDeviceMask(HostAudioRouteHelper.DEVICE_OUT_AUX_DIGITAL));
         assertTrue(HostAudioRouteHelper.isExternalDisplayDeviceMask(HostAudioRouteHelper.DEVICE_OUT_HDMI_ARC));

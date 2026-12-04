@@ -24,6 +24,37 @@ internal class WindowHoverInputState {
     private val mouseHoverThrottle = AtomicReference(HoverThrottleState())
     private val stylusHoverThrottle = AtomicReference(HoverThrottleState())
     val activeStylusHover = AtomicReference<StylusHoverSnapshot?>(null)
+    private var contactDownTime = -1L
+    private var contactSource = 0
+    private var lastScrollTime = -1L
+
+    @Synchronized
+    fun resolveContactSource(actionMasked: Int, downTime: Long, candidate: Int): Int {
+        if (actionMasked == WindowStylusInputPolicy.ACTION_HOVER_ENTER ||
+            actionMasked == WindowStylusInputPolicy.ACTION_HOVER_MOVE ||
+            actionMasked == WindowStylusInputPolicy.ACTION_HOVER_EXIT ||
+            actionMasked == WindowStylusInputPolicy.ACTION_SCROLL
+        ) return candidate
+        if (actionMasked == 0 || contactDownTime != downTime || contactSource == 0) {
+            contactDownTime = downTime
+            contactSource = candidate
+        }
+        val result = contactSource
+        if (actionMasked == WindowStylusInputPolicy.ACTION_UP ||
+            actionMasked == WindowStylusInputPolicy.ACTION_CANCEL
+        ) {
+            contactDownTime = -1L
+            contactSource = 0
+        }
+        return result
+    }
+
+    @Synchronized
+    fun tryClaimScroll(eventTime: Long): Boolean {
+        if (eventTime == lastScrollTime) return false
+        lastScrollTime = eventTime
+        return true
+    }
 
     fun tryClaimHover(isStylus: Boolean, actionMasked: Int, eventTimeMs: Long): Boolean {
         val ref = if (isStylus) stylusHoverThrottle else mouseHoverThrottle
@@ -84,7 +115,8 @@ internal object WindowStylusInputPolicy {
     ): HoverThrottleState = if (actionMasked == ACTION_HOVER_MOVE) {
         HoverThrottleState(actionMasked = actionMasked, eventTimeMs = eventTimeMs, moveEventTimeMs = eventTimeMs)
     } else {
-        HoverThrottleState(actionMasked = actionMasked, eventTimeMs = eventTimeMs, moveEventTimeMs = prev.moveEventTimeMs)
+        HoverThrottleState(actionMasked = actionMasked, eventTimeMs = eventTimeMs,
+            moveEventTimeMs = if (actionMasked == ACTION_HOVER_ENTER || actionMasked == ACTION_HOVER_EXIT) -1L else prev.moveEventTimeMs)
     }
 
     fun isStylusToolType(toolType: Int): Boolean =

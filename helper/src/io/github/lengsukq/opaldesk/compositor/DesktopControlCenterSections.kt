@@ -127,6 +127,7 @@ internal fun ControlCenterQuickTab(
 
     val dndEnabled by OpalNotificationStore.doNotDisturbFlow.collectAsState()
     val forcePhoneSpeaker by AppPrefs.forcePhoneSpeakerFlow.collectAsState()
+    val preferLocalAudio by AppPrefs.preferLocalAudioFlow.collectAsState()
     val mediaSnap by OpalMediaSessionMonitor.snapshotFlow.collectAsState()
     val isMuted = mediaVolume == 0
     val imeLocalEnabled = dexImeDisplayMode == BridgeProtocol.DexImeDisplayMode.ALWAYS_LOCAL
@@ -216,7 +217,7 @@ internal fun ControlCenterQuickTab(
         }
         add(
             QuickBentoSpec(
-                title = stringResource(R.string.taskbar_cc_phone_speaker),
+                title = stringResource(if (preferLocalAudio) R.string.host_audio_policy_headsets else R.string.host_audio_policy_speaker),
                 subtitle = stringResource(if (forcePhoneSpeaker) R.string.common_enabled else R.string.common_disabled),
                 active = forcePhoneSpeaker,
                 accent = OpalPalette.AccentCyan,
@@ -225,9 +226,10 @@ internal fun ControlCenterQuickTab(
                 },
                 onClick = {
                     val next = !forcePhoneSpeaker
-                    BridgeClient.setForcePhoneSpeakerAsync(ctx, next) {
+                    BridgeClient.setForcePhoneSpeakerAsync(ctx, next) { ok ->
                         val msg = ctx.getString(
-                            if (next) R.string.settings_force_phone_speaker_toast_on
+                            if (!ok) R.string.settings_force_phone_speaker_toast_failed
+                            else if (next) R.string.settings_force_phone_speaker_toast_on
                             else R.string.settings_force_phone_speaker_toast_off,
                         )
                         Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()

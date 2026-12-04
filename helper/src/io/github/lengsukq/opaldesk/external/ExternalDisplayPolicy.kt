@@ -44,7 +44,7 @@ internal class ExternalAutoLaunchTracker {
         userInitiated: Boolean,
     ): Long {
         if (displayId <= 0) return -1L
-        if (!userInitiated && displayId == userDismissedDisplayId) return -1L
+        if (!userInitiated && (displayId == userDismissedDisplayId || displayId == lastProjectedDisplayId)) return -1L
         if (userInitiated) {
             userDismissedDisplayId = -1
         }
@@ -61,6 +61,7 @@ internal class ExternalAutoLaunchTracker {
         token >= 1L &&
             token == launchGeneration &&
             displayId > 0 &&
+            displayId == lastProjectedDisplayId &&
             displayId != userDismissedDisplayId
 
     @Synchronized
@@ -77,16 +78,17 @@ internal class ExternalAutoLaunchTracker {
     fun onDisplayRemoved(displayId: Int) {
         if (displayId == lastProjectedDisplayId) {
             lastProjectedDisplayId = -1
+            launchGeneration += 1L
         }
         if (displayId == userDismissedDisplayId) {
             userDismissedDisplayId = -1
         }
-        launchGeneration += 1L
     }
 
     @Synchronized
     fun onNoPrimaryExternalDisplay() {
-        lastProjectedDisplayId = -1
+        // A transient empty enumeration is not proof of removal. The display listener
+        // invalidates the specific launch when its actual display disappears.
     }
 
     @Synchronized

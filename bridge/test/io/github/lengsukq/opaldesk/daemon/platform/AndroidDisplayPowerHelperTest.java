@@ -235,6 +235,25 @@ public class AndroidDisplayPowerHelperTest {
     }
 
     @Test
+    public void crashRecoveryUsesWakeFallbackWithoutSurfaceControl() throws Exception {
+        java.io.File dir = java.nio.file.Files.createTempDirectory("opal_blackout_retry").toFile();
+        java.io.File backup = new java.io.File(dir, "blackout.conf");
+        java.nio.file.Files.write(backup.toPath(),
+                "active=1\nrawBrightness=180\nnormalizedBrightness=0.7\n"
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        FakeDisplayPowerBackend backend = new FakeDisplayPowerBackend();
+        backend.surfaceOnOk = false;
+        backend.scBrightOk = false;
+        AndroidDisplayPowerHelper helper = new AndroidDisplayPowerHelper(null, backend,
+                new HostScreenWakeMonitor((gen, onWake) -> {}));
+        helper.setBlackoutBackupFile(backup);
+        assertTrue(helper.recoverHostBlackoutFromPreviousCrash());
+        assertFalse(helper.isHostScreenOff());
+        assertEquals(1, backend.wakeUpCalls);
+        assertFalse(backup.exists());
+    }
+
+    @Test
     public void wakeSucceedsWithSurfaceControlAndPowerManagerWithoutShellFallback() {
         FakeDisplayPowerBackend backend = new FakeDisplayPowerBackend();
         HostScreenWakeMonitor monitor = new HostScreenWakeMonitor((gen, onWake) -> {});

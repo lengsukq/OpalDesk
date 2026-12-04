@@ -10,6 +10,7 @@ import android.hardware.display.DisplayManager;
 import android.hardware.input.InputManager;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.os.Handler;
 import android.view.Display;
 import android.view.InputEvent;
 import android.view.MotionEvent;
@@ -70,6 +71,8 @@ public final class AndroidServices {
     private final AndroidImePolicyHelper imePolicyHelper;
     private final AndroidActivityLauncher activityLauncher;
     private final HostAudioRouteHelper audioRouteHelper;
+    private final HostMediaDevicePolicy hostMediaDevicePolicy;
+    private final AndroidHostMediaDeviceBackend hostMediaDeviceBackend;
 
     public AndroidServices(
             Context context,
@@ -132,6 +135,8 @@ public final class AndroidServices {
         this.imePolicyHelper = new AndroidImePolicyHelper(this);
         this.activityLauncher = new AndroidActivityLauncher(this);
         this.audioRouteHelper = new HostAudioRouteHelper();
+        this.hostMediaDeviceBackend = new AndroidHostMediaDeviceBackend(context);
+        this.hostMediaDevicePolicy = new HostMediaDevicePolicy(hostMediaDeviceBackend);
     }
 
     public static Context createSystemContext() throws ReflectiveOperationException {
@@ -251,6 +256,8 @@ public final class AndroidServices {
     public void configureCrashRecoveryBackups(
             File audioBackupFile, File extDisplayBackupFile, File blackoutBackupFile) {
         audioRouteHelper.setBackupFile(audioBackupFile);
+        hostMediaDevicePolicy.setJournal(audioBackupFile == null ? null
+                : new File(audioBackupFile.getPath() + ".hdmi"));
         displayPowerHelper.setOverrideBackupFile(extDisplayBackupFile);
         displayPowerHelper.setBlackoutBackupFile(blackoutBackupFile);
     }
@@ -265,11 +272,44 @@ public final class AndroidServices {
 
     // ---- Host audio output route delegates ----
 
-    public boolean setForcePhoneSpeaker(boolean enabled) { return audioRouteHelper.setForcePhoneSpeaker(enabled); }
-    public boolean reapplyForcePhoneSpeakerIfEnabled() { return audioRouteHelper.reapplyIfEnabled(); }
-    public boolean isForcePhoneSpeakerActive() { return audioRouteHelper.isForcePhoneSpeakerActive(); }
-    public boolean recoverHostAudioRouteFromPreviousCrash() { return audioRouteHelper.recoverFromPreviousCrashIfNeeded(); }
-    public void restoreHostAudioRouteOnShutdown() { audioRouteHelper.restoreDefaultOnShutdown(); }
+    // Keep the historical Binder/prefs names for wire and upgrade compatibility.
+    public synchronized boolean setForcePhoneSpeaker(boolean enabled, boolean preferLocal) {
+        if (!enabled) {
+            boolean hdmi = hostMediaDevicePolicy.setEnabled(false);
+            audioRouteHelper.restoreDefaultOnShutdown();
+            return hdmi && !audioRouteHelper.isRouteModified();
+        }
+        if (preferLocal) {
+            audioRouteHelper.restoreDefaultOnShutdown();
+            if (audioRouteHelper.isRouteModified()) return false;
+            return hostMediaDevicePolicy.setEnabled(true);
+        }
+        if (!hostMediaDevicePolicy.setEnabled(false)) return false;
+        return audioRouteHelper.setForcePhoneSpeaker(true);
+    }
+    public boolean setForcePhoneSpeaker(boolean enabled) { return setForcePhoneSpeaker(enabled, false); }
+    public synchronized boolean reapplyForcePhoneSpeakerIfEnabled() {
+        return hostMediaDevicePolicy.isRequested() ? hostMediaDevicePolicy.reapplyIfEnabled()
+                : audioRouteHelper.reapplyIfEnabled();
+    }
+    public boolean isForcePhoneSpeakerActive() { return hostMediaDevicePolicy.isRequested() || audioRouteHelper.isForcePhoneSpeakerActive(); }
+    public boolean recoverHostAudioRouteFromPreviousCrash() {
+        boolean legacy = audioRouteHelper.recoverFromPreviousCrashIfNeeded();
+        boolean hdmi = hostMediaDevicePolicy.recover();
+        return legacy || hdmi;
+    }
+    public synchronized void restoreHostAudioRouteOnShutdown() {
+        hostMediaDevicePolicy.setEnabled(false);
+        audioRouteHelper.restoreDefaultOnShutdown();
+    }
+
+    public synchronized void observeHostAudioDevices(Handler handler, Runnable onChanged) {
+        hostMediaDeviceBackend.observe(handler, onChanged);
+    }
+
+    public synchronized void stopObservingHostAudioDevices() {
+        hostMediaDeviceBackend.stopObserving();
+    }
 
     // ---- Activity launch & provider delegates ----
 

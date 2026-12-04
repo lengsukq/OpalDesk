@@ -289,7 +289,7 @@ fun WindowSurfaceHost(
                                 CompositorGeometry.isSideNavigationOnlyMouseButton(ev.buttonState)
                             ) {
                                 val canvasX = currentWin.frame.left + ev.x
-                                val canvasY = currentWin.frame.top + currentHeaderPx + ev.y
+                                val canvasY = currentWin.frame.top + (if (currentWin.isFullscreen) 0 else currentHeaderPx) + ev.y
                                 if (CompositorGeometry.isPointOccludedByHigherWindow(
                                         target = currentWin,
                                         canvasX = canvasX,

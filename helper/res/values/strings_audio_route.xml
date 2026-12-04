@@ -1,8 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="settings_force_phone_speaker_title">Play All Audio on Phone</string>
-    <string name="settings_force_phone_speaker_sub">Force built-in speaker when monitor has no speakers</string>
-    <string name="settings_force_phone_speaker_toast_on">All audio routed to phone speaker</string>
+    <string name="settings_force_phone_speaker_title">Prefer Local Audio</string>
+    <string name="settings_force_phone_speaker_sub">Avoid monitor speakers; keep Bluetooth and wired headphones available</string>
+    <string name="settings_force_phone_speaker_toast_on">Host audio override enabled</string>
     <string name="settings_force_phone_speaker_toast_off">Restored default system audio output</string>
-    <string name="settings_force_phone_speaker_badge">Phone Speaker</string>
+    <string name="settings_force_phone_speaker_badge">Host audio override</string>
+    <string name="host_audio_policy_title">Host audio output</string>
+    <string name="host_audio_policy_system">System</string>
+    <string name="host_audio_policy_speaker">Speaker</string>
+    <string name="host_audio_policy_headsets">Headset friendly</string>
+    <string name="host_audio_policy_hint">Speaker keeps the original forced-speaker behavior. Headset friendly is an optional compatibility mode that prefers local devices over HDMI without forcing the speaker. Support depends on the ROM.</string>
+    <string name="stylus_compat_title">Pen and finger compatibility</string>
+    <string name="stylus_compat_hint">Try if finger gestures fail while using a pen. Keeps the native contact source stable. Off by default; switch with no active gesture.</string>
+    <string name="wired_stability_compat_title">Wired display compatibility</string>
+    <string name="wired_stability_compat_hint">For unstable wired displays. Prefer Presentation where supported and skip automatic resolution changes on connection. Off by default; reconnect to apply.</string>
+    <string name="settings_force_phone_speaker_toast_failed">Audio routing could not be changed on this device</string>
 </resources>

@@ -6,6 +6,30 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WindowStylusInputPolicyTest {
+    @Test
+    fun mixedContactKeepsSourceUntilGestureEndsAndHoverIsIndependent() {
+        val state = WindowHoverInputState()
+        val finger = WindowStylusInputPolicy.SOURCE_TOUCHSCREEN
+        val pen = WindowStylusInputPolicy.SOURCE_STYLUS
+        assertEquals(finger, state.resolveContactSource(0, 100L, finger))
+        assertEquals(finger, state.resolveContactSource(5, 100L, pen))
+        assertEquals(pen, state.resolveContactSource(WindowStylusInputPolicy.ACTION_HOVER_MOVE, 110L, pen))
+        assertEquals(finger, state.resolveContactSource(2, 100L, pen))
+        assertEquals(finger, state.resolveContactSource(1, 100L, pen))
+        assertEquals(pen, state.resolveContactSource(0, 120L, pen))
+    }
+
+    @Test
+    fun reentryDoesNotThrottleFirstHoverAndScrollIsDeduplicated() {
+        val state = WindowHoverInputState()
+        assertTrue(state.tryClaimHover(false, WindowStylusInputPolicy.ACTION_HOVER_MOVE, 100L))
+        assertTrue(state.tryClaimHover(false, WindowStylusInputPolicy.ACTION_HOVER_EXIT, 101L))
+        assertTrue(state.tryClaimHover(false, WindowStylusInputPolicy.ACTION_HOVER_ENTER, 102L))
+        assertTrue(state.tryClaimHover(false, WindowStylusInputPolicy.ACTION_HOVER_MOVE, 103L))
+        assertTrue(state.tryClaimScroll(200L))
+        assertFalse(state.tryClaimScroll(200L))
+        assertTrue(state.tryClaimScroll(201L))
+    }
 
     @Test
     fun hoverExitAndEnterNeverDropOnMatchingMoveTimestamp() {

@@ -286,7 +286,10 @@ final class OpalCastDisplayModeCoordinator {
             System.err.println("OPALDESK_REMOTE_MODE_SWITCH_FAILED sid=" + s.sessionId + " target=DEX");
             return;
         }
-        sessionHandler.launchRemoteDesktopHost(s.displayId);
+        if (!sessionHandler.launchRemoteDesktopHost(s.displayId)) {
+            server.disconnectSession(s.sessionId, "desktop_launch_failed");
+            return;
+        }
         if (!s.closed && mouseRouter != null) {
             mouseRouter.setMouseTarget(config.getMouseTargetMode(), s.displayId);
         }

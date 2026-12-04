@@ -564,6 +564,13 @@ public final class AndroidDisplayDriver
         return taskApi.findTopTaskIdOnDisplay(displayId, expectedPkg, Math.max(0, userId));
     }
 
+    /** Negative means the OEM task service did not expose a trustworthy current location. */
+    public int inspectTaskDisplayId(int taskId) {
+        if (taskId <= 0) return -1;
+        TaskApiAdapter.TaskCandidate candidate = taskApi.inspectTaskById(taskId);
+        return candidate == null ? -1 : candidate.displayId;
+    }
+
     @Override
     public List<Integer> findAllTaskIdsOnDisplay(int displayId) {
         return taskApi.findAllTaskIdsOnDisplay(displayId);

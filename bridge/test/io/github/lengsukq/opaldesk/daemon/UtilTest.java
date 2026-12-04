@@ -336,6 +336,26 @@ public class UtilTest {
     }
 
     @Test
+    public void hostAudioCompatibilityPreferencePersistsWithoutChangingLegacyDefault() throws Exception {
+        java.io.File dir = java.nio.file.Files.createTempDirectory("opaldesk_audio_pref").toFile();
+        java.io.File conf = new java.io.File(dir, "opaldesk_v2.conf");
+        java.io.File prof = new java.io.File(dir, "opaldesk_profiles.conf");
+        DaemonConfig original = new DaemonConfig(conf, prof);
+        original.setForcePhoneSpeaker(true);
+        String saved = java.nio.file.Files.readString(conf.toPath()).trim();
+        java.nio.file.Files.writeString(conf.toPath(), saved.substring(0, saved.lastIndexOf(',')) + "\n");
+        DaemonConfig migrated = new DaemonConfig(conf, prof);
+        migrated.loadAll();
+        assertTrue(migrated.isForcePhoneSpeaker());
+        assertFalse(migrated.isPreferLocalAudio());
+        migrated.setHostAudioPreference(true, true);
+        DaemonConfig reloaded = new DaemonConfig(conf, prof);
+        reloaded.loadAll();
+        assertTrue(reloaded.isForcePhoneSpeaker());
+        assertTrue(reloaded.isPreferLocalAudio());
+    }
+
+    @Test
     public void testDaemonConfigConcurrentSaveMainConfPreservesTargetFpsWithoutRenameErrors() throws Exception {
         java.io.File tmpDir = java.nio.file.Files.createTempDirectory("opaldesk_cfg_test").toFile();
         java.io.File conf = new java.io.File(tmpDir, "opaldesk_v2.conf");

@@ -331,9 +331,11 @@ class ExternalDesktopActivity : ComponentActivity() {
 
         if (freshDisplay != null && freshPublicPres) {
             val (primaryW, primaryH) = WirelessDisplayHelper.queryPrimaryDisplaySizePx(displayManager)
-            lastAutoNormalizedDisplayId = maybeAutoNormalizeExternalDisplay(
-                this, freshDisplay, primaryW, primaryH, lastAutoNormalizedDisplayId,
-            )
+            if (isWireless || !AppPrefs.isWiredStabilityCompatibilityEnabled(this)) {
+                lastAutoNormalizedDisplayId = maybeAutoNormalizeExternalDisplay(
+                    this, freshDisplay, primaryW, primaryH, lastAutoNormalizedDisplayId,
+                )
+            }
             val pres = ExternalMonitorPresentation(
                 hostActivity = this,
                 targetDisplay = freshDisplay,

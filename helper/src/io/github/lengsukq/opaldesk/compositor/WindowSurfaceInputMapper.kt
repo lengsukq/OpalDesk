@@ -10,6 +10,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import io.github.lengsukq.opaldesk.BridgeClient
+import io.github.lengsukq.opaldesk.prefs.AppPrefs
 import io.github.lengsukq.opaldesk.input.InputBindingRule
 import io.github.lengsukq.opaldesk.input.LocalInputBindingExecutor
 import io.github.lengsukq.opaldesk.input.extractMouseButtonCode
@@ -36,7 +37,14 @@ internal fun Modifier.windowSurfaceHoverAndScrollInput(
     awaitPointerEventScope {
         while (true) {
             val ev = awaitPointerEvent(PointerEventPass.Initial)
-            val change = ev.changes.firstOrNull() ?: continue
+            val change = if (ev.type == PointerEventType.Scroll) {
+                ev.changes.firstOrNull { it.scrollDelta.x != 0f || it.scrollDelta.y != 0f }
+            } else {
+                ev.changes.firstOrNull {
+                    (it.type == PointerType.Mouse || it.type == PointerType.Stylus || it.type == PointerType.Eraser) &&
+                        !it.pressed && !it.previousPressed
+                }
+            } ?: continue
             if (ev.type == PointerEventType.Scroll) {
                 val delta = change.scrollDelta
                 val vScroll = -delta.y
@@ -44,14 +52,15 @@ internal fun Modifier.windowSurfaceHoverAndScrollInput(
                 if (vScroll != 0f || hScroll != 0f) {
                     val win = getCurrentWindow()
                     val canvasX = win.frame.left + change.position.x
-                    val canvasY = win.frame.top + getCurrentHeaderPx() + change.position.y
+                    val canvasY = win.frame.top + (if (win.isFullscreen) 0 else getCurrentHeaderPx()) + change.position.y
                     val occluded = CompositorGeometry.isPointOccludedByHigherWindow(
                         target = win,
                         canvasX = canvasX,
                         canvasY = canvasY,
                         visibleWindows = BridgeClient.sceneFlow.value.visibleWindows,
                     )
-                    if (!occluded && win.isLive && win.displayId > 0) {
+                    if (!occluded && win.isLive && win.displayId > 0 &&
+                        hoverInputState.tryClaimScroll(change.uptimeMillis)) {
                         change.consume()
                         val mappedX = CompositorGeometry.mapViewToDisplayCoord(
                             change.position.x,
@@ -85,7 +94,7 @@ internal fun Modifier.windowSurfaceHoverAndScrollInput(
                     val win = getCurrentWindow()
                     if (win.isLive && win.displayId > 0 && size.width > 0 && size.height > 0) {
                         val canvasX = win.frame.left + change.position.x
-                        val canvasY = win.frame.top + getCurrentHeaderPx() + change.position.y
+                        val canvasY = win.frame.top + (if (win.isFullscreen) 0 else getCurrentHeaderPx()) + change.position.y
                         val occluded = ev.type != PointerEventType.Exit && CompositorGeometry.isPointOccludedByHigherWindow(
                             target = win,
                             canvasX = canvasX,
@@ -211,7 +220,7 @@ internal fun handleGenericMotionForWindow(
     val masked = ev.actionMasked
     if (masked == MotionEvent.ACTION_BUTTON_PRESS || masked == MotionEvent.ACTION_BUTTON_RELEASE) {
         val canvasX = win.frame.left + ev.x
-        val canvasY = win.frame.top + headerHeightPx + ev.y
+        val canvasY = win.frame.top + (if (win.isFullscreen) 0 else headerHeightPx) + ev.y
         if (CompositorGeometry.isPointOccludedByHigherWindow(
                 target = win,
                 canvasX = canvasX,
@@ -362,8 +371,9 @@ internal fun forwardMotionEventToWindow(
 
     val cw = win.contentWidth.coerceAtLeast(2)
     val ch = win.contentHeight.coerceAtLeast(2)
+    val visibleHeight = if (cropTopDisplayPx in 1 until (ch - 2)) ch - cropTopDisplayPx else ch
     val avgScale = ((cw.toFloat() / viewW.coerceAtLeast(1).toFloat()) +
-        (ch.toFloat() / viewH.coerceAtLeast(1).toFloat())) * 0.5f
+        (visibleHeight.toFloat() / viewH.coerceAtLeast(1).toFloat())) * 0.5f
     for (i in 0 until count) {
         ids[i] = ev.getPointerId(i)
         val tt = ev.getToolType(i)
@@ -394,7 +404,18 @@ internal fun forwardMotionEventToWindow(
             flushStylusHoverExitIfActive(win, hoverInputState, ev.eventTime)
         }
     }
-    val effSource = WindowStylusInputPolicy.resolveMotionSource(isMouse, toolTypes)
+    // Keep the native stream identity stable when an additional finger or pen
+    // enters an existing gesture. Reclassifying MOVE/POINTER_UP can cancel it.
+    val isHover = masked == MotionEvent.ACTION_HOVER_ENTER ||
+        masked == MotionEvent.ACTION_HOVER_MOVE || masked == MotionEvent.ACTION_HOVER_EXIT
+    val compatibilityEnabled = AppPrefs.stylusCompatibilityFlow.value
+    val candidateSource = if (compatibilityEnabled && !isMouse && !isHover &&
+        (ev.source == InputDevice.SOURCE_TOUCHSCREEN || ev.source == InputDevice.SOURCE_STYLUS)) {
+        ev.source
+    } else WindowStylusInputPolicy.resolveMotionSource(isMouse, toolTypes)
+    val effSource = if (compatibilityEnabled) {
+        hoverInputState?.resolveContactSource(masked, ev.downTime, candidateSource) ?: candidateSource
+    } else candidateSource
     val motionFlags = WindowStylusInputPolicy.sanitizeForwardedMotionFlags(ev.flags)
     val normButtonState = if (
         isMouse &&
@@ -406,6 +427,7 @@ internal fun forwardMotionEventToWindow(
         ev.buttonState
     }
     if (masked == MotionEvent.ACTION_SCROLL) {
+        if (hoverInputState != null && !hoverInputState.tryClaimScroll(ev.eventTime)) return true
         WindowSmoothScrollDispatcher.enqueue(
             windowId = win.windowId,
             mappedX = xs[0],

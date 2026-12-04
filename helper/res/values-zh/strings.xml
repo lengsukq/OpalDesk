@@ -1094,7 +1094,7 @@
     <string name="topbar_menu_faq">常见问题与排障 (FAQ)</string>
     <string name="taskbar_cc_tab_desktop">桌面</string>
     <string name="taskbar_cc_dex_settings">DeX 设置</string>
-    <string name="taskbar_cc_phone_speaker">本机播放</string>
+    <string name="taskbar_cc_phone_speaker">本机音频优先</string>
     <string name="taskbar_cc_clarity">渲染清晰度</string>
     <string name="taskbar_cc_clarity_compat">兼容优先</string>
     <string name="taskbar_cc_clarity_balanced">均衡清晰</string>

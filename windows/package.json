@@ -1,6 +1,6 @@
 {
   "name": "opaldesk-windows",
-  "version": "1.0.30",
+  "version": "1.0.31",
   "private": true,
   "type": "module",
   "description": "OpalDesk Windows Companion Client (Tauri v2 + Edge WebView2)",

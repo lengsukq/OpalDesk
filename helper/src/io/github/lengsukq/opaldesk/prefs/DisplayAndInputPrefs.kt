@@ -32,6 +32,8 @@ internal object DisplayAndInputPrefs {
     private const val KEY_TRACKPAD_SENSITIVITY = "trackpad_sensitivity"
     private const val KEY_THEME_MODE = "appearance_theme_mode"
     private const val KEY_MOUSE_TARGET = "physical_mouse_target"
+    private const val KEY_STYLUS_COMPAT = "stylus_mixed_input_compat_v1"
+    private const val KEY_WIRED_STABILITY_COMPAT = "wired_stability_compat_v1"
     private const val KEY_DOCK_VISIBLE = "dock_visible_v1"
     private const val KEY_TOP_BAR_VISIBLE = "top_bar_visible_v1"
     private const val KEY_DOCK_OPACITY = "dock_opacity_v1"
@@ -76,6 +78,20 @@ internal object DisplayAndInputPrefs {
 
     private val _mouseTargetFlow = MutableStateFlow(AppPrefs.MOUSE_TARGET_EXTERNAL)
     val mouseTargetFlow: StateFlow<Int> = _mouseTargetFlow.asStateFlow()
+    private val _stylusCompatibilityFlow = MutableStateFlow(false)
+    val stylusCompatibilityFlow: StateFlow<Boolean> = _stylusCompatibilityFlow.asStateFlow()
+    private val _wiredStabilityCompatibilityFlow = MutableStateFlow(false)
+    val wiredStabilityCompatibilityFlow: StateFlow<Boolean> = _wiredStabilityCompatibilityFlow.asStateFlow()
+
+    fun setWiredStabilityCompatibility(ctx: Context?, enabled: Boolean) {
+        AppPrefs.sharedPrefs(ctx)?.edit()?.putBoolean(KEY_WIRED_STABILITY_COMPAT, enabled)?.apply()
+        _wiredStabilityCompatibilityFlow.value = enabled
+    }
+
+    fun setStylusCompatibility(ctx: Context?, enabled: Boolean) {
+        AppPrefs.sharedPrefs(ctx)?.edit()?.putBoolean(KEY_STYLUS_COMPAT, enabled)?.apply()
+        _stylusCompatibilityFlow.value = enabled
+    }
 
     private val _desktopShortcutsFlow = MutableStateFlow(DEFAULT_PINNED)
     val desktopShortcutsFlow: StateFlow<List<String>> = _desktopShortcutsFlow.asStateFlow()
@@ -146,6 +162,8 @@ internal object DisplayAndInputPrefs {
     val spotlightRecentsFlow: StateFlow<List<String>> = _spotlightRecentsFlow.asStateFlow()
 
     fun hydrate(p: SharedPreferences) {
+        _stylusCompatibilityFlow.value = p.getBoolean(KEY_STYLUS_COMPAT, false)
+        _wiredStabilityCompatibilityFlow.value = p.getBoolean(KEY_WIRED_STABILITY_COMPAT, false)
         _themeModeFlow.value = p.getInt(KEY_THEME_MODE, AppPrefs.THEME_LIGHT)
             .coerceIn(AppPrefs.THEME_LIGHT, AppPrefs.THEME_DARK)
         _wallpaperPresetFlow.value = p.getInt(KEY_WALLPAPER_PRESET, 0).coerceIn(0, 3)

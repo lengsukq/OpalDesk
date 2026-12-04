@@ -6,6 +6,17 @@ All notable changes to **OpalDesk** will be documented in this file.
 
 ---
 
+## [1.0.31] - 2026-12-03
+
+### Stability & Optional Compatibility
+- Isolate native display-power calls to protect the core daemon from OEM JNI failures.
+- Improve remote session launch failure handling and standalone task placement checks.
+- Preserve legacy speaker routing and add optional headset-friendly audio, pen/finger and wired-display compatibility modes.
+- Improve external-display lifecycle, input focus, coordinate and scroll handling, and audio recovery journals.
+- Add regression tests and preserve existing configuration defaults. OEM device validation is pending.
+
+---
+
 ## [1.0.30] - 2026-12-02
 
 ### Desktop Workspace & Window Management

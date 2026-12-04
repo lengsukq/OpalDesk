@@ -66,6 +66,16 @@ object AppPrefs {
     val remoteCameraEnabledFlow: StateFlow<Boolean> = CastAndCompanionPrefs.remoteCameraEnabledFlow
     val audioRouteModeFlow: StateFlow<Int> = CastAndCompanionPrefs.audioRouteModeFlow
     val forcePhoneSpeakerFlow: StateFlow<Boolean> = CastAndCompanionPrefs.forcePhoneSpeakerFlow
+    val preferLocalAudioFlow: StateFlow<Boolean> = CastAndCompanionPrefs.preferLocalAudioFlow
+    val stylusCompatibilityFlow: StateFlow<Boolean> = DisplayAndInputPrefs.stylusCompatibilityFlow
+    val wiredStabilityCompatibilityFlow: StateFlow<Boolean> = DisplayAndInputPrefs.wiredStabilityCompatibilityFlow
+    fun setWiredStabilityCompatibility(ctx: Context?, enabled: Boolean) = DisplayAndInputPrefs.setWiredStabilityCompatibility(ctx, enabled)
+    fun isWiredStabilityCompatibilityEnabled(ctx: Context?): Boolean {
+        hydrateFlows(ctx)
+        return wiredStabilityCompatibilityFlow.value
+    }
+    fun setStylusCompatibility(ctx: Context?, enabled: Boolean) = DisplayAndInputPrefs.setStylusCompatibility(ctx, enabled)
+    fun setPreferLocalAudio(ctx: Context?, enabled: Boolean) = CastAndCompanionPrefs.setPreferLocalAudio(ctx, enabled)
     val dockVisibleFlow: StateFlow<Boolean> = DisplayAndInputPrefs.dockVisibleFlow
     val topBarVisibleFlow: StateFlow<Boolean> = DisplayAndInputPrefs.topBarVisibleFlow
     val dockOpacityFlow: StateFlow<Float> = DisplayAndInputPrefs.dockOpacityFlow

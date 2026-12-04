@@ -305,6 +305,7 @@ internal fun BridgeClient.syncAudioPrefsOnConnectSync(svc: IBinder, ctx: Context
     transact(svc, BridgeProtocol.Tx.SET_FORCE_PHONE_SPEAKER, oneway = false, writeArgs = { d ->
         d.writeInt(if (forceSpeaker) 1 else 0)
         d.writeInt(1)
+        d.writeInt(if (AppPrefs.preferLocalAudioFlow.value) 1 else 0)
     }) { it.readInt() }
 }
 
@@ -318,6 +319,7 @@ internal fun BridgeClient.setForcePhoneSpeakerAsyncImpl(
     if (persist) {
         AppPrefs.setForcePhoneSpeakerEnabled(ctx, enabled)
     }
+    val preferLocal = AppPrefs.preferLocalAudioFlow.value
     ioExec.execute {
         val svc = getService()
         val ok = if (svc != null) {
@@ -328,6 +330,7 @@ internal fun BridgeClient.setForcePhoneSpeakerAsyncImpl(
                 writeArgs = { d ->
                     d.writeInt(if (enabled) 1 else 0)
                     d.writeInt(if (persist) 1 else 0)
+                    d.writeInt(if (preferLocal) 1 else 0)
                 },
             ) { it.readInt() != 0 } ?: false
         } else {

@@ -61,8 +61,7 @@ final class AndroidDisplayPowerHelper {
     private volatile File blackoutBackupFile;
     private volatile Consumer<Boolean> hostScreenPowerChangeListener;
     private volatile boolean hostScreenOff = false;
-    private volatile boolean displayControlResolved = false;
-    private volatile Class<?> displayControlClass;
+    private boolean isolatedPowerOffUnavailable;
     private volatile Method surfaceControlSetPowerModeMethod;
     private volatile Object iPowerManager;
     private volatile DisplayBrightnessRestorer.BrightnessSnapshot savedBrightness =
@@ -269,7 +268,13 @@ final class AndroidDisplayPowerHelper {
             int powerMode = screenOn ? POWER_MODE_NORMAL : POWER_MODE_OFF;
             IBinder token = resolvePrimaryPhysicalDisplayTokenLocked();
             Method setPowerMode = resolveSetDisplayPowerModeLocked();
-            if (token == null || setPowerMode == null) return false;
+            if (token == null || setPowerMode == null) {
+                if (Build.VERSION.SDK_INT < 34 || (!screenOn && isolatedPowerOffUnavailable)) return false;
+                boolean success = IsolatedDisplayControl.execute(queryDefaultPhysicalDisplayId(),
+                        "power", Integer.toString(powerMode));
+                if (!success) isolatedPowerOffUnavailable = true;
+                return success;
+            }
             try {
                 setPowerMode.invoke(null, token, powerMode);
                 return true;
@@ -304,7 +309,11 @@ final class AndroidDisplayPowerHelper {
         @Override
         public boolean restoreSurfaceControlBrightness(float brightness) {
             IBinder token = resolvePrimaryPhysicalDisplayTokenLocked();
-            if (token == null) return false;
+            if (token == null) {
+                if (Build.VERSION.SDK_INT < 34 || isolatedPowerOffUnavailable) return false;
+                return IsolatedDisplayControl.execute(queryDefaultPhysicalDisplayId(),
+                        "brightness", Float.toString(brightness));
+            }
             return DisplayBrightnessRestorer.restoreSurfaceControlBrightness(token, brightness);
         }
 
@@ -395,10 +404,10 @@ final class AndroidDisplayPowerHelper {
 
     private IBinder resolvePrimaryPhysicalDisplayTokenLocked() {
         long preferredPhysicalId = queryDefaultPhysicalDisplayId();
-        if (Build.VERSION.SDK_INT >= 34) {
-            IBinder tok = resolveTokenFromDisplayControlLocked(preferredPhysicalId);
-            if (tok != null) return tok;
-        }
+        // Never load libandroid_servers into the shell daemon. OEM JNI_OnLoad can
+        // abort the process (not a catchable Java exception), including during
+        // crash recovery before the engine publishes its Binder. Use only the
+        // already-loaded framework SurfaceControl APIs here.
         try {
             Class<?> sc = Class.forName("android.view.SurfaceControl");
             if (preferredPhysicalId != 0L) {
@@ -433,72 +442,6 @@ final class AndroidDisplayPowerHelper {
             System.err.println("OPALDESK_SC_TOKEN_WARN: " + AndroidServices.unwrapMessage(e));
         }
         return null;
-    }
-
-    private IBinder resolveTokenFromDisplayControlLocked(long preferredPhysicalId) {
-        try {
-            Class<?> dc = ensureDisplayControlClassLocked();
-            if (dc == null) return null;
-            Method getTok = dc.getDeclaredMethod("getPhysicalDisplayToken", long.class);
-            getTok.setAccessible(true);
-            if (preferredPhysicalId != 0L) {
-                IBinder tok = (IBinder) getTok.invoke(null, preferredPhysicalId);
-                if (tok != null) return tok;
-            }
-            Method getIds = dc.getDeclaredMethod("getPhysicalDisplayIds");
-            getIds.setAccessible(true);
-            long[] ids = (long[]) getIds.invoke(null);
-            if (ids != null && ids.length > 0) {
-                return (IBinder) getTok.invoke(null, ids[0]);
-            }
-        } catch (ReflectiveOperationException | RuntimeException | UnsatisfiedLinkError e) {
-            System.err.println("OPALDESK_DISPLAY_CONTROL_WARN: " + AndroidServices.unwrapMessage(e));
-        }
-        return null;
-    }
-
-    private Class<?> ensureDisplayControlClassLocked() {
-        if (displayControlResolved) return displayControlClass;
-        displayControlResolved = true;
-        try {
-            Class<?> clFactoryCls = Class.forName("com.android.internal.os.ClassLoaderFactory");
-            Method createCl = clFactoryCls.getDeclaredMethod(
-                    "createClassLoader",
-                    String.class, String.class, String.class,
-                    ClassLoader.class, int.class, boolean.class, String.class);
-            createCl.setAccessible(true);
-            ClassLoader cl = (ClassLoader) createCl.invoke(
-                    null, "/system/framework/services.jar", null, null,
-                    ClassLoader.getSystemClassLoader(), Build.VERSION.SDK_INT, true, null);
-            Class<?> dc = cl.loadClass("com.android.server.display.DisplayControl");
-            loadAndroidServersNativeLib(dc);
-            displayControlClass = dc;
-            return dc;
-        } catch (Throwable t) {
-            System.err.println("OPALDESK_DISPLAY_CONTROL_INIT_WARN: " + AndroidServices.unwrapMessage(t));
-            return null;
-        }
-    }
-
-    private static void loadAndroidServersNativeLib(Class<?> displayControlCls) {
-        try {
-            Method m = Runtime.class.getDeclaredMethod("loadLibrary0", Class.class, String.class);
-            m.setAccessible(true);
-            m.invoke(Runtime.getRuntime(), displayControlCls, "android_servers");
-            return;
-        } catch (ReflectiveOperationException ignored) {
-        }
-        try {
-            Method m = Runtime.class.getDeclaredMethod("loadLibrary0", ClassLoader.class, Class.class, String.class);
-            m.setAccessible(true);
-            m.invoke(Runtime.getRuntime(), displayControlCls.getClassLoader(), displayControlCls, "android_servers");
-            return;
-        } catch (ReflectiveOperationException ignored) {
-        }
-        try {
-            System.loadLibrary("android_servers");
-        } catch (UnsatisfiedLinkError ignored) {
-        }
     }
 
     private long queryDefaultPhysicalDisplayId() {

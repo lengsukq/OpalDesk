@@ -178,9 +178,10 @@ final class OpalCastStandaloneSessionHandler {
         }
     }
 
-    void launchRemoteDesktopHost(int displayId) {
+    boolean launchRemoteDesktopHost(int displayId) {
         boolean ok = services.launchExternalDesktopHost(displayId, false, false);
         System.out.println("OPALDESK_REMOTE_HOST_LAUNCH displayId=" + displayId + " ok=" + ok);
+        return ok;
     }
 
     int[] resolveStandaloneStreamSpec(String appPkg, int reqW, int reqH, int requestedDpi) {
@@ -266,16 +267,44 @@ final class OpalCastStandaloneSessionHandler {
                 if (mouseRouter != null) mouseRouter.releaseToLocal();
                 callbacks.onRegisterMirrorListener();
             } else {
-                launchRemoteDesktopHost(s.displayId);
+                if (!launchRemoteDesktopHost(s.displayId)) {
+                    // The session has been committed; disconnect owns its resource cleanup.
+                    server.disconnectSession(sessionId, "desktop_launch_failed");
+                    return;
+                }
                 if (!s.closed && mouseRouter != null) {
                     mouseRouter.setMouseTarget(config.getMouseTargetMode(), s.displayId);
                 }
             }
         } else if (!s.appPackage.isEmpty()) {
             config.recordAppLaunch(s.appPackage);
-            displayDriver.launchOrMoveFullscreenApp(
+            int taskId = displayDriver.launchOrMoveFullscreenApp(
                     s.appPackage, s.appActivity, s.appUserId, s.displayId, -1);
+            if (taskId <= 0) {
+                server.disconnectSession(sessionId, "app_launch_failed");
+                return;
+            }
+            // A positive task ID can come from the legacy recent-task fallback.
+            // Only reject a confirmed wrong-display placement, not an unavailable OEM query.
+            int targetTask = displayDriver.findTopTaskIdOnDisplay(s.displayId, s.appPackage, s.appUserId);
+            for (int retry = 0; retry < 5 && targetTask <= 0 && !s.closed; retry++) {
+                android.os.SystemClock.sleep(100L);
+                targetTask = displayDriver.findTopTaskIdOnDisplay(s.displayId, s.appPackage, s.appUserId);
+            }
+            if (s.closed) return;
+            if (targetTask <= 0) {
+                int actualDisplay = displayDriver.inspectTaskDisplayId(taskId);
+                System.err.println("OPALDESK_REMOTE_APP_TASK_UNVERIFIED sid=" + sessionId
+                        + " taskId=" + taskId + " actualDisplay=" + actualDisplay + " expected=" + s.displayId);
+                if (actualDisplay >= 0 && actualDisplay != s.displayId) {
+                    server.disconnectSession(sessionId, "app_launched_on_wrong_display");
+                    return;
+                }
+            }
             callbacks.onCompositorWindowsChanged();
+        } else {
+            server.disconnectSession(sessionId, "app_package_missing");
+            return;
         }
         if (s.closed) return;
 

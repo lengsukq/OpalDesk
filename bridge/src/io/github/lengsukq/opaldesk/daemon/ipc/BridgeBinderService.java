@@ -813,8 +813,19 @@ public final class BridgeBinderService extends Binder {
             case BridgeProtocol.TX_SET_FORCE_PHONE_SPEAKER: {
                 boolean enable = data.readInt() != 0;
                 boolean persist = (data.dataAvail() >= 4) ? (data.readInt() != 0) : true;
-                if (persist) config.setForcePhoneSpeaker(enable);
-                boolean ok = services != null && services.setForcePhoneSpeaker(enable);
+                boolean preferLocal = (data.dataAvail() >= 4) ? (data.readInt() != 0) : config.isPreferLocalAudio();
+                if (persist) config.setHostAudioPreference(enable, preferLocal);
+                // Persist the preference independently of the current display lifetime.
+                // A daemon reconnect without an external monitor must not force global speaker audio.
+                boolean hasPhysicalDisplay = mouseRouter != null && mouseRouter.hasPhysicalExternalDisplay();
+                boolean ok = false;
+                if (services != null) {
+                    if (enable && preferLocal && !hasPhysicalDisplay) {
+                        ok = services.setForcePhoneSpeaker(false, true);
+                    } else {
+                        ok = services.setForcePhoneSpeaker(enable, preferLocal);
+                    }
+                }
                 if (reply != null) reply.writeInt(ok ? 1 : 0);
                 return true;
             }

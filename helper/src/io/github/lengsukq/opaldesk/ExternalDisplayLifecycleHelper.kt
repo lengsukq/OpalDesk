@@ -200,7 +200,7 @@ internal fun buildAndPublishDirectSession(
         isRemoteCastDisplay = isRemoteCast,
         isWirelessDisplay = isWireless,
     )
-    val isNewDirectSession = !isRemoteCast &&
+    val isNewDirectSession = !isRemoteCast && !isWireless &&
         ExternalTrackpadBridge.sessionFlow.value.displayId != currentDisplayId
     ExternalTrackpadBridge.publishSession(owner, session)
     if (isNewDirectSession) {

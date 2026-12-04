@@ -55,3 +55,5 @@ scripts/watch-ci.sh
 
 # Local ZCode session workspace
 .zcode/
+# Original user-uploaded diagnostic logs (kept locally)
+/user-uploaded-logs/

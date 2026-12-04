@@ -1,8 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="settings_force_phone_speaker_title">全部用本机播放</string>
-    <string name="settings_force_phone_speaker_sub">便携屏无音响时强制使用手机扬声器</string>
-    <string name="settings_force_phone_speaker_toast_on">已开启：音频全部使用手机扬声器播放</string>
+    <string name="settings_force_phone_speaker_title">优先本机音频设备</string>
+    <string name="settings_force_phone_speaker_sub">避免外接显示器发声，保留蓝牙及有线耳机</string>
+    <string name="settings_force_phone_speaker_toast_on">已启用本机音频覆盖策略</string>
     <string name="settings_force_phone_speaker_toast_off">已恢复系统默认音频输出</string>
-    <string name="settings_force_phone_speaker_badge">本机播放</string>
+    <string name="settings_force_phone_speaker_badge">本机音频覆盖</string>
+    <string name="host_audio_policy_title">本机音频输出</string>
+    <string name="host_audio_policy_system">跟随系统</string>
+    <string name="host_audio_policy_speaker">强制扬声器</string>
+    <string name="host_audio_policy_headsets">耳机兼容</string>
+    <string name="host_audio_policy_hint">强制扬声器保留原有行为。耳机兼容为可选模式，优先避开 HDMI 音频而不强制外放，实际支持情况取决于系统。</string>
+    <string name="stylus_compat_title">手写笔与手指兼容模式</string>
+    <string name="stylus_compat_hint">使用手写笔时手指滑动失效可尝试开启。保持触控事件来源稳定，默认关闭，请在没有进行触控手势时切换。</string>
+    <string name="wired_stability_compat_title">有线外屏稳定兼容模式</string>
+    <string name="wired_stability_compat_hint">外屏反复重连时可开启。支持时优先采用独立演示模式，连接时跳过自动分辨率调整。默认关闭，重新连接后生效。</string>
+    <string name="settings_force_phone_speaker_toast_failed">此设备暂时无法切换音频路由</string>
 </resources>
