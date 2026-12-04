@@ -51,6 +51,7 @@ pub(crate) fn spawn_session_with_global<T: FrameTransport>(
     let shared = Arc::new(HandleShared::new(
         params.auth_token.clone(),
         latency.clone(),
+        tuning.file_budget_bytes,
     ));
     let decode_slot = Arc::new(DecodeSlot::default());
     let video_config = Arc::new(VideoConfigSlot::new());

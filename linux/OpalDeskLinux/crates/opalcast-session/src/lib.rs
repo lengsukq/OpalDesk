@@ -63,6 +63,7 @@
 #![forbid(unsafe_code)]
 
 pub mod audio;
+mod budget;
 pub mod config;
 pub mod connector;
 pub mod decode;
@@ -82,6 +83,7 @@ macro_rules! session_log {
 
 pub(crate) use session_log;
 
+pub use budget::DEFAULT_FILE_BUDGET_BYTES;
 pub use config::{
     AudioSinkFactory, DecoderFactory, NowUs, PreferredCodec, PresenterFn, SessionDeps,
     SessionParams, SessionRole, SessionTuning,

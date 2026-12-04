@@ -143,7 +143,7 @@ pub fn run_connect(
 
     let config_for_tokens = Arc::clone(&config);
     let dirs_for_tokens = dirs.clone();
-    let host_for_tokens = opts.host.clone();
+    let host_for_tokens = opts.token_key.clone();
     let mut hooks = EventHooks {
         ui: None, // filled by spawn_event_loop from the StartedSession
         windows: Some(window.clone()),

@@ -44,9 +44,7 @@ use common::{
     ffmpeg_available, generate_h264, make_udp_ctx, self_signed_cert, spawn_mock_daemon,
     temp_trust_dir, wait_until, DaemonScript,
 };
-use opaldesk_linux::display_coordinator::{
-    resize_sink_for, DisplayCoordinator, StreamRequest,
-};
+use opaldesk_linux::display_coordinator::{resize_sink_for, DisplayCoordinator, StreamRequest};
 use opaldesk_linux::session_runner::{
     spawn_event_loop, start_session, EventHooks, SessionStartOptions, StartedSession,
 };
@@ -147,8 +145,9 @@ fn e2e_options(
     enable_udp: bool,
 ) -> SessionStartOptions {
     SessionStartOptions {
-        host: cert_host_port.0,
+        host: cert_host_port.0.clone(),
         port: cert_host_port.1,
+        token_key: cert_host_port.0,
         role: opalcast_session::SessionRole::Desktop,
         client_id: "e2e-client-id".to_string(),
         auth_token: String::new(),

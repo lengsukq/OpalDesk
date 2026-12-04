@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use opal_contract::{ControlCommand, LatencyReport, SessionEvent};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
+use crate::budget::FileBudget;
 use crate::config::SessionRole;
 use crate::error::SessionError;
 use crate::slots::LatencyBook;
@@ -47,15 +48,23 @@ pub(crate) struct HandleShared {
     auth_token: Mutex<String>,
     running: AtomicBool,
     latency: Arc<LatencyBook>,
+    /// Byte credits bounding queued-but-unsent `FILE_TRANSFER_CHUNK` payload
+    /// (see [`crate::budget`]).
+    file_budget: FileBudget,
 }
 
 impl HandleShared {
-    pub(crate) fn new(auth_token: String, latency: Arc<LatencyBook>) -> Self {
+    pub(crate) fn new(
+        auth_token: String,
+        latency: Arc<LatencyBook>,
+        file_budget_bytes: usize,
+    ) -> Self {
         Self {
             state: Mutex::new(SessionState::Connecting),
             auth_token: Mutex::new(auth_token),
             running: AtomicBool::new(true),
             latency,
+            file_budget: FileBudget::new(file_budget_bytes),
         }
     }
 
@@ -81,6 +90,20 @@ impl HandleShared {
 
     pub(crate) fn mark_finished(&self) {
         self.running.store(false, Ordering::SeqCst);
+        // Unblock any upload pump thread waiting for byte credits: it re-
+        // checks `running` and aborts the transfer instead of hanging.
+        self.file_budget.wake_all();
+    }
+
+    /// Reserves `bytes` outbound file-transfer credits (see
+    /// [`SessionHandle::reserve_file_budget`]).
+    pub(crate) fn reserve_file_budget(&self, bytes: usize) -> bool {
+        self.file_budget.acquire(bytes, &self.running)
+    }
+
+    /// Returns `bytes` file-transfer credits to the pool.
+    pub(crate) fn release_file_budget(&self, bytes: usize) {
+        self.file_budget.release(bytes);
     }
 }
 
@@ -152,6 +175,22 @@ impl SessionHandle {
             .cmd_tx
             .send(cmd)
             .map_err(|_| SessionError::SessionClosed)
+    }
+
+    /// Reserves `bytes` of the outbound file-transfer budget before queueing
+    /// a `FILE_TRANSFER_CHUNK` payload of that size.
+    ///
+    /// The command channel is unbounded and the daemon only acknowledges END
+    /// (never individual chunks), so the sender must be able to stream ahead
+    /// of any per-chunk ACK. This budget provides the flow control the wire
+    /// protocol lacks: it blocks until the session worker drained enough
+    /// previously queued chunks (each releases its bytes after the wire
+    /// write, or after being dropped while disconnected), bounding the
+    /// upload payload queued in memory at the budget capacity. Returns
+    /// `false` when the session terminated while waiting — the caller should
+    /// abort the transfer.
+    pub fn reserve_file_budget(&self, bytes: usize) -> bool {
+        self.inner.shared.reserve_file_budget(bytes)
     }
 
     /// Current lifecycle state snapshot.

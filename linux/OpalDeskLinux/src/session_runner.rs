@@ -34,6 +34,11 @@ pub struct SessionStartOptions {
     pub host: String,
     /// OpalCast TLS port.
     pub port: u16,
+    /// Auth-token persistence key. The host a token is stored under and the
+    /// host it is looked up under must match, which is why this is explicit:
+    /// `--usb` sessions connect to `127.0.0.1` (the adb forward) while their
+    /// token belongs to a device identity (explicit host or adb serial).
+    pub token_key: String,
     /// Session role (always [`SessionRole::Desktop`]).
     pub role: SessionRole,
     /// Stable persisted client id.
@@ -279,7 +284,9 @@ fn run_event_loop(
     let resolve_coordinator = |slot: &Mutex<Option<Arc<DisplayCoordinator>>>,
                                handle: SessionHandle|
      -> Arc<DisplayCoordinator> {
-        let mut slot = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut slot = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         slot.get_or_insert_with(|| {
             Arc::new(crate::display_coordinator::DisplayCoordinator::new(
                 StreamRequest::new(params.width, params.height, params.dpi),

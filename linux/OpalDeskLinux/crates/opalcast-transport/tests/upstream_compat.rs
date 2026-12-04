@@ -165,8 +165,17 @@ fn generation_with_192_data_and_32_parity_shards_reassembles() {
     let payload: Vec<u8> = (0..226_000u32)
         .map(|i| (i.wrapping_mul(31) ^ (i >> 5)) as u8)
         .collect();
-    let base = build_frame_packets(SESSION_ID, 77, MEDIA_TYPE_VIDEO, 0, 9_876, &payload, &KEY, 0)
-        .expect("226 KiB frame must fit the upstream 192-shard generation");
+    let base = build_frame_packets(
+        SESSION_ID,
+        77,
+        MEDIA_TYPE_VIDEO,
+        0,
+        9_876,
+        &payload,
+        &KEY,
+        0,
+    )
+    .expect("226 KiB frame must fit the upstream 192-shard generation");
     assert_eq!(
         usize::from(base[0][15]),
         MAX_DATA_SHARDS,
@@ -221,8 +230,9 @@ fn generation_with_192_data_and_32_parity_shards_reassembles() {
                 done = Some(frame);
             }
         }
-        let frame = done
-            .unwrap_or_else(|| panic!("192+32 generation with data shards {lost:?} lost must reassemble"));
+        let frame = done.unwrap_or_else(|| {
+            panic!("192+32 generation with data shards {lost:?} lost must reassemble")
+        });
         assert!(frame.fec_recovered, "parity had to recover {lost:?}");
         assert_eq!(frame.frame_seq, 77);
         assert_eq!(frame.media_type, MEDIA_TYPE_VIDEO);
@@ -339,12 +349,13 @@ async fn late_completing_generation_is_dropped_at_the_delivery_point() {
     let mut audio: Vec<Vec<u8>> = Vec::new();
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
-        assert!(!remaining.is_zero(), "audio sentinel (gen 13) never arrived");
+        assert!(
+            !remaining.is_zero(),
+            "audio sentinel (gen 13) never arrived"
+        );
         match tokio::time::timeout(remaining, rx.recv()).await {
             Ok(Some(TransportEvent::UdpActive(true))) => {}
-            Ok(Some(TransportEvent::Frame(frame)))
-                if frame.ty == frame_type::AUDIO_FRAME =>
-            {
+            Ok(Some(TransportEvent::Frame(frame))) if frame.ty == frame_type::AUDIO_FRAME => {
                 let tag = frame.payload[0];
                 audio.push(frame.payload.to_vec());
                 if tag == 13 {

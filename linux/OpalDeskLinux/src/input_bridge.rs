@@ -974,8 +974,17 @@ impl Dispatch<wl_data_device::WlDataDevice, DeviceData> for InputState {
                 // The offer proxy and its mime list arrive before enter.
                 state.drag_offer = Some(id);
             }
-            wl_data_device::Event::Enter { .. } => {
-                // The dragged data offer was stored on the DataOffer event.
+            wl_data_device::Event::Enter {
+                serial,
+                id: Some(offer),
+                ..
+            } => {
+                // Wayland expects the drag destination to accept one of the
+                // offered MIME types while the pointer is inside the surface:
+                // an offer that never accepts any type gets cancelled and
+                // file managers may then not even send the URI list on drop.
+                accept_drag_offer(&offer, serial);
+                state.drag_offer = Some(offer);
             }
             wl_data_device::Event::Leave => {
                 state.drag_offer = None;
@@ -1014,6 +1023,47 @@ impl Dispatch<wl_data_offer::WlDataOffer, OfferData> for InputState {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(mime_type);
         }
+    }
+}
+
+/// Accepts the most useful offered MIME type at drag-enter time and, for
+/// version 3+ offers, negotiates a copy DnD action.
+///
+/// Without an explicit `wl_data_offer.accept` during drag-over, compositors
+/// treat the offer as declined: the drag is cancelled and a v3 source will
+/// never deliver the data. `set_actions` (v3+) must be sent before drop for
+/// the source to pick a final action — only `copy` makes sense here (the
+/// daemon writes the file into its download directory).
+fn accept_drag_offer(offer: &wl_data_offer::WlDataOffer, serial: u32) {
+    let mimes = offer
+        .data::<OfferData>()
+        .map(|data| {
+            data.mimes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        })
+        .unwrap_or_default();
+    let Some(chosen) = pick_mime(&mimes) else {
+        opal_log!(
+            "INPUT",
+            "INFO drag ignored: no usable MIME type in {mimes:?}"
+        );
+        // Explicitly decline: accepting `None` cancels the drag cleanly.
+        offer.accept(serial, None);
+        return;
+    };
+    opal_log!(
+        "INPUT",
+        "drag-enter: accepting mime '{chosen}' ({} offered types)",
+        mimes.len()
+    );
+    offer.accept(serial, Some(chosen));
+    if offer.version() >= 3 {
+        offer.set_actions(
+            wl_data_device_manager::DndAction::Copy,
+            wl_data_device_manager::DndAction::Copy,
+        );
     }
 }
 
@@ -1061,6 +1111,12 @@ fn handle_drop(offer: &wl_data_offer::WlDataOffer, shared: &Arc<InputShared>) {
             return;
         }
     };
+    // Version 3+ DnD contract: after the transfer completed (EOF reached),
+    // the destination must `finish` so the source learns the drop succeeded
+    // instead of treating it as cancelled.
+    if offer.version() >= 3 {
+        offer.finish();
+    }
     if chosen == "text/uri-list" {
         let body = String::from_utf8_lossy(&body).into_owned();
         let paths = parse_uri_list(&body);

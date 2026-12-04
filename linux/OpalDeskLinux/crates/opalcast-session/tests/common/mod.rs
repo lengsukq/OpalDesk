@@ -599,6 +599,9 @@ pub fn fast_tuning(clock: &MockClock) -> SessionTuning {
         forward_raw_audio: false,
         audio_queue_frames: 16,
         audio_error_degrade_after: 30,
+        // Small budget: mock-link tests never stream files, but the field
+        // must stay explicit so a future upload test notices it here.
+        file_budget_bytes: 64 * 1024,
         now_us: clock.fn_handle(),
     }
 }

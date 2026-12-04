@@ -212,11 +212,34 @@ fn teardown<T: FrameTransport>(
 /// while disconnected (the front-end re-issues RESIZE_CONFIG after the next
 /// shell resize event).
 ///
+/// `FILE_TRANSFER_CHUNK` payload bytes release their file-transfer budget
+/// credit on every exit path of this function (sent, dropped while
+/// disconnected, or failed to encode) — the upload pump blocks on those
+/// credits, so a release may never be skipped or a large upload would wedge
+/// once the budget drains.
+///
 /// With `OPALDESK_LINUX_INPUT_DEBUG=1`, every input-family command is logged
 /// after its wire frame is handed to the transport (type, payload bytes) so
 /// field diagnostics can separate "input never generated" from "input sent"
 /// on the USB/plain path.
 async fn dispatch_command<T: FrameTransport>(
+    ctx: &WorkerCtx<T>,
+    transport: Option<&T>,
+    cmd: ControlCommand,
+) -> Result<(), String> {
+    let file_bytes = match &cmd {
+        ControlCommand::FileTransferChunk(chunk) => chunk.data.len(),
+        _ => 0,
+    };
+    let result = dispatch_command_uncounted(ctx, transport, cmd).await;
+    if file_bytes > 0 {
+        ctx.shared.release_file_budget(file_bytes);
+    }
+    result
+}
+
+/// [`dispatch_command`] without the file-budget release wrapper.
+async fn dispatch_command_uncounted<T: FrameTransport>(
     ctx: &WorkerCtx<T>,
     transport: Option<&T>,
     cmd: ControlCommand,

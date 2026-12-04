@@ -36,8 +36,8 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use opalcast_session::{SessionHandle, SessionParams};
 use opal_contract::ControlCommand;
+use opalcast_session::{SessionHandle, SessionParams};
 
 // ===== Value objects (pure core) =====
 
@@ -200,7 +200,9 @@ pub struct DisplayCoordinator {
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl DisplayCoordinator {
@@ -392,7 +394,11 @@ mod tests {
             let current = Arc::new(Mutex::new(Instant::now()));
             let now: NowFn = {
                 let current = Arc::clone(&current);
-                Arc::new(move || *current.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+                Arc::new(move || {
+                    *current
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                })
             };
             (FakeClock { current }, now)
         }

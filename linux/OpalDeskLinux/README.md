@@ -1,7 +1,7 @@
 # OpalDesk Linux Client (`opaldesk-linux`)
 
 Native Linux Wayland client for OpalDesk: mirrors the OpalDesk phone desktop
-(or a single app) into a native `xdg_toplevel` window with keyboard, mouse,
+into a native `xdg_toplevel` window with keyboard, mouse,
 touch, IME, clipboard sync and file drag-in/out — streamed over TLS (TOFU) with
 an optional UDP/FEC media upgrade.
 
@@ -17,6 +17,13 @@ Debian/Ubuntu (FFmpeg 6.1+ and FFmpeg 8 both work):
 sudo apt install -y libavcodec-dev libavutil-dev libswscale-dev libva-dev \
     libasound2-dev libclang-dev clang pkg-config
 ```
+
+If bindgen then fails on `#include_next <limits.h>` (a gcc/clang header-chain
+mismatch on some distro combinations), source
+[`scripts/bindgen-env.sh`](scripts/bindgen-env.sh) — it discovers the local
+gcc include directory and exports `BINDGEN_EXTRA_CLANG_ARGS` for the shell.
+Do **not** hardcode your machine's path in `.cargo/config.toml`: that file
+applies to every checkout.
 
 Additional runtime requirements (already present on any Wayland desktop):
 `libxkbcommon` (keyboard layouts, loaded at build time) and a compositor with
@@ -39,8 +46,8 @@ On CI the FFmpeg dev packages are provided by the BtbN FFmpeg 8 shared build
 ## Usage
 
 ```text
-opaldesk-linux connect <HOST> [--port 19878] [--mode desktop|app --pkg PKG]
-                          [--no-udp] [--latency-log] [--pin <PIN>]
+opaldesk-linux connect <HOST> [--port 19878] [--no-udp] [--latency-log] [--pin <PIN>]
+                          [--usb] [--adb-port 19878]   (HOST optional with --usb)
 opaldesk-linux list-apps <HOST> [--port 19878] [--timeout-secs 15]
 opaldesk-linux latency-report <HOST> [--port 19878] [--duration-secs 60]
 ```
@@ -50,9 +57,6 @@ Examples:
 ```bash
 # Full desktop mirror in a window (UDP media upgrade enabled by default)
 opaldesk-linux connect 192.168.1.23 --latency-log
-
-# Single-app pop-out stream
-opaldesk-linux connect 192.168.1.23 --mode app --pkg com.example.notes
 
 # TCP-only streaming
 opaldesk-linux connect 192.168.1.23 --no-udp
@@ -104,6 +108,8 @@ command to run manually), then connects to `127.0.0.1:<adb-port>` in **plain
 mode** — the daemon's USB `LocalServerSocket` speaks bare OPD1 without TLS,
 so the TOFU trust store is not involved. The UDP media upgrade is disabled on
 this path (adb forwards TCP only); frames ride the forwarded TCP channel.
+Auth tokens for USB connects are keyed by the explicit `<HOST>` argument when
+one is given, otherwise by the adb device serial (`usb:<serial>`).
 
 First USB pairing still needs the trust/prompt on the phone? No — the USB
 daemon path does not perform certificate auth; the phone must simply have
@@ -153,7 +159,7 @@ Useful greps: `OPALDESK_LINUX_SESSION` (state machine + pairing prompts),
 
 1. Phone: OpalDesk → 投屏 → 开启 Wi-Fi 直连 (:19878); Linux machine on the same
    network segment. The phone UI (or `adb shell ip route`) shows the phone IP.
-2. `cargo run --release -- connect <phone-ip> --mode desktop --latency-log`,
+2. `cargo run --release -- connect <phone-ip> --latency-log`,
    accept the trust prompt on the phone (or pass `--pin` when asked).
 3. M1 glass-to-glass: photograph phone + Linux screen simultaneously.
    Target < 100 ms; verify zero tearing and 30-minute stability
@@ -180,12 +186,15 @@ session-events thread  merged SessionEvent stream → UI/bridges (resize resend,
                        token persistence, clipboard, files, IME, latency)
 input thread           wl_seat queue → opal-input mappers → ControlCommands
 clipboard threads      remote-push writer + local-change watcher (wl-clipboard-rs)
-transfer thread        FileSender chunk pump (drag-in uploads, ACK window = 4)
+transfer thread        FileSender chunk pump (drag-in uploads: END-only ack
+                       contract + 32 MiB byte-budget backpressure, queued
+                       uploads run one at a time)
 ctrl-c thread          tokio signal → close_all + graceful exit
 ```
 
 Known Wave 5 watch items are listed in the Wave 4 delivery report (input
-correlation across multiple windows, scroll-sign calibration, drag-out via a
-clipboard URI offer instead of interactive `start_drag`, and a transport-layer
-`tls_decrypt` multi-record chunk fix that must land before real-device video
-streaming is reliable over TCP).
+correlation across multiple windows, scroll-sign calibration, and drag-out via
+a clipboard URI offer instead of interactive `start_drag`). The
+transport-layer `tls_decrypt` multi-record chunk fix formerly listed here has
+landed (`tcp_chunk_larger_than_deframer_read_delivers_all_frames` in
+`opalcast-transport/tests/tls_roundtrip.rs`) and TCP streaming is reliable.

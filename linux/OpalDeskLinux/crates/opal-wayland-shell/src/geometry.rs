@@ -71,10 +71,7 @@ pub fn normalize_bounds(bounds: Option<SizeBounds>) -> Option<SizeBounds> {
     if min_w == 0 || min_h == 0 || max_w == 0 || max_h == 0 {
         return None;
     }
-    Some((
-        (min_w, min_h),
-        (max_w.max(min_w), max_h.max(min_h)),
-    ))
+    Some(((min_w, min_h), (max_w.max(min_w), max_h.max(min_h))))
 }
 
 /// Whether a bounds update must be applied given the previously applied
@@ -106,7 +103,10 @@ mod tests {
     fn normalize_bounds_passes_legal_pairs() {
         let pair = ((300, 600), (1200, 1920));
         assert_eq!(normalize_bounds(Some(pair)), Some(pair));
-        assert_eq!(normalize_bounds(Some(((1, 1), (1, 1)))), Some(((1, 1), (1, 1))));
+        assert_eq!(
+            normalize_bounds(Some(((1, 1), (1, 1)))),
+            Some(((1, 1), (1, 1)))
+        );
         assert_eq!(normalize_bounds(None), None);
     }
 

@@ -59,19 +59,24 @@ pub const FLAG_PARITY: u8 = 0x02;
 pub const FLAG_CONFIG_INLINE: u8 = 0x04;
 /// Maximum shard body size in bytes (kept below the IPv6 minimum MTU).
 pub const MAX_SHARD_BYTES: usize = 1180;
-/// Maximum data shards per FEC generation on the **send** path (larger
-/// frames fall back to TCP). Upstream daemon v1.0.26 raised this cap
-/// 64 -> 192 (~226 KiB per UDP frame).
+/// Maximum data shards per FEC generation (larger frames fall back to TCP).
+/// Upstream daemon v1.0.26 raised this cap 64 -> 192 (~226 KiB per UDP
+/// frame).
 ///
-/// This ceiling constrains **only** outgoing packets. The receive path
-/// sizes every generation dynamically from the OPU1 header
-/// (`data_shards + parity_shards`), validating just the GF(2^8) index
-/// space bound of 255 total shards, and never consults either constant.
+/// This ceiling also gates the **receive** path (see
+/// [`MediaReassembler::accept`]): a datagram declaring more shards than any
+/// legitimate sender emits is dropped before a generation slot is allocated.
 pub const MAX_DATA_SHARDS: usize = 192;
-/// Maximum parity shards per FEC generation on the **send** path
-/// (upstream daemon v1.0.26 raised this cap 16 -> 32). Receive-path
-/// capacity is dynamic; see [`MAX_DATA_SHARDS`].
+/// Maximum parity shards per FEC generation (upstream daemon v1.0.26 raised
+/// this cap 16 -> 32). Also gates the receive path like
+/// [`MAX_DATA_SHARDS`].
 pub const MAX_PARITY_SHARDS: usize = 32;
+/// Upper bound on the total payload bytes cached across all incomplete
+/// generations (receive-path memory discipline). The OPU1 header is
+/// untrusted and GCM verification only happens after a generation completes,
+/// so without this cap a malicious LAN sender could fill `max_generations`
+/// slots with shards faster than the stale-reaper expires them.
+pub const MAX_PENDING_SHARD_BYTES: usize = 32 * 1024 * 1024;
 /// Daemon default FEC redundancy percentage.
 pub const DEFAULT_FEC_PCT: u8 = 20;
 /// Punch handshake deadline (`DEFAULT_PUNCH_TIMEOUT_MS` in the daemon).
@@ -481,6 +486,12 @@ pub struct MediaReassembler {
     /// FIFO eviction order for `retired` (bounded at 1024 entries).
     retired_order: VecDeque<(u8, u32)>,
     max_generations: usize,
+    /// Upper bound on payload bytes cached across all incomplete
+    /// generations ([`MAX_PENDING_SHARD_BYTES`]; overridable for tests via
+    /// [`MediaReassembler::with_shard_byte_budget`]).
+    max_pending_shard_bytes: usize,
+    /// Payload bytes currently cached across all incomplete generations.
+    pending_shard_bytes: usize,
     skipped_retired: u64,
     skipped_geometry: u64,
     skipped_overload: u64,
@@ -490,6 +501,16 @@ pub struct MediaReassembler {
 impl MediaReassembler {
     /// Creates a reassembler bound to one UDP session.
     pub fn new(session_id: u32, aes_key: [u8; GCM_KEY_BYTES]) -> Self {
+        Self::with_shard_byte_budget(session_id, aes_key, MAX_PENDING_SHARD_BYTES)
+    }
+
+    /// Like [`MediaReassembler::new`] with an explicit cap on the payload
+    /// bytes cached across incomplete generations.
+    pub fn with_shard_byte_budget(
+        session_id: u32,
+        aes_key: [u8; GCM_KEY_BYTES],
+        max_pending_shard_bytes: usize,
+    ) -> Self {
         Self {
             session_id,
             aes_key,
@@ -497,6 +518,8 @@ impl MediaReassembler {
             retired: HashSet::new(),
             retired_order: VecDeque::new(),
             max_generations: 512,
+            max_pending_shard_bytes,
+            pending_shard_bytes: 0,
             skipped_retired: 0,
             skipped_geometry: 0,
             skipped_overload: 0,
@@ -512,6 +535,11 @@ impl MediaReassembler {
     /// Number of generations currently pending completion.
     pub fn pending_generations(&self) -> usize {
         self.generations.len()
+    }
+
+    /// Payload bytes currently cached across incomplete generations.
+    pub fn pending_shard_bytes(&self) -> usize {
+        self.pending_shard_bytes
     }
 
     /// Diagnostic counters for `accept`'s internal (signature-invisible)
@@ -578,10 +606,28 @@ impl MediaReassembler {
         if data_shards == 0 {
             return Ok(None);
         }
+        // Untrusted-geometry gate: reject shard counts no legitimate sender
+        // emits BEFORE any slot allocation or copy. The declared counts come
+        // straight off the wire; a datagram claiming `data_shards=254` could
+        // otherwise allocate a 255-slot generation and, repeated across many
+        // sequence numbers, pin hundreds of MiB inside the 1 s stale-expiry
+        // window (GCM verification only happens after a generation completes
+        // — far too late to protect the allocation).
+        if data_shards > MAX_DATA_SHARDS || parity_shards > MAX_PARITY_SHARDS {
+            self.skipped_geometry += 1;
+            return Ok(None);
+        }
         if !self.generations.contains_key(&key) {
             if self.generations.len() >= self.max_generations {
                 self.skipped_overload += 1;
                 return Ok(None); // overload guard: refuse new generations
+            }
+            // Budget pre-check before the slot allocation: a flooding
+            // sender must not burn the generation quota with empty slots
+            // either.
+            if self.pending_shard_bytes + shard_size > self.max_pending_shard_bytes {
+                self.skipped_overload += 1;
+                return Ok(None);
             }
             self.generations.insert(
                 key,
@@ -613,9 +659,17 @@ impl MediaReassembler {
             return Ok(None);
         }
         if gen.shards[idx].is_none() {
+            // Pending-byte budget: bound the total payload cached across
+            // incomplete generations so a flooding sender cannot outpace the
+            // stale-reaper.
+            if self.pending_shard_bytes + shard_size > self.max_pending_shard_bytes {
+                self.skipped_overload += 1;
+                return Ok(None);
+            }
             gen.shards[idx] =
                 Some(datagram[OPU1_HEADER_SIZE..OPU1_HEADER_SIZE + shard_size].to_vec());
             gen.present += 1;
+            self.pending_shard_bytes += shard_size;
         }
         gen.last_activity_ms = now_ms;
 
@@ -623,6 +677,9 @@ impl MediaReassembler {
             return Ok(None);
         }
         let gen = self.generations.remove(&key).expect("checked above");
+        self.pending_shard_bytes = self
+            .pending_shard_bytes
+            .saturating_sub(generation_stored_bytes(&gen));
         let result = decode_generation(
             &gen.shards,
             self.session_id,
@@ -653,11 +710,23 @@ impl MediaReassembler {
             .map(|(k, _)| *k)
             .collect();
         for key in &expired {
-            self.generations.remove(key);
+            if let Some(gen) = self.generations.remove(key) {
+                self.pending_shard_bytes = self
+                    .pending_shard_bytes
+                    .saturating_sub(generation_stored_bytes(&gen));
+            }
             self.retire(key.0, key.1);
         }
         expired.len()
     }
+}
+
+/// Payload bytes actually cached inside one generation (budget accounting).
+fn generation_stored_bytes(gen: &Generation) -> usize {
+    gen.shards
+        .iter()
+        .map(|slot| slot.as_ref().map_or(0, Vec::len))
+        .sum()
 }
 
 /// Standard base64 with padding (the daemon uses `java.util.Base64`).
@@ -859,6 +928,77 @@ mod tests {
         assert!(rs.accept(&pkts[0], 0).unwrap().is_some());
         // Duplicate of a retired sequence is ignored.
         assert!(rs.accept(&pkts[0], 1).unwrap().is_none());
+    }
+
+    /// Forges one OPU1 datagram with arbitrary header fields (the
+    /// untrusted-input simulation the legitimate builder cannot express).
+    fn forge_opu1(
+        session_id: u32,
+        seq: u32,
+        shard_idx: u8,
+        data: u8,
+        parity: u8,
+        shard_size: u16,
+    ) -> Vec<u8> {
+        let mut pkt = vec![0u8; OPU1_HEADER_SIZE + usize::from(shard_size)];
+        pkt[0..4].copy_from_slice(&OPU1_MAGIC.to_be_bytes());
+        pkt[4..8].copy_from_slice(&session_id.to_be_bytes());
+        pkt[8..12].copy_from_slice(&seq.to_be_bytes());
+        pkt[12] = MEDIA_TYPE_VIDEO;
+        pkt[13] = 0; // flags
+        pkt[14] = shard_idx;
+        pkt[15] = data;
+        pkt[16] = parity;
+        pkt[17..19].copy_from_slice(&shard_size.to_be_bytes());
+        pkt
+    }
+
+    /// A datagram declaring shard counts no legitimate sender emits (the
+    /// send path caps data at 192 / parity at 32) must be dropped before a
+    /// generation slot is allocated: a `data_shards=254, parity_shards=1`
+    /// geometry would otherwise create a 255-slot generation per sequence
+    /// number and pin hundreds of MiB inside the 1 s stale-expiry window,
+    /// long before GCM verification could reject anything.
+    #[test]
+    fn reassembler_rejects_untrusted_shard_geometry_before_allocation() {
+        let mut rs = MediaReassembler::new(9, key());
+        let geometry_before = rs.internal_rejection_counts()[1];
+
+        let bomb = forge_opu1(9, 1, 0, 254, 1, 100);
+        assert!(rs.accept(&bomb, 0).unwrap().is_none());
+        assert_eq!(rs.pending_generations(), 0, "no slot may be allocated");
+
+        let bomb = forge_opu1(9, 1, 0, 2, 33, 100);
+        assert!(rs.accept(&bomb, 0).unwrap().is_none());
+        assert_eq!(rs.pending_generations(), 0, "no slot may be allocated");
+
+        assert_eq!(rs.internal_rejection_counts()[1], geometry_before + 2);
+    }
+
+    /// The pending-byte budget bounds the payload cached across incomplete
+    /// generations: once full, further shards are refused (overload
+    /// counter) instead of accumulating until the stale-reaper runs, and
+    /// expiring a generation returns its bytes.
+    #[test]
+    fn reassembler_pending_byte_budget_bounds_cached_payload() {
+        // Two 100-byte shards per generation; a 150-byte budget fits exactly
+        // one shard.
+        let mut rs = MediaReassembler::with_shard_byte_budget(9, key(), 150);
+        let shard = forge_opu1(9, 1, 0, 2, 0, 100);
+        assert!(rs.accept(&shard, 0).unwrap().is_none());
+        assert_eq!(rs.pending_shard_bytes(), 100);
+
+        // A shard of a second generation would cross the budget: refused.
+        let shard = forge_opu1(9, 2, 0, 2, 0, 100);
+        let overload_before = rs.internal_rejection_counts()[2];
+        assert!(rs.accept(&shard, 0).unwrap().is_none());
+        assert_eq!(rs.pending_shard_bytes(), 100);
+        assert_eq!(rs.pending_generations(), 1);
+        assert_eq!(rs.internal_rejection_counts()[2], overload_before + 1);
+
+        // Expiring the generation returns the bytes to the budget.
+        assert_eq!(rs.expire_before(2000, 1000), 1);
+        assert_eq!(rs.pending_shard_bytes(), 0);
     }
 
     /// Replays the exact header shapes captured from a real device

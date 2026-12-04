@@ -37,7 +37,7 @@ pub fn run_list_apps(
 
     let (app_tx, app_rx) = mpsc::channel::<Vec<AppEntry>>();
     let hooks = EventHooks {
-        host: opts.host.clone(),
+        host: opts.token_key.clone(),
         quit: Arc::new(AtomicBool::new(false)),
         exit_reason: Arc::new(Mutex::new(String::new())),
         app_list_tx: Some(app_tx),
@@ -86,7 +86,7 @@ pub fn run_latency_report(
     let exit_reason = Arc::new(Mutex::new(String::new()));
     let quit = Arc::new(AtomicBool::new(false));
     let hooks = EventHooks {
-        host: opts.host.clone(),
+        host: opts.token_key.clone(),
         latency_tx: Some(latency_tx),
         quit: Arc::clone(&quit),
         exit_reason: Arc::clone(&exit_reason),

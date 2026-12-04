@@ -246,6 +246,11 @@ pub struct SessionTuning {
     /// Consecutive AAC decoder errors before audio degrades to disabled
     /// until the next AUDIO_CONFIG re-creates the pipeline. Default 30.
     pub audio_error_degrade_after: u32,
+    /// Capacity of the outbound file-transfer byte budget (see
+    /// [`crate::budget`]): the upper bound on upload payload bytes queued in
+    /// the command channel but not yet written to the wire. Default
+    /// [`DEFAULT_FILE_BUDGET_BYTES`] (32 MiB).
+    pub file_budget_bytes: usize,
     /// Monotonic microsecond clock for PING ids, RTT and arrival offsets.
     /// Defaults to the wall-clock-based `current_timestamp_us` from the
     /// protocol crate (consistent within one session).
@@ -267,6 +272,7 @@ impl Default for SessionTuning {
             forward_raw_audio: false,
             audio_queue_frames: 32,
             audio_error_degrade_after: 30,
+            file_budget_bytes: crate::DEFAULT_FILE_BUDGET_BYTES,
             now_us: Arc::new(opalcast_protocol::current_timestamp_us),
         }
     }
@@ -287,6 +293,7 @@ impl std::fmt::Debug for SessionTuning {
             .field("forward_raw_audio", &self.forward_raw_audio)
             .field("audio_queue_frames", &self.audio_queue_frames)
             .field("audio_error_degrade_after", &self.audio_error_degrade_after)
+            .field("file_budget_bytes", &self.file_budget_bytes)
             .finish_non_exhaustive()
     }
 }

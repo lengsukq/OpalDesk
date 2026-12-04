@@ -13,10 +13,22 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use crate::error::AppError;
 use crate::opal_log;
+
+/// Owner-only mode for the config file: it carries bearer tokens the daemon
+/// accepts directly, so no other local user may read it.
+#[cfg(unix)]
+pub const CONFIG_FILE_MODE: u32 = 0o600;
+/// Owner-only mode for the `opaldesk` data directory (it contains the config
+/// file and the TOFU trust store).
+#[cfg(unix)]
+pub const DATA_DIR_MODE: u32 = 0o700;
 
 /// Directory layout for one client installation.
 #[derive(Debug, Clone)]
@@ -69,6 +81,9 @@ impl ClientConfig {
     pub fn load_or_create(dirs: &DataDirs) -> Result<ClientConfig, AppError> {
         fs::create_dir_all(&dirs.root)
             .map_err(|e| AppError::Config(format!("create {}: {e}", dirs.root.display())))?;
+        // The root dir holds the bearer tokens and the trust store: tighten a
+        // possibly pre-existing (too permissive) directory as well.
+        restrict_dir_permissions(&dirs.root);
         match fs::read(&dirs.config_file) {
             Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
                 Ok(value) => Ok(ClientConfig::from_json(&value)),
@@ -111,18 +126,21 @@ impl ClientConfig {
     }
 
     /// Persists the config atomically (temp file + rename in the same dir).
+    ///
+    /// The file carries bearer tokens the daemon accepts directly, so it is
+    /// created owner-only (0600) — `fs::write`'s umask-derived default would
+    /// produce a world-readable 0644 file under the common umask 022, letting
+    /// any other local user steal tokens and impersonate a trusted client.
     pub fn save(&self, dirs: &DataDirs) -> Result<(), AppError> {
         let value = serde_json::json!({
             "client_id": self.client_id,
             "auth_tokens": self.auth_tokens,
         });
+        let bytes = serde_json::to_vec_pretty(&value)
+            .map_err(|e| AppError::Config(format!("serialize config: {e}")))?;
         let tmp = dirs.config_file.with_extension("json.tmp");
-        fs::write(
-            &tmp,
-            serde_json::to_vec_pretty(&value)
-                .map_err(|e| AppError::Config(format!("serialize config: {e}")))?,
-        )
-        .map_err(|e| AppError::Config(format!("write {}: {e}", tmp.display())))?;
+        write_private(&tmp, &bytes)
+            .map_err(|e| AppError::Config(format!("write {}: {e}", tmp.display())))?;
         fs::rename(&tmp, &dirs.config_file)
             .map_err(|e| AppError::Config(format!("rename {}: {e}", dirs.config_file.display())))?;
         Ok(())
@@ -146,6 +164,45 @@ impl ClientConfig {
         self.auth_tokens.insert(host.to_string(), token.to_string());
         self.save(dirs)
     }
+}
+
+/// Forces owner-only permissions on the data root directory (bearer tokens
+/// and the trust store live inside). Best-effort; non-unix platforms are a
+/// no-op.
+fn restrict_dir_permissions(dir: &Path) {
+    #[cfg(unix)]
+    {
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(DATA_DIR_MODE));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+    }
+}
+
+/// Creates (or truncates) `path` with owner-only permissions (0600) and
+/// writes `bytes`, so a umask like 022 can never produce a group/world
+/// readable token file. On non-unix platforms falls back to `fs::write`.
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    #[cfg(unix)]
+    {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(CONFIG_FILE_MODE)
+            .open(path)?;
+        // Re-assert: `mode()` only applies at creation, and a stale tmp file
+        // left by an interrupted save could still carry looser permissions.
+        file.set_permissions(fs::Permissions::from_mode(CONFIG_FILE_MODE))?;
+        file.write_all(bytes)?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(path, bytes)?;
+    }
+    Ok(())
 }
 
 /// Generates a fresh `opaldesk-linux-<16 hex>` client id from
@@ -233,5 +290,55 @@ mod tests {
         let a = generate_client_id();
         let b = generate_client_id();
         assert_ne!(a, b);
+    }
+
+    /// The token file and its directory must be owner-private: the saved
+    /// `auth_tokens` are bearer credentials the daemon accepts directly.
+    #[cfg(unix)]
+    #[test]
+    fn config_file_and_root_dir_are_owner_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dirs, _guard) = temp_dirs("perms");
+        let mut config = ClientConfig::load_or_create(&dirs).expect("create");
+        config
+            .store_token(&dirs, "192.168.1.42", "tok-abc")
+            .expect("store");
+
+        let dir_mode = fs::metadata(&dirs.root)
+            .expect("dir metadata")
+            .permissions()
+            .mode();
+        assert_eq!(dir_mode & 0o777, 0o700, "data dir must be 0700");
+
+        let file_mode = fs::metadata(&dirs.config_file)
+            .expect("file metadata")
+            .permissions()
+            .mode();
+        assert_eq!(file_mode & 0o777, 0o600, "token file must be 0600");
+
+        // Re-saving over an existing file keeps the private mode.
+        config
+            .store_token(&dirs, "192.168.1.42", "tok-rotated")
+            .expect("store again");
+        let file_mode = fs::metadata(&dirs.config_file)
+            .expect("file metadata")
+            .permissions()
+            .mode();
+        assert_eq!(file_mode & 0o777, 0o600);
+    }
+
+    /// A pre-existing too-permissive directory is tightened on load.
+    #[cfg(unix)]
+    #[test]
+    fn load_tightens_preexisting_loose_dir() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dirs, _guard) = temp_dirs("tighten");
+        std::fs::set_permissions(&dirs.root, fs::Permissions::from_mode(0o755)).expect("loosen");
+        ClientConfig::load_or_create(&dirs).expect("load");
+        let dir_mode = fs::metadata(&dirs.root)
+            .expect("dir metadata")
+            .permissions()
+            .mode();
+        assert_eq!(dir_mode & 0o777, 0o700);
     }
 }
