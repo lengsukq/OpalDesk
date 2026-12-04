@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -33,13 +34,18 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.lengsukq.opaldesk.compositor.AppCatalogRepository
 import io.github.lengsukq.opaldesk.compositor.InstalledAppEntry
+import io.github.lengsukq.opaldesk.ui.ChromeGlyph
+import io.github.lengsukq.opaldesk.ui.LocalOpalColors
+import io.github.lengsukq.opaldesk.ui.OpalGlyphIcon
 import io.github.lengsukq.opaldesk.ui.OpalGuideDesktopIconTile
 import io.github.lengsukq.opaldesk.ui.OpalPalette
 import io.github.lengsukq.opaldesk.ui.OpalText
@@ -153,7 +159,11 @@ sealed interface DesktopGridShortcutItem {
     }
 
     data class App(val entry: InstalledAppEntry) : DesktopGridShortcutItem {
-        override val stableKey: String = "app_${entry.appKey}"
+        override val stableKey: String = appPlacementKey(entry.appKey)
+    }
+
+    companion object {
+        fun appPlacementKey(appKey: String): String = "app_$appKey"
     }
 }
 
@@ -217,6 +227,35 @@ internal fun DexSettingsShortcutIcon(modifier: Modifier = Modifier) {
 }
 
 @Composable
+internal fun FrostedDeleteBadge(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    badgeSize: Dp = 24.dp,
+    iconSize: Dp = 10.dp,
+    touchSize: Dp = badgeSize,
+) {
+    val colors = LocalOpalColors.current
+    Box(
+        modifier = modifier
+            .size(touchSize)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(badgeSize)
+                .clip(CircleShape)
+                .background(if (colors.isDark) Color(0xE02A181C) else Color(0xF0FFF1F2))
+                .border(1.dp, OpalPalette.AccentDanger.copy(alpha = 0.68f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            OpalGlyphIcon(glyph = ChromeGlyph.CLOSE, tint = OpalPalette.AccentDanger, size = iconSize)
+        }
+    }
+}
+
+@Composable
 internal fun DesktopGridShortcutTile(
     item: DesktopGridShortcutItem,
     isEditMode: Boolean,
@@ -225,6 +264,8 @@ internal fun DesktopGridShortcutTile(
     onContextGuide: (Offset) -> Unit,
     onLaunchApp: (InstalledAppEntry) -> Unit,
     onContextApp: (String, Offset) -> Unit,
+    onRemoveShortcut: ((DesktopGridShortcutItem) -> Unit)? = null,
+    fallbackDragModifier: Modifier? = null,
     modifier: Modifier = Modifier,
 ) {
     val ctx = LocalContext.current
@@ -239,101 +280,125 @@ internal fun DesktopGridShortcutTile(
     val tileAlpha by animateFloatAsState(if (lifted) .25f else if (isEditMode) .72f else 1f, tween(130), label = "desktopLiftAlpha")
 
     Box(
-        modifier = modifier.alpha(tileAlpha),
+        modifier = modifier,
         contentAlignment = Alignment.Center,
     ) {
-        when (item) {
-            DesktopGridShortcutItem.BuiltinDexSettings -> {
-                val title = if (ctx.resources.configuration.locales[0].language == "zh") "DeX 设置" else "DeX Settings"
-                DexSettingsDesktopIconTile(
-                    onOpen = { if (!isEditMode) onOpenDexSettings() },
-                    interactionModifier = drag?.let {
-                        Modifier.spotlightDragGesture(item.stableKey, title, null, it,
-                            immediateDrag = isEditMode, builtin = BuiltinDesktopShortcut.DEX_SETTINGS,
-                            onTap = { if (!isEditMode) onOpenDexSettings() })
-                    },
-                )
-            }
-
-            DesktopGridShortcutItem.BuiltinGuide -> {
-                val title = androidx.compose.ui.res.stringResource(io.github.lengsukq.opaldesk.R.string.guide_icon_label)
-                val selfIcon = remember(ctx.packageName) { AppCatalogRepository.getAppIcon(ctx, ctx.packageName) }
-                OpalGuideDesktopIconTile(
-                    onOpen = { if (!isEditMode) onOpenGuide() },
-                    onContextMenu = { pos -> if (!isEditMode) onContextGuide(pos) },
-                    interactionModifier = drag?.let {
-                        Modifier.spotlightDragGesture(item.stableKey, title, selfIcon, it,
-                            onSecondaryTap = { pos -> if (!isEditMode) onContextGuide(pos) },
-                            immediateDrag = isEditMode, builtin = BuiltinDesktopShortcut.GUIDE,
-                            onTap = { if (!isEditMode) onOpenGuide() })
-                    },
-                )
-            }
-
-            is DesktopGridShortcutItem.App -> {
-                val app = item.entry
-                val icon = remember(app.appKey) {
-                    AppCatalogRepository.getAppIcon(ctx, app.pkg, app.userId, app.profileType)
+        Box(contentAlignment = Alignment.TopCenter) {
+            when (item) {
+                DesktopGridShortcutItem.BuiltinDexSettings -> {
+                    val title = if (ctx.resources.configuration.locales[0].language == "zh") "DeX 设置" else "DeX Settings"
+                    DexSettingsDesktopIconTile(
+                        onOpen = { if (!isEditMode) onOpenDexSettings() },
+                        interactionModifier = drag?.let {
+                            Modifier.spotlightDragGesture(item.stableKey, title, null, it,
+                                immediateDrag = isEditMode, builtin = BuiltinDesktopShortcut.DEX_SETTINGS,
+                                onTap = { if (!isEditMode) onOpenDexSettings() })
+                        } ?: fallbackDragModifier,
+                        modifier = Modifier.alpha(tileAlpha),
+                    )
                 }
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .widthIn(max = 78.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .then(if (drag != null) Modifier.spotlightDragGesture(app.appKey, app.label, icon, drag,
-                            onSecondaryTap = { rootPos -> if (!isEditMode) onContextApp(app.appKey, rootPos) },
-                            immediateDrag = isEditMode,
-                            onTap = { if (!isEditMode) onLaunchApp(app) },
-                        ) else Modifier.onTapOrContextAction(
-                            app.appKey,
-                            isEditMode,
-                            onPrimaryTap = { if (!isEditMode) onLaunchApp(app) },
-                            onContextAction = { rootPos -> if (!isEditMode) onContextApp(app.appKey, rootPos) },
-                        ))
-                        .padding(vertical = 4.dp, horizontal = 4.dp),
-                ) {
-                    val iconShape = RoundedCornerShape(13.dp)
-                    val isDark = OpalPalette.isDark
-                    Box(
+
+                DesktopGridShortcutItem.BuiltinGuide -> {
+                    val title = androidx.compose.ui.res.stringResource(io.github.lengsukq.opaldesk.R.string.guide_icon_label)
+                    val selfIcon = remember(ctx.packageName) { AppCatalogRepository.getAppIcon(ctx, ctx.packageName) }
+                    OpalGuideDesktopIconTile(
+                        onOpen = { if (!isEditMode) onOpenGuide() },
+                        onContextMenu = { pos -> if (!isEditMode) onContextGuide(pos) },
+                        interactionModifier = drag?.let {
+                            Modifier.spotlightDragGesture(item.stableKey, title, selfIcon, it,
+                                onSecondaryTap = { pos -> if (!isEditMode) onContextGuide(pos) },
+                                immediateDrag = isEditMode, builtin = BuiltinDesktopShortcut.GUIDE,
+                                onTap = { if (!isEditMode) onOpenGuide() })
+                        } ?: fallbackDragModifier,
+                        modifier = Modifier.alpha(tileAlpha),
+                    )
+                }
+
+                is DesktopGridShortcutItem.App -> {
+                    val app = item.entry
+                    val icon = remember(app.appKey) {
+                        AppCatalogRepository.getAppIcon(ctx, app.pkg, app.userId, app.profileType)
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .size(48.dp)
-                            .desktopIconGlassShadow(cornerRadiusDp = 13f, isDark = isDark)
-                            .clip(iconShape)
-                            .background(
-                                if (icon == null) {
-                                    OpalPalette.GlassSurface
-                                } else {
-                                    Color.Transparent
-                                },
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (icon != null) {
-                            Image(
-                                bitmap = icon,
-                                contentDescription = app.label,
-                                modifier = Modifier.fillMaxSize(),
+                            .alpha(tileAlpha)
+                            .widthIn(max = 78.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .then(
+                                drag?.let {
+                                    Modifier.spotlightDragGesture(
+                                        app.appKey, app.label, icon, it,
+                                        onSecondaryTap = { rootPos -> if (!isEditMode) onContextApp(app.appKey, rootPos) },
+                                        immediateDrag = isEditMode,
+                                        onTap = { if (!isEditMode) onLaunchApp(app) },
+                                    )
+                                } ?: fallbackDragModifier ?: Modifier.onTapOrContextAction(
+                                    app.appKey,
+                                    isEditMode,
+                                    onPrimaryTap = { if (!isEditMode) onLaunchApp(app) },
+                                    onContextAction = { rootPos -> if (!isEditMode) onContextApp(app.appKey, rootPos) },
+                                ),
                             )
-                        } else {
-                            OpalText(text = app.label.take(1), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            .padding(vertical = 4.dp, horizontal = 4.dp),
+                    ) {
+                        val iconShape = RoundedCornerShape(13.dp)
+                        val isDark = OpalPalette.isDark
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .desktopIconGlassShadow(cornerRadiusDp = 13f, isDark = isDark)
+                                .clip(iconShape)
+                                .background(
+                                    if (icon == null) {
+                                        OpalPalette.GlassSurface
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (icon != null) {
+                                Image(
+                                    bitmap = icon,
+                                    contentDescription = app.label,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                OpalText(text = app.label.take(1), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(OpalPalette.GlassSurface.copy(alpha = if (OpalPalette.isDark) 0.52f else 0.72f))
+                                .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                        ) {
+                            OpalText(
+                                text = app.label,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = OpalPalette.TextPrimary,
+                                maxLines = 1,
+                            )
                         }
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(OpalPalette.GlassSurface.copy(alpha = if (OpalPalette.isDark) 0.52f else 0.72f))
-                            .padding(horizontal = 6.dp, vertical = 1.5.dp),
-                    ) {
-                        OpalText(
-                            text = app.label,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = OpalPalette.TextPrimary,
-                            maxLines = 1,
-                        )
-                    }
                 }
+            }
+            val removeAction = onRemoveShortcut?.takeIf {
+                isEditMode && !lifted && item !is DesktopGridShortcutItem.BuiltinDexSettings
+            }
+            if (removeAction != null) {
+                FrostedDeleteBadge(
+                    onClick = { removeAction(item) },
+                    badgeSize = 22.dp,
+                    iconSize = 9.5.dp,
+                    touchSize = 28.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .offset(x = 22.dp, y = (-4).dp),
+                )
             }
         }
     }

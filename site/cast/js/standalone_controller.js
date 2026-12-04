@@ -294,11 +294,16 @@ export class OpalStandaloneController {
 
   async initialize() {
     this.historyEntries = loadStandaloneHistory();
-    this.renderLobbyHistoryBar();
+    const isStandaloneWindow = this.app.sessionRole === SESSION_ROLE_STANDALONE_APP;
+    if (!isStandaloneWindow) {
+      this.renderLobbyHistoryBar();
+    }
 
     if (this.desktop.enabled) {
-      await this.refreshActiveWindows();
-      this.startActiveWindowPolling();
+      if (!isStandaloneWindow) {
+        await this.refreshActiveWindows();
+        this.startActiveWindowPolling();
+      }
       try {
         this.currentWindowPinned = await this.desktop.getCurrentWindowAlwaysOnTop();
         this.syncPinButtonUi();

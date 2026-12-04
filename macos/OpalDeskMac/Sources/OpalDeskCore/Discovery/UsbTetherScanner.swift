@@ -247,24 +247,20 @@ public enum UsbTetherScanner {
         return map
     }
 
+    private static let netstatTimeoutSeconds: Double = 3.0
+
     private static func runNetstatIPv4Routes() async -> String? {
-        await Task.detached(priority: .utility) {
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/usr/sbin/netstat")
-            proc.arguments = ["-rn", "-f", "inet"]
-            let pipe = Pipe()
-            proc.standardOutput = pipe
-            proc.standardError = FileHandle.nullDevice
-            do {
-                try proc.run()
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                proc.waitUntilExit()
-                guard proc.terminationStatus == 0 else { return nil }
-                return String(data: data, encoding: .utf8)
-            } catch {
-                return nil
-            }
-        }.value
+        do {
+            let result = try await ProcessRunner.run(
+                executable: "/usr/sbin/netstat",
+                arguments: ["-rn", "-f", "inet"],
+                timeout: netstatTimeoutSeconds
+            )
+            guard result.exitCode == 0 else { return nil }
+            return result.stdout
+        } catch {
+            return nil
+        }
     }
 
     /// Performs a read-only TLS `GET /health` probe to verify an OpalDesk cast host and extract its

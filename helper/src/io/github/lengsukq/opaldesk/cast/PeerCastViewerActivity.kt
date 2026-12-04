@@ -288,6 +288,9 @@ class PeerCastViewerActivity : ComponentActivity() {
                             val c = client ?: return@PeerCastViewerContent
                             val isMouse = c.isMouseMotion(ev)
                             if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                                if (imeController.isHardwareImeFocused && !imeVisible) {
+                                    imeController.hideKeyboard()
+                                }
                                 if (isMouse) {
                                     lastInputModality = io.github.lengsukq.opaldesk.ime.InputModality.MOUSE
                                 } else {
@@ -303,18 +306,11 @@ class PeerCastViewerActivity : ComponentActivity() {
                         },
                         onOpenFloatingPicker = {
                             toolbarExpanded = false
+                            imeController.hideKeyboard()
                             client?.requestAppList()
                             showAppPicker = true
                         },
                         onRetryConnect = { startPeerSession() },
-                        onSendBack = {
-                            toolbarInteractTick += 1
-                            client?.sendSystemAction(OpalCastPeerClient.SYS_BACK)
-                        },
-                        onSendHome = {
-                            toolbarInteractTick += 1
-                            client?.sendSystemAction(OpalCastPeerClient.SYS_HOME)
-                        },
                         onExitRemoteFullscreen = {
                             toolbarInteractTick += 1
                             remoteFullscreenTitle = ""
@@ -353,10 +349,6 @@ class PeerCastViewerActivity : ComponentActivity() {
                             selectedBitrateKbps = kbps
                             AppPrefs.setCastBitrateKbps(this@PeerCastViewerActivity, kbps)
                             client?.sendResizeConfig(videoW, videoH, reqDpi, videoFps, kbps)
-                        },
-                        onRequestIdr = {
-                            toolbarInteractTick += 1
-                            client?.requestKeyFrame()
                         },
                         onDisconnect = { finish() },
                     )
@@ -549,6 +541,8 @@ class PeerCastViewerActivity : ComponentActivity() {
                     runOnUiThread {
                         connected = false
                         remoteFullscreenTitle = ""
+                        activeImeController?.hideKeyboard()
+                        composingText = ""
                         stopLocalMicCaptureOnly()
                         micEnabled = false
                         stopLocalCameraCaptureOnly()
@@ -718,7 +712,20 @@ class PeerCastViewerActivity : ComponentActivity() {
         cameraCapturer = null
     }
 
+    override fun onPause() {
+        activeImeController?.hideKeyboard()
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) {
+            activeImeController?.hideKeyboard()
+        }
+    }
+
     override fun onDestroy() {
+        activeImeController?.hideKeyboard()
         stopLocalMicCaptureOnly()
         stopLocalCameraCaptureOnly()
         client?.stop()
@@ -730,14 +737,19 @@ class PeerCastViewerActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN &&
-            io.github.lengsukq.opaldesk.ui.WorkstationKeyDispatcher.isPhysicalKeyboardEvent(event)
-        ) {
-            lastInputModality = io.github.lengsukq.opaldesk.ime.InputModality.KEYBOARD
-            if (imeVisible &&
-                AppPrefs.hardKbdSoftImeModeFlow.value != io.github.lengsukq.opaldesk.protocol.BridgeProtocol.HardKbdSoftIme.SHOW
+        if (event.action == KeyEvent.ACTION_DOWN && !showAppPicker) {
+            if (event.keyCode == KeyEvent.KEYCODE_ESCAPE &&
+                activeImeController?.isHardwareImeFocused == true && !imeVisible
             ) {
-                activeImeController?.hideSoftKeyboardOnly()
+                activeImeController?.hideKeyboard()
+            }
+            if (io.github.lengsukq.opaldesk.ui.WorkstationKeyDispatcher.isPhysicalKeyboardEvent(event)) {
+                lastInputModality = io.github.lengsukq.opaldesk.ime.InputModality.KEYBOARD
+                if (imeVisible &&
+                    AppPrefs.hardKbdSoftImeModeFlow.value != io.github.lengsukq.opaldesk.protocol.BridgeProtocol.HardKbdSoftIme.SHOW
+                ) {
+                    activeImeController?.hideSoftKeyboardOnly()
+                }
             }
         }
         return dispatchPeerCastKeyEvent(
@@ -745,6 +757,7 @@ class PeerCastViewerActivity : ComponentActivity() {
             connected = connected,
             imeVisible = imeVisible,
             hardwareImeFocused = activeImeController?.isHardwareImeFocused == true,
+            showAppPicker = showAppPicker,
             client = client,
             superDispatch = { super.dispatchKeyEvent(it) },
         )

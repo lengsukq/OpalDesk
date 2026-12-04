@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
@@ -329,4 +330,92 @@ private fun resolveWallpaperGradientSpec(wallpaperPreset: Int, isDark: Boolean):
         }
     }
     return WallpaperGradientSpec(stops = stops, glowA = glowA, glowB = glowB, glowC = glowC)
+}
+
+/**
+ * Full-bleed macOS Liquid Frosted Glass canvas refracting the active blurred wallpaper
+ * and atmospheric color glows for fullscreen compositor overlays (e.g., Mission Control).
+ */
+@Composable
+fun OpalLiquidGlassScrimBackdrop() {
+    val c = LocalOpalColors.current
+    val backdrop = LocalOpalGlassBackdrop.current
+    val isDark = c.isDark
+    val active = backdrop.active
+    val veilColors = if (isDark) {
+        if (active) listOf(Color(0x9E0B1220), Color(0xB80E1628), Color(0xC2090F1B))
+        else listOf(Color(0xDE0A101D), Color(0xEA0E1626), Color(0xF0090E1A))
+    } else {
+        if (active) listOf(Color(0x9EEAF1FC), Color(0xB8DFEAF9), Color(0xC4D7E5F7))
+        else listOf(Color(0xE6EEF4FC), Color(0xEEE2ECFA), Color(0xF2D9E6F7))
+    }
+
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val w = size.width.coerceAtLeast(1f)
+        val h = size.height.coerceAtLeast(1f)
+        if (active) {
+            val bmp = backdrop.blurredWallpaper
+            if (bmp != null && bmp.width > 0 && bmp.height > 0) {
+                val scale = maxOf(w / bmp.width.toFloat(), h / bmp.height.toFloat())
+                val drawW = (bmp.width * scale).roundToInt().coerceAtLeast(1)
+                val drawH = (bmp.height * scale).roundToInt().coerceAtLeast(1)
+                val offX = ((w - drawW) * 0.5f).roundToInt()
+                val offY = ((h - drawH) * 0.5f).roundToInt()
+                drawImage(
+                    image = bmp,
+                    dstOffset = IntOffset(offX, offY),
+                    dstSize = IntSize(drawW, drawH),
+                    alpha = if (isDark) 0.88f else 0.92f,
+                )
+            } else if (backdrop.gradientStops.size >= 2) {
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = backdrop.gradientStops,
+                        start = Offset.Zero,
+                        end = Offset(w, h),
+                    ),
+                )
+                val maxDim = maxOf(w, h)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        0.0f to backdrop.glowA.copy(alpha = (backdrop.glowA.alpha * 1.15f).coerceAtMost(0.92f)),
+                        0.5f to backdrop.glowA.copy(alpha = backdrop.glowA.alpha * 0.40f),
+                        1.0f to Color.Transparent,
+                        center = Offset(w * 0.20f, h * 0.22f),
+                        radius = maxDim * 0.58f,
+                    ),
+                    center = Offset(w * 0.20f, h * 0.22f),
+                    radius = maxDim * 0.58f,
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        0.0f to backdrop.glowB.copy(alpha = (backdrop.glowB.alpha * 1.15f).coerceAtMost(0.92f)),
+                        0.5f to backdrop.glowB.copy(alpha = backdrop.glowB.alpha * 0.40f),
+                        1.0f to Color.Transparent,
+                        center = Offset(w * 0.82f, h * 0.72f),
+                        radius = maxDim * 0.56f,
+                    ),
+                    center = Offset(w * 0.82f, h * 0.72f),
+                    radius = maxDim * 0.56f,
+                )
+            }
+        }
+        drawRect(brush = Brush.verticalGradient(colors = veilColors))
+        drawRect(
+            brush = Brush.verticalGradient(
+                0.0f to if (isDark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.44f),
+                0.32f to Color.Transparent,
+                1.0f to Color.Transparent,
+            ),
+        )
+        drawRect(
+            brush = Brush.linearGradient(
+                0.0f to if (isDark) c.accentCyan.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.22f),
+                0.45f to Color.Transparent,
+                1.0f to Color.Transparent,
+                start = Offset.Zero,
+                end = Offset(w * 0.8f, h * 0.6f),
+            ),
+        )
+    }
 }

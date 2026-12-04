@@ -19,6 +19,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.core.view.WindowCompat
 import io.github.lengsukq.opaldesk.BridgeClient
@@ -102,7 +104,27 @@ class RemoteTrackpadActivity : ComponentActivity() {
                 val remote by BridgeClient.remoteStatusFlow.collectAsState()
                 val extSession by ExternalTrackpadBridge.sessionFlow.collectAsState()
                 val directCursorPair by ExternalTrackpadBridge.directCursorFlow.collectAsState()
+                val scene by BridgeClient.sceneFlow.collectAsState()
+                val imeState by BridgeClient.imeStateFlow.collectAsState()
+                val localTextFieldFocused by OpalImeFocusTracker.localComposeTextFieldFocusedFlow.collectAsState()
+                var trackpadImeBarVisible by remember { mutableStateOf(false) }
                 val targetMode = ExternalTrackpadPolicy.resolveTrackpadTarget(remote, extSession)
+
+                val focusedLiveDisplayId = scene.focusedWindow
+                    ?.takeIf { !it.isMinimized && it.isLive }
+                    ?.displayId ?: -1
+                val trackpadFocusFlags = WorkstationKeyDispatcher.resolveCompositorWindowFocusFlags(
+                    focusedWindowDisplayId = focusedLiveDisplayId,
+                    windowLocalImeActive = imeState.bridgeImeActive ||
+                        imeState.effectiveWindowImePolicy == BridgeProtocol.DisplayImePolicy.LOCAL,
+                    localOverlayNeedsFocus = trackpadImeBarVisible,
+                    localTextFieldFocused = localTextFieldFocused,
+                    hostSoftImeVisible = trackpadImeBarVisible,
+                    isForegroundActivityWindow = true,
+                )
+                LaunchedEffect(trackpadFocusFlags) {
+                    WorkstationKeyDispatcher.applyCompositorWindowFocusFlags(window, trackpadFocusFlags)
+                }
 
                 LaunchedEffect(isDark) {
                     val ctrl = WindowCompat.getInsetsController(window, window.decorView)
@@ -152,6 +174,7 @@ class RemoteTrackpadActivity : ComponentActivity() {
                             ExternalTrackpadBridge.getDirectSink()?.closeExternalDesktop()
                             finish()
                         },
+                        onImeBarVisibilityChanged = { trackpadImeBarVisible = it },
                     )
                 } else {
                     val cursor = remoteCursorPosState.value
@@ -181,6 +204,7 @@ class RemoteTrackpadActivity : ComponentActivity() {
                             BridgeClient.disconnectRemoteStreamAsync()
                             finish()
                         },
+                        onImeBarVisibilityChanged = { trackpadImeBarVisible = it },
                     )
                 }
             }
@@ -193,6 +217,7 @@ class RemoteTrackpadActivity : ComponentActivity() {
         BridgeClient.requestBinder(this)
         Thread({
             val latestRemote = BridgeClient.refreshRemoteStatus()
+            BridgeClient.refreshDexImeState()
             val target = ExternalTrackpadPolicy.resolveTrackpadTarget(
                 remote = latestRemote,
                 session = ExternalTrackpadBridge.sessionFlow.value,

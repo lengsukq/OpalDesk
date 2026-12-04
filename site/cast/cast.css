@@ -149,11 +149,15 @@ html, body {
   position: fixed;
   left: 50%;
   top: 50%;
-  width: 1px;
-  height: 1px;
-  padding: 0;
+  width: 220px;
+  height: 32px;
+  padding: 4px 10px;
   margin: 0;
-  border: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font-size: 14px;
+  line-height: 22px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", sans-serif;
   opacity: 0;
   color: transparent;
   background: transparent;
@@ -161,7 +165,19 @@ html, body {
   pointer-events: none;
   resize: none;
   overflow: hidden;
+  white-space: nowrap;
   z-index: 15;
+  transition: opacity 0.12s ease;
+}
+
+.ime-bridge.ime-composing {
+  opacity: 0.96;
+  color: #f8fafc;
+  caret-color: #38bdf8;
+  background: rgba(15, 23, 42, 0.88);
+  border-color: rgba(148, 163, 184, 0.36);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
+  backdrop-filter: blur(12px);
 }
 
 /* ---- Lobby ---- */
@@ -727,6 +743,7 @@ body.desktop-app .hero-copy p {
   z-index: 10;
   background: #05070d;
   overflow: hidden;
+  overscroll-behavior: none;
 }
 
 .stage-reveal-handle {
@@ -735,27 +752,34 @@ body.desktop-app .hero-copy p {
   left: 50%;
   transform: translateX(-50%);
   z-index: 28;
-  width: 56px;
-  height: 10px;
-  padding: 3px 0 0;
+  width: 148px;
+  height: 28px;
+  padding: 6px 0 0;
   border: none;
   background: transparent;
   display: flex;
   align-items: flex-start;
   justify-content: center;
+  touch-action: none;
   cursor: pointer;
 }
 .stage-reveal-handle span {
-  width: 34px;
-  height: 3px;
+  width: 42px;
+  height: 3.5px;
   border-radius: 999px;
-  background: rgba(148, 163, 184, 0.58);
+  background: rgba(148, 163, 184, 0.62);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
-  transition: width 0.18s ease, background 0.18s ease;
+  transition: width 0.18s ease, background 0.18s ease, height 0.18s ease;
 }
-.stage-reveal-handle:hover span {
-  width: 46px;
-  background: rgba(255, 255, 255, 0.9);
+.stage-shell.stage-fullscreen .stage-reveal-handle span {
+  width: 52px;
+  height: 4px;
+  background: rgba(226, 232, 240, 0.72);
+}
+.stage-reveal-handle:hover span,
+.stage-reveal-handle:active span {
+  width: 60px;
+  background: rgba(255, 255, 255, 0.94);
 }
 
 .custom-bitrate-row {
@@ -845,6 +869,7 @@ body.desktop-app .hero-copy p {
   flex-wrap: nowrap;
   flex-shrink: 0;
   overflow-x: auto;
+  touch-action: pan-x;
   scrollbar-width: none;
 }
 .tb-actions::-webkit-scrollbar { display: none; }
@@ -925,6 +950,7 @@ body.desktop-app .hero-copy p {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  overscroll-behavior: none;
   background: #05070d;
 }
 

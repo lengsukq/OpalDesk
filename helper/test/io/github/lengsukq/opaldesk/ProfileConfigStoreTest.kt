@@ -1,5 +1,6 @@
 package io.github.lengsukq.opaldesk
 
+import io.github.lengsukq.opaldesk.external.CustomResolutionSpec
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
 import io.github.lengsukq.opaldesk.prefs.ProfileConfigStore
 import io.github.lengsukq.opaldesk.prefs.ProfileStoreState
@@ -31,6 +32,9 @@ class ProfileConfigStoreTest {
             inputBackendMode = BridgeProtocol.InputBackend.UHID,
             keepLayoutOnExit = true,
             autoRestoreLayout = true,
+            autoCustomResolutionEnabled = true,
+            customResolution = CustomResolutionSpec(2880, 1800, 120, "Mac 16:10"),
+            externalNative1To1 = false,
             appCustomDpis = mapOf("com.tencent.mm" to 320, "tv.danmaku.bili" to 260),
             appWindowBounds = mapOf(
                 "com.tencent.mm" to SavedAppWindowBounds(0.10f, 0.12f, 0.45f, 0.88f, BridgeProtocol.Presentation.FLOATING),
@@ -67,6 +71,9 @@ class ProfileConfigStoreTest {
         assertEquals(BridgeProtocol.InputBackend.UHID, p2.inputBackendMode)
         assertTrue(p2.keepLayoutOnExit)
         assertTrue(p2.autoRestoreLayout)
+        assertTrue(p2.autoCustomResolutionEnabled)
+        assertEquals(CustomResolutionSpec(2880, 1800, 120, "Mac 16:10"), p2.customResolution)
+        assertFalse(p2.externalNative1To1)
         assertEquals(320, p2.appCustomDpis["com.tencent.mm"])
         assertEquals(260, p2.appCustomDpis["tv.danmaku.bili"])
         assertEquals(1, p2.appWindowBounds.size)
@@ -201,5 +208,129 @@ class ProfileConfigStoreTest {
         assertNotNull(roundTripped)
         assertEquals(120, roundTripped!!.activeSavedSlot.targetFps)
         assertEquals(115, roundTripped.activeSavedSlot.windowDpiScalePct)
+    }
+
+    @Test
+    fun perSlotResolutionPersistsIndependentlyWithoutClobberingOtherSlotsOrLocalSlot() {
+        ProfileConfigStore.persistSlotResolutionConfig(
+            ctx = null,
+            slotId = 1,
+            customResolution = CustomResolutionSpec(1920, 1080, 60, "1080p"),
+            autoCustomResolutionEnabled = true,
+            externalNative1To1 = false,
+        )
+        ProfileConfigStore.persistSlotResolutionConfig(
+            ctx = null,
+            slotId = 2,
+            customResolution = CustomResolutionSpec(2880, 1800, 120, "Mac 16:10"),
+            autoCustomResolutionEnabled = true,
+            externalNative1To1 = false,
+        )
+        ProfileConfigStore.persistSlotResolutionConfig(
+            ctx = null,
+            slotId = 3,
+            customResolution = CustomResolutionSpec(2560, 1600, 60),
+            autoCustomResolutionEnabled = false,
+            externalNative1To1 = true,
+        )
+        // Attempt to override Slot 0 (Local DeX) must be ignored cleanly
+        val slot0 = ProfileConfigStore.persistSlotResolutionConfig(
+            ctx = null,
+            slotId = 0,
+            customResolution = CustomResolutionSpec(1280, 720, 60),
+            autoCustomResolutionEnabled = true,
+            externalNative1To1 = true,
+        )
+        assertFalse(slot0.autoCustomResolutionEnabled)
+        assertFalse(slot0.externalNative1To1)
+        assertEquals(null, slot0.customResolution)
+
+        ProfileConfigStore.setAutoMatchTargetSlot(null, true)
+        val extTarget = ProfileConfigStore.resolveDisplayTarget(
+            isExternalMonitor = true,
+            remoteConnected = false,
+            externalDisplayName = "Portable 1080",
+            externalNativeWidth = 1920,
+            externalNativeHeight = 1080,
+        )
+        val (matchedExt, _) = ProfileConfigStore.autoSelectSlotForTarget(null, extTarget)
+        assertEquals(1, matchedExt.id)
+        assertTrue(matchedExt.autoCustomResolutionEnabled)
+        assertEquals(1920, matchedExt.customResolution?.width)
+        assertEquals(1080, matchedExt.customResolution?.height)
+
+        val macTarget = ProfileConfigStore.resolveDisplayTarget(
+            isExternalMonitor = false,
+            remoteConnected = true,
+            remotePeerName = "MacBook Pro",
+        )
+        val (matchedMac, _) = ProfileConfigStore.autoSelectSlotForTarget(null, macTarget)
+        assertEquals(2, matchedMac.id)
+        assertEquals(2880, matchedMac.customResolution?.width)
+        assertEquals(120, matchedMac.customResolution?.fps)
+
+        // Resetting Slot 1 keeps Slot 2 untouched
+        val resetExt = ProfileConfigStore.resetSlotResolutionToAuto(null, slotId = 1)
+        assertFalse(resetExt.autoCustomResolutionEnabled)
+        assertFalse(resetExt.externalNative1To1)
+        assertEquals(2880, ProfileConfigStore.stateFlow.value.slots[2].customResolution?.width)
+        assertTrue(ProfileConfigStore.stateFlow.value.slots[2].autoCustomResolutionEnabled)
+    }
+
+    @Test
+    fun canonicalNativeMonitorTargetMatchesAcrossResolutionOverridesAndLegacyBindings() {
+        val stableTarget = ProfileConfigStore.resolveDisplayTarget(
+            isExternalMonitor = true,
+            remoteConnected = false,
+            externalDisplayName = "DELL U2723QE",
+            externalWidth = 1920,
+            externalHeight = 1080,
+            externalNativeWidth = 3840,
+            externalNativeHeight = 2160,
+        )
+        assertEquals("ext:dell u2723qe@3840x2160", stableTarget.key)
+
+        // Legacy binding created with logical dimensions still resolves to the bound slot
+        val legacyBoundSlot = ProfileConfigStore.defaultSlots().toMutableList()
+        legacyBoundSlot[4] = legacyBoundSlot[4].copy(boundTargets = listOf("ext:dell u2723qe@1920x1080"))
+        val legacyState = ProfileStoreState(slots = legacyBoundSlot)
+        assertEquals(4, ProfileConfigStore.resolveSlotIdForTarget(stableTarget, legacyState))
+
+        // Legacy v1 JSON (without version 2 fields) deserializes safely with autoCustomResolution disabled
+        val v1Json = "{\"version\":1,\"activeProfileId\":1,\"autoMatchTargetSlot\":true,\"profiles\":[{\"id\":1,\"name\":\"外接显示器\"}]}"
+        val parsedV1 = ProfileConfigStore.fromJson(v1Json)
+        assertNotNull(parsedV1)
+        assertFalse(parsedV1!!.migratedLegacyResolution)
+        assertFalse(parsedV1.slots[1].autoCustomResolutionEnabled)
+        assertEquals(null, parsedV1.slots[1].customResolution)
+    }
+
+    @Test
+    fun legacyResolutionMigrationPromotesOldPrefsIntoNonLocalSlotOnce() {
+        val base = ProfileStoreState(activeSlotId = 0, migratedLegacyResolution = false)
+        val migratedFromLocal = ProfileConfigStore.migrateLegacyResolutionState(
+            state = base,
+            autoCustomEnabled = true,
+            native1To1Enabled = false,
+            spec = CustomResolutionSpec(2560, 1440, 60, "2K 16:9"),
+            hasCustomizedSpec = true,
+        )
+        assertTrue(migratedFromLocal.migratedLegacyResolution)
+        // Local slot 0 must stay untouched; legacy settings migrate to slot 1
+        assertFalse(migratedFromLocal.slots[0].autoCustomResolutionEnabled)
+        assertTrue(migratedFromLocal.slots[1].autoCustomResolutionEnabled)
+        assertEquals(2560, migratedFromLocal.slots[1].customResolution?.width)
+        assertEquals(1440, migratedFromLocal.slots[1].customResolution?.height)
+
+        // Subsequent migration call is a no-op once migratedLegacyResolution == true
+        val secondPass = ProfileConfigStore.migrateLegacyResolutionState(
+            state = migratedFromLocal,
+            autoCustomEnabled = false,
+            native1To1Enabled = true,
+            spec = CustomResolutionSpec(3840, 2160, 60),
+            hasCustomizedSpec = true,
+        )
+        assertFalse(secondPass.slots[1].externalNative1To1)
+        assertEquals(2560, secondPass.slots[1].customResolution?.width)
     }
 }

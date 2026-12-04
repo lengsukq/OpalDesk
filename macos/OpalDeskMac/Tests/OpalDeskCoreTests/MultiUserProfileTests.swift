@@ -147,11 +147,4 @@ final class MultiUserProfileTests: XCTestCase {
         XCTAssertTrue(listed.contains { $0.appKey == "com.tencent.mm" && $0.userId == 0 })
         XCTAssertTrue(listed.contains { $0.appKey == "com.tencent.mm#u999" && $0.userId == 999 })
     }
-
-    func testFuzzyMatcherMatchesSecondaryProfileKeywords() {
-        let primary = RemoteAppInfo(pkg: "com.tencent.mm", label: "WeChat", userId: 0)
-        let clone = RemoteAppInfo(pkg: "com.tencent.mm", label: "WeChat", userId: 999, profileType: "clone")
-        let matched = AppFuzzyMatcher.filter([primary, clone], query: "分身")
-        XCTAssertEqual(matched.map(\.appKey), ["com.tencent.mm#u999"])
-    }
 }

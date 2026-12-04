@@ -6,9 +6,7 @@ import android.view.Display
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.inputmethod.CursorAnchorInfo
 import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputConnection
 import io.github.lengsukq.opaldesk.BridgeClient
 import io.github.lengsukq.opaldesk.diagnostics.OpalLogStore
 import io.github.lengsukq.opaldesk.protocol.BridgeProtocol
@@ -16,8 +14,7 @@ import io.github.lengsukq.opaldesk.ui.WorkstationKeyDispatcher
 
 /**
  * Ultra-lightweight (~5 KB, zero UI, zero embedded dictionary) silent text-commit & event pipe
- * used exclusively during remote `OpalCast` sessions when the optional `OpalDesk 语燕输入法插件`
- * (`io.github.lengsukq.opaldesk.ime`) is not installed.
+ * used exclusively during remote `OpalCast` sessions.
  *
  * Automatically yields Display 0 back to the user's backed-up phone IME whenever the user taps an
  * editable field on Phone Display 0 while casting.
@@ -25,7 +22,10 @@ import io.github.lengsukq.opaldesk.ui.WorkstationKeyDispatcher
 class OpalDeskImeService : InputMethodService() {
     companion object {
         private const val TAG = "OpalBridgeIME"
+        private const val YIELD_COOLDOWN_MS = 1_500L
     }
+
+    private var lastYieldUptimeMs: Long = 0L
 
     private val connectionAdapter = object : ImeConnectionAdapter {
         override fun beginBatchEdit(): Boolean =
@@ -37,37 +37,10 @@ class OpalDeskImeService : InputMethodService() {
         override fun commitText(text: String, newCursorPosition: Int): Boolean =
             runCatching { currentInputConnection?.commitText(text, newCursorPosition) == true }.getOrDefault(false)
 
-        override fun setComposingText(text: String, newCursorPosition: Int): Boolean =
-            runCatching { currentInputConnection?.setComposingText(text, newCursorPosition) == true }.getOrDefault(false)
-
-        override fun finishComposingText(): Boolean =
-            runCatching { currentInputConnection?.finishComposingText() == true }.getOrDefault(false)
-
-        override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean =
-            runCatching { currentInputConnection?.deleteSurroundingText(beforeLength, afterLength) == true }
-                .getOrDefault(false)
-
         override fun sendEnterKey(): Boolean =
             runCatching {
                 sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
                 true
-            }.getOrDefault(false)
-
-        override fun performEditorAction(editorAction: Int): Boolean =
-            runCatching { currentInputConnection?.performEditorAction(editorAction) == true }.getOrDefault(false)
-
-        override fun sendKeyTap(keyCode: Int, metaState: Int): Boolean =
-            runCatching {
-                if (metaState == 0) {
-                    sendDownUpKeyEvents(keyCode)
-                    true
-                } else {
-                    val ic = currentInputConnection ?: return@runCatching false
-                    val now = SystemClock.uptimeMillis()
-                    ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, metaState))
-                    ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, metaState))
-                    true
-                }
             }.getOrDefault(false)
     }
 
@@ -105,14 +78,14 @@ class OpalDeskImeService : InputMethodService() {
             return
         }
 
-        OpalDeskImeChannel.onStartInput(pkg, inputType, imeOptions, fieldId, imeDispId)
-        if (accepting) {
-            runCatching {
-                currentInputConnection?.requestCursorUpdates(
-                    InputConnection.CURSOR_UPDATE_IMMEDIATE or InputConnection.CURSOR_UPDATE_MONITOR,
-                )
-            }
-        }
+        OpalDeskImeChannel.onStartInput(
+            packageName = pkg,
+            inputType = inputType,
+            imeOptions = imeOptions,
+            fieldId = fieldId,
+            imeDisplayId = imeDispId,
+            expectedAdapter = connectionAdapter,
+        )
     }
 
     override fun onShowInputRequested(flags: Int, configChange: Boolean): Boolean {
@@ -132,7 +105,14 @@ class OpalDeskImeService : InputMethodService() {
 
         val curEd = OpalDeskImeChannel.editorStateFlow.value
         if (!curEd.inputActive || curEd.packageName != pkg || curEd.fieldId != fieldId) {
-            OpalDeskImeChannel.onStartInput(pkg, inputType, imeOptions, fieldId, imeDispId)
+            OpalDeskImeChannel.onStartInput(
+                packageName = pkg,
+                inputType = inputType,
+                imeOptions = imeOptions,
+                fieldId = fieldId,
+                imeDisplayId = imeDispId,
+                expectedAdapter = connectionAdapter,
+            )
         }
         BridgeClient.notifyBridgeImeEventAsync(
             eventType = BridgeProtocol.BridgeImeEvent.SHOW_REQUESTED,
@@ -141,32 +121,6 @@ class OpalDeskImeService : InputMethodService() {
             pkg = pkg,
         )
         return true
-    }
-
-    override fun onUpdateCursorAnchorInfo(cursorAnchorInfo: CursorAnchorInfo?) {
-        super.onUpdateCursorAnchorInfo(cursorAnchorInfo)
-        val info = cursorAnchorInfo ?: return
-        val h = info.insertionMarkerHorizontal
-        val top = info.insertionMarkerTop
-        val baseline = info.insertionMarkerBaseline
-        val bottom = info.insertionMarkerBottom
-        if (h.isNaN() || top.isNaN() || bottom.isNaN()) return
-
-        val baseVal = if (baseline.isNaN()) bottom else baseline
-        val pts = floatArrayOf(h, top, h, baseVal, h, bottom)
-        runCatching { info.matrix.mapPoints(pts) }
-        if (pts[0].isNaN() || pts[1].isNaN() || pts[5].isNaN()) return
-
-        OpalDeskImeChannel.onCursorAnchorUpdated(
-            ImeCursorAnchorSnapshot(
-                valid = true,
-                insertionMarkerHorizontal = pts[0],
-                insertionMarkerTop = minOf(pts[1], pts[5]),
-                insertionMarkerBaseline = pts[3],
-                insertionMarkerBottom = maxOf(pts[1], pts[5]),
-                imeDisplayId = resolveCurrentImeDisplayId(),
-            ),
-        )
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -183,23 +137,27 @@ class OpalDeskImeService : InputMethodService() {
     }
 
     override fun onWindowHidden() {
+        val cur = OpalDeskImeChannel.editorStateFlow.value
         val imeDispId = resolveCurrentImeDisplayId()
-        if (imeDispId > 0) {
+        val pkg = cur.packageName.ifEmpty { currentInputEditorInfo?.packageName.orEmpty() }
+        if (imeDispId > 0 || cur.inputActive) {
             BridgeClient.notifyBridgeImeEventAsync(
                 eventType = BridgeProtocol.BridgeImeEvent.HIDE_OR_FINISH,
                 imeDisplayId = imeDispId,
+                pkg = pkg,
             )
         }
         super.onWindowHidden()
     }
 
     override fun onFinishInput() {
-        val prevDispId = OpalDeskImeChannel.editorStateFlow.value.imeDisplayId
-        OpalDeskImeChannel.onFinishInput()
-        if (prevDispId > 0) {
+        val prev = OpalDeskImeChannel.editorStateFlow.value
+        OpalDeskImeChannel.onFinishInput(connectionAdapter)
+        if (prev.imeDisplayId > 0 || prev.inputActive) {
             BridgeClient.notifyBridgeImeEventAsync(
                 eventType = BridgeProtocol.BridgeImeEvent.HIDE_OR_FINISH,
-                imeDisplayId = prevDispId,
+                imeDisplayId = prev.imeDisplayId.coerceAtLeast(Display.DEFAULT_DISPLAY),
+                pkg = prev.packageName,
             )
         }
         super.onFinishInput()
@@ -220,20 +178,31 @@ class OpalDeskImeService : InputMethodService() {
 
     private fun shouldYieldToPhoneIme(imeDispId: Int, targetPkg: String, accepting: Boolean): Boolean {
         val scene = BridgeClient.sceneFlow.value
-        val imeState = BridgeClient.imeStateFlow.value
         val focusedLivePkg = scene.focusedWindow?.takeIf { it.isLive && !it.isMinimized }?.pkg
-        val policyIsLocal = imeState.effectiveWindowImePolicy == BridgeProtocol.DisplayImePolicy.LOCAL
+        val liveWindowPkgs = scene.windows
+            .asSequence()
+            .filter { it.isLive && !it.isMinimized && it.pkg.isNotEmpty() }
+            .map { it.pkg }
+            .toSet()
+        val standalonePkgs = BridgeClient.remoteStatusFlow.value.activeStandalonePackages
+        val openLiveWindowPkgs = if (standalonePkgs.isEmpty()) liveWindowPkgs else (liveWindowPkgs + standalonePkgs)
+        val hostScreenOff = BridgeClient.statusFlow.value.hostScreenOff
         return OpalDeskImeChannelCore.shouldYieldToDisplay0OriginalIme(
             imeDisplayId = imeDispId,
             localDesktopPinned = BridgeClient.isLocalDesktopPinned(),
             acceptingText = accepting,
             focusedLiveWindowPkg = focusedLivePkg,
-            focusedLiveWindowImePolicyLocal = policyIsLocal,
             targetPkg = targetPkg,
+            hostScreenOff = hostScreenOff,
+            openLiveWindowPkgs = openLiveWindowPkgs,
         )
     }
 
     private fun yieldToDisplay0OriginalIme(pkg: String, inputType: Int) {
+        val now = SystemClock.uptimeMillis()
+        if (lastYieldUptimeMs > 0L && (now - lastYieldUptimeMs) < YIELD_COOLDOWN_MS) return
+        lastYieldUptimeMs = now
+
         val cachedOrig = BridgeClient.imeStateFlow.value.originalImeId.trim()
         if (cachedOrig.isNotEmpty() && !BridgeProtocol.isManagedOpalImeId(cachedOrig)) {
             runCatching { switchInputMethod(cachedOrig) }

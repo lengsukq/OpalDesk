@@ -32,28 +32,8 @@ class OpalDeskImeChannelTest {
             return true
         }
 
-        override fun setComposingText(text: String, newCursorPosition: Int): Boolean {
-            log.add("COMPOSE:$text@$newCursorPosition")
-            return true
-        }
-
-        override fun finishComposingText(): Boolean {
-            log.add("FINISH_COMPOSE")
-            return true
-        }
-
-        override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-            log.add("DEL:$beforeLength,$afterLength")
-            return true
-        }
-
         override fun sendEnterKey(): Boolean {
             log.add("ENTER")
-            return true
-        }
-
-        override fun performEditorAction(editorAction: Int): Boolean {
-            log.add("ACTION:$editorAction")
             return true
         }
     }
@@ -144,36 +124,41 @@ class OpalDeskImeChannelTest {
     }
 
     @Test
-    fun `tracks composing, delete, cursor anchor, and resets cleanly on finish or detach`() {
+    fun `validates target display and package to prevent cross-session text leak and resets cleanly`() {
         val core = OpalDeskImeChannelCore()
         val conn = FakeConnectionAdapter()
         core.onServiceAttached(conn)
-        core.onStartInput("com.tencent.mm", inputType = 1, imeOptions = 4, fieldId = 7)
+        core.onStartInput("com.tencent.mm", inputType = 1, imeOptions = 4, fieldId = 7, imeDisplayId = 6)
 
-        assertTrue(core.setComposingTextDirect("nihao"))
-        assertTrue(core.finishComposingTextDirect())
-        assertTrue(core.deleteSurroundingTextDirect(2, 0))
-        assertTrue(core.performEditorActionDirect(4))
-        assertEquals(
-            listOf("COMPOSE:nihao@1", "FINISH_COMPOSE", "DEL:2,0", "ACTION:4"),
-            conn.log,
-        )
-
-        core.onCursorAnchorUpdated(
-            ImeCursorAnchorSnapshot(
-                valid = true,
-                insertionMarkerHorizontal = 320f,
-                insertionMarkerTop = 180f,
-                insertionMarkerBaseline = 204f,
-                insertionMarkerBottom = 210f,
+        // Mismatched displayId (desktop on display 5 vs standalone on display 6) must be rejected
+        assertFalse(
+            core.commitTextDirect(
+                text = "wrong target",
+                expectedDisplayId = 5,
+                expectedPackageName = "com.android.chrome",
             ),
         )
-        assertTrue(core.currentCursorAnchor().valid)
-        assertEquals(320f, core.currentCursorAnchor().insertionMarkerHorizontal, 0.01f)
+        assertTrue(conn.log.isEmpty())
+
+        // Matching displayId + package commits directly
+        assertTrue(
+            core.commitTextDirect(
+                text = "你好",
+                expectedDisplayId = 6,
+                expectedPackageName = "com.tencent.mm",
+            ),
+        )
+        assertEquals(listOf("COMMIT:你好@1"), conn.log)
+
+        // Fallback display (imeDisplayId=0) still validates expectedPackageName
+        conn.log.clear()
+        core.onStartInput("com.tencent.mm", inputType = 1, imeOptions = 0, fieldId = 8, imeDisplayId = 0)
+        assertFalse(core.commitTextDirect("blocked", expectedDisplayId = 6, expectedPackageName = "com.android.chrome"))
+        assertTrue(core.commitTextDirect("allowed", expectedDisplayId = 6, expectedPackageName = "com.tencent.mm"))
+        assertEquals(listOf("COMMIT:allowed@1"), conn.log)
 
         core.onFinishInput()
         assertFalse(core.currentEditorSnapshot().inputActive)
-        assertFalse(core.currentCursorAnchor().valid)
         assertTrue(core.currentEditorSnapshot().serviceBound)
 
         core.onServiceDetached(conn)
@@ -181,14 +166,13 @@ class OpalDeskImeChannelTest {
     }
 
     @Test
-    fun `evaluates Display 0 yield, touch vs mouse soft keyboard popup, and canvas caret mapping`() {
+    fun `evaluates Display 0 yield with hostScreenOff and openLiveWindowPkgs plus modality and ASCII direct commit`() {
         assertTrue(
             OpalDeskImeChannelCore.shouldYieldToDisplay0OriginalIme(
                 imeDisplayId = 0,
                 localDesktopPinned = false,
                 acceptingText = true,
                 focusedLiveWindowPkg = "com.android.chrome",
-                focusedLiveWindowImePolicyLocal = true,
                 targetPkg = "com.tencent.mm",
             ),
         )
@@ -198,7 +182,6 @@ class OpalDeskImeChannelTest {
                 localDesktopPinned = false,
                 acceptingText = true,
                 focusedLiveWindowPkg = "com.tencent.mm",
-                focusedLiveWindowImePolicyLocal = true,
                 targetPkg = "com.tencent.mm",
             ),
         )
@@ -208,54 +191,47 @@ class OpalDeskImeChannelTest {
                 localDesktopPinned = true,
                 acceptingText = true,
                 focusedLiveWindowPkg = "com.tencent.mm",
-                focusedLiveWindowImePolicyLocal = true,
                 targetPkg = "com.tencent.mm",
             ),
         )
-        // Even if IMMS transiently reports imeDisplayId=0 during onStartInput(), never yield
-        // when targetPkg is already the focused or open live DeX window or host screen is off.
         assertFalse(
             OpalDeskImeChannelCore.shouldYieldToDisplay0OriginalIme(
                 imeDisplayId = 0,
                 localDesktopPinned = false,
                 acceptingText = true,
                 focusedLiveWindowPkg = "com.tencent.mm",
-                focusedLiveWindowImePolicyLocal = true,
                 targetPkg = "com.tencent.mm",
             ),
         )
+        // Host blacked out: never yield to phone IME on Display 0
         assertFalse(
             OpalDeskImeChannelCore.shouldYieldToDisplay0OriginalIme(
                 imeDisplayId = 0,
                 localDesktopPinned = false,
                 acceptingText = true,
                 focusedLiveWindowPkg = "com.android.chrome",
-                focusedLiveWindowImePolicyLocal = true,
                 targetPkg = "com.tencent.mm",
                 hostScreenOff = true,
             ),
         )
-
-        assertTrue(
-            OpalDeskImeChannelCore.shouldAutoShowCompositorSoftKeyboard(
-                acceptingText = true,
-                isRemoteCastDisplay = false,
-                physicalKeyboardDetected = true,
-                showImeWithHardKeyboardMode = io.github.lengsukq.opaldesk.protocol.BridgeProtocol.HardKbdSoftIme.SYSTEM,
-                lastModality = InputModality.TOUCH,
-                msSinceLastPointerDown = 180L,
-            ),
-        )
+        // Active standalone cast package in openLiveWindowPkgs must NOT yield to Display 0 phone IME
         assertFalse(
-            OpalDeskImeChannelCore.shouldAutoShowCompositorSoftKeyboard(
+            OpalDeskImeChannelCore.shouldYieldToDisplay0OriginalIme(
+                imeDisplayId = 0,
+                localDesktopPinned = false,
                 acceptingText = true,
-                isRemoteCastDisplay = false,
-                physicalKeyboardDetected = true,
-                showImeWithHardKeyboardMode = io.github.lengsukq.opaldesk.protocol.BridgeProtocol.HardKbdSoftIme.SYSTEM,
-                lastModality = InputModality.MOUSE,
-                msSinceLastPointerDown = 120L,
+                focusedLiveWindowPkg = "com.android.chrome",
+                targetPkg = "com.tencent.mm",
+                hostScreenOff = false,
+                openLiveWindowPkgs = setOf("com.tencent.mm"),
             ),
         )
+
+        // NativeImeBridgeView ASCII commit policy: remote cast commits ASCII atomically, local keeps key synthesis
+        assertTrue(io.github.lengsukq.opaldesk.ui.NativeImeBridgeView.shouldCommitSegmentDirectly("hello world", true))
+        assertFalse(io.github.lengsukq.opaldesk.ui.NativeImeBridgeView.shouldCommitSegmentDirectly("hello world", false))
+        assertTrue(io.github.lengsukq.opaldesk.ui.NativeImeBridgeView.shouldCommitSegmentDirectly("你好", false))
+
         // Unified modality helper: fresh touch (<5s) shows soft keyboard even with physical keyboard,
         // while keyboard modality or explicit HIDE suppresses it.
         assertTrue(
@@ -282,42 +258,31 @@ class OpalDeskImeChannelTest {
                 msSinceLastPointerDown = 100L,
             ),
         )
+    }
 
-        val win = io.github.lengsukq.opaldesk.protocol.CompositorWindow(
-            windowId = 7,
-            pkg = "com.tencent.mm",
-            activityClass = ".ui.LauncherUI",
-            title = "微信",
-            profileName = "DESKTOP",
-            profileCode = io.github.lengsukq.opaldesk.protocol.BridgeProtocol.Profile.DESKTOP,
-            state = io.github.lengsukq.opaldesk.protocol.BridgeProtocol.WinState.LIVE,
-            presentation = io.github.lengsukq.opaldesk.protocol.BridgeProtocol.Presentation.FLOATING,
-            frame = io.github.lengsukq.opaldesk.protocol.WindowRect(100, 60, 900, 696),
-            contentWidth = 1600,
-            contentHeight = 1200,
-            contentDpi = 240,
-            displayId = 42,
-            taskId = 10,
-            zOrder = 1,
-            focused = true,
-            snapshotVersion = 0L,
-            hasSnapshot = false,
-        )
-        val anchor = OpalDeskImeChannelCore.mapDisplayAnchorToCanvas(
-            window = win,
-            cursorAnchor = ImeCursorAnchorSnapshot(
-                valid = true,
-                insertionMarkerHorizontal = 800f,
-                insertionMarkerTop = 600f,
-                insertionMarkerBaseline = 628f,
-                insertionMarkerBottom = 640f,
-                imeDisplayId = 42,
-            ),
-            tapAnchor = WindowTapAnchor(),
-            headerHeightPx = 36,
-        )
-        assertTrue(anchor.valid)
-        assertEquals(500f, anchor.x, 0.5f)
-        assertEquals(396f, anchor.topY, 0.5f)
+    @Test
+    fun `stale connection adapter cannot clobber rebound IMS editor snapshot`() {
+        val core = OpalDeskImeChannelCore()
+        val oldConn = FakeConnectionAdapter()
+        val newConn = FakeConnectionAdapter()
+
+        core.onServiceAttached(oldConn)
+        core.onStartInput("com.tencent.mm", inputType = 1, imeOptions = 0, fieldId = 1, imeDisplayId = 248, expectedAdapter = oldConn)
+
+        // New IMS instance attaches before old instance finishes tearing down
+        core.onServiceAttached(newConn)
+        core.onStartInput("com.example.piliplus", inputType = 1, imeOptions = 0, fieldId = 2, imeDisplayId = 248, expectedAdapter = newConn)
+
+        // Stale old instance callbacks must be ignored
+        core.onFinishInput(expectedAdapter = oldConn)
+        core.onServiceDetached(oldConn)
+
+        val snap = core.currentEditorSnapshot()
+        assertTrue(snap.serviceBound)
+        assertTrue(snap.inputActive)
+        assertEquals("com.example.piliplus", snap.packageName)
+        assertTrue(core.commitTextDirect("你好", expectedDisplayId = 248, expectedPackageName = "com.example.piliplus"))
+        assertEquals(listOf("COMMIT:你好@1"), newConn.log)
+        assertTrue(oldConn.log.isEmpty())
     }
 }

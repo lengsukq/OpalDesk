@@ -3,6 +3,7 @@ package io.github.lengsukq.opaldesk.cast
 import android.annotation.SuppressLint
 import android.net.Network
 import android.os.Build
+import android.os.Looper
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -24,6 +25,7 @@ import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -143,6 +145,8 @@ class OpalCastPeerClient(
         const val SYS_DISCONNECT = 8
 
         private const val SOCKET_CONNECT_TIMEOUT_MS = 6_000
+        internal const val AUTHENTICATED_SO_TIMEOUT_MS = 20_000
+        internal const val DISCONNECT_FLUSH_TIMEOUT_MS = 120L
         private const val SOCKET_RECV_BUF_BYTES = 512 * 1024
         private const val USB_TETHER_SOCKET_RECV_BUF_BYTES = 1024 * 1024
         private const val SOCKET_SEND_BUF_BYTES = 256 * 1024
@@ -157,8 +161,6 @@ class OpalCastPeerClient(
         const val TRANSPORT_HINT_USB_TETHER = "usb_tether"
         const val CLIENT_PLATFORM_ANDROID = "android"
         const val MIN_BITRATE_KBPS = 2_500
-        const val MAX_WIFI_BITRATE_KBPS = 32_000
-        const val MAX_USB_TETHER_BITRATE_KBPS = 50_000
         const val MAX_MANUAL_BITRATE_KBPS = 100_000
 
         internal fun resolveTransportHint(isUsbTether: Boolean): String =
@@ -180,46 +182,23 @@ class OpalCastPeerClient(
             return maxOf(safeMin * 2, frameAligned, 24_576)
         }
 
-        /**
-         * Computes resolution-, FPS-, and transport-aware HEVC bitrate so 2.5K/4K @ 90-120Hz
-         * tablets stay crisp without inducing Wi-Fi congestion bursts, while USB Tethering
-         * unlocks wired throughput headroom.
-         */
-        internal fun computeTargetBitrateKbps(
-            width: Int,
-            height: Int,
-            fps: Int,
-            isStandalone: Boolean,
-            isUsbTether: Boolean,
-        ): Int {
-            val safeW = width.coerceAtLeast(320)
-            val safeH = height.coerceAtLeast(320)
-            val safeFps = fps.coerceIn(30, 120)
-            val pixels = safeW.toLong() * safeH.toLong()
-            val highFps = safeFps >= 85
-            val maxCap = if (isUsbTether) MAX_USB_TETHER_BITRATE_KBPS else MAX_WIFI_BITRATE_KBPS
+        internal fun isOnMainThread(): Boolean = try {
+            val main = Looper.getMainLooper()
+            main != null && Looper.myLooper() == main
+        } catch (_: Throwable) {
+            false
+        }
 
-            val baseKbps = if (isStandalone) {
-                when {
-                    pixels >= 2_200_000L && highFps -> 15_000
-                    pixels >= 2_200_000L -> 12_000
-                    pixels >= 1_200_000L -> 10_000
-                    else -> 9_000
-                }
-            } else {
-                when {
-                    pixels >= 5_500_000L && highFps -> 26_000
-                    pixels >= 5_500_000L -> 22_000
-                    pixels >= 3_200_000L && highFps -> 22_000
-                    pixels >= 3_200_000L -> 18_000
-                    pixels >= 2_000_000L && highFps -> 18_000
-                    pixels >= 2_000_000L -> 15_000
-                    highFps -> 14_000
-                    else -> 12_000
-                }
-            }
-            val scaled = if (isUsbTether) (baseKbps * 3) / 2 else baseKbps
-            return scaled.coerceIn(MIN_BITRATE_KBPS, maxCap)
+        internal fun safeElapsedRealtimeNanos(): Long = try {
+            SystemClock.elapsedRealtimeNanos()
+        } catch (_: Throwable) {
+            System.nanoTime()
+        }
+
+        internal fun safeUptimeMillis(): Long = try {
+            SystemClock.uptimeMillis()
+        } catch (_: Throwable) {
+            System.nanoTime() / 1_000_000L
         }
 
         internal fun openConnectedTlsSocket(
@@ -262,6 +241,7 @@ class OpalCastPeerClient(
     }
 
     private val running = AtomicBoolean(false)
+    private val stopping = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
     private val authCompleted = AtomicBoolean(false)
     private val outQueue = LinkedBlockingQueue<OpalPeerUplinkFrame>(256)
@@ -312,16 +292,55 @@ class OpalCastPeerClient(
         }
     }
 
+    internal fun startSendLoopForTest(out: OutputStream): Thread {
+        running.set(true)
+        closed.set(false)
+        stopping.set(false)
+        return Thread({ sendLoop(out) }, "OpalPeerClientTxTest").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
     fun stop() {
-        if (!closed.compareAndSet(false, true)) return
-        running.set(false)
-        try {
-            enqueue(TYPE_SYSTEM_ACTION, 0, frameCodec.encodeSystemAction(SYS_DISCONNECT, 0))
-        } catch (_: Throwable) {}
-        runCatching { udpReceiver?.stop() }
-        runCatching { pendingUdpSocket?.close() }
-        runCatching { socket?.close() }
-        mediaDecoder.releaseAll()
+        if (!stopping.compareAndSet(false, true)) return
+        // Enqueue SYS_DISCONNECT BEFORE setting closed = true so sendLoop writes & flushes it.
+        val flushLatch = if (running.get() && !closed.get()) {
+            val latch = CountDownLatch(1)
+            val disconnectFrame = OpalPeerUplinkFrame(
+                type = TYPE_SYSTEM_ACTION,
+                flags = 0,
+                tsUs = safeElapsedRealtimeNanos() / 1000L,
+                payload = frameCodec.encodeSystemAction(SYS_DISCONNECT, 0),
+                onFlushed = { latch.countDown() },
+            )
+            if (outQueue.offer(disconnectFrame)) latch else null
+        } else {
+            null
+        }
+        val tearDown = Runnable {
+            if (flushLatch != null) {
+                try {
+                    flushLatch.await(DISCONNECT_FLUSH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            }
+            running.set(false)
+            closed.set(true)
+            runCatching { udpReceiver?.stop() }
+            runCatching { pendingUdpSocket?.close() }
+            runCatching { socket?.close() }
+            mediaDecoder.releaseAll()
+        }
+        if (isOnMainThread()) {
+            Thread(tearDown, "OpalPeerClientStop").apply {
+                isDaemon = true
+                start()
+            }
+        } else {
+            tearDown.run()
+        }
     }
 
     fun requestKeyFrame() {
@@ -542,8 +561,8 @@ class OpalCastPeerClient(
             (ev.pointerCount > 0 && ev.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE)
 
     private fun enqueue(type: Int, flags: Int, payload: ByteArray) {
-        if (closed.get()) return
-        outQueue.offer(OpalPeerUplinkFrame(type, flags, SystemClock.elapsedRealtimeNanos() / 1000L, payload))
+        if (stopping.get() || closed.get()) return
+        outQueue.offer(OpalPeerUplinkFrame(type, flags, safeElapsedRealtimeNanos() / 1000L, payload))
     }
 
     @SuppressLint("CustomX509TrustManager", "TrustAllX509TrustManager")
@@ -675,7 +694,7 @@ class OpalCastPeerClient(
     }
 
     private fun sendLoop(out: OutputStream) {
-        var lastPingMs = SystemClock.uptimeMillis()
+        var lastPingMs = safeUptimeMillis()
         var pingSeq = 1L
         val rawBatch = ArrayList<OpalPeerUplinkFrame>(MAX_TX_BATCH)
         val coalescedBatch = ArrayList<OpalPeerUplinkFrame>(MAX_TX_BATCH)
@@ -684,11 +703,11 @@ class OpalCastPeerClient(
             while (running.get() && !closed.get()) {
                 val first = outQueue.poll(1000L, TimeUnit.MILLISECONDS)
                 var wroteAny = false
+                coalescedBatch.clear()
                 if (first != null) {
                     rawBatch.clear()
                     rawBatch.add(first)
                     outQueue.drainTo(rawBatch, MAX_TX_BATCH - 1)
-                    coalescedBatch.clear()
                     OpalPeerUplinkCoalescer.coalesceBatch(rawBatch, coalescedBatch)
                     for (i in 0 until coalescedBatch.size) {
                         val pkt = coalescedBatch[i]
@@ -696,10 +715,10 @@ class OpalCastPeerClient(
                     }
                     wroteAny = true
                 }
-                val now = SystemClock.uptimeMillis()
+                val now = safeUptimeMillis()
                 val idleMs = now - lastRxActivityMs.get()
                 val pingIntervalMs = if (idleMs >= 3_500L) 4_000L else 10_000L
-                if (now - lastPingMs >= pingIntervalMs) {
+                if (now - lastPingMs >= pingIntervalMs && !stopping.get()) {
                     lastPingMs = now
                     val id = pingSeq++
                     pingPayload[0] = ((id ushr 56) and 0xFF).toByte()
@@ -715,9 +734,20 @@ class OpalCastPeerClient(
                 }
                 if (wroteAny) {
                     out.flush()
+                    for (i in 0 until coalescedBatch.size) {
+                        coalescedBatch[i].onFlushed?.invoke()
+                    }
                 }
             }
         } catch (_: Throwable) {
+        } finally {
+            for (i in 0 until coalescedBatch.size) {
+                coalescedBatch[i].onFlushed?.invoke()
+            }
+            while (true) {
+                val pending = outQueue.poll() ?: break
+                pending.onFlushed?.invoke()
+            }
         }
     }
 
@@ -725,7 +755,7 @@ class OpalCastPeerClient(
         when (frame.type) {
             TYPE_AUTH_RESULT -> {
                 authCompleted.set(true)
-                try { ssl.soTimeout = 0 } catch (_: Throwable) {}
+                try { ssl.soTimeout = AUTHENTICATED_SO_TIMEOUT_MS } catch (_: Throwable) {}
                 frameCodec.dispatchAuthResult(
                     frame.payload, host, sessionRole, peerFp, listener,
                     onUdpNegotiated = { udpPort, udpSid, udpKeyB64, _ ->
@@ -755,7 +785,7 @@ class OpalCastPeerClient(
             TYPE_VIDEO_FRAME -> mediaDecoder.handleVideoFrame(frame.payload, frame.length, frame.flags, frame.timestampUs)
             TYPE_AUDIO_CONFIG -> mediaDecoder.handleAudioConfig(frame.payload)
             TYPE_AUDIO_FRAME -> mediaDecoder.enqueueAudioFrame(frame.payload, frame.timestampUs)
-            TYPE_PONG -> Unit
+            TYPE_PONG -> lastRxActivityMs.set(safeUptimeMillis())
         }
     }
 

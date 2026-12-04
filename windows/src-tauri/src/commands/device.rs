@@ -168,16 +168,12 @@ pub async fn adb_connect_wireless(
 
 #[tauri::command]
 pub async fn scan_ble_nearby() -> Result<BleScanResult, String> {
-    tokio::task::spawn_blocking(ble_nearby::scan_ble_nearby)
-        .await
-        .map_err(|e| format!("蓝牙扫描任务异常: {e}"))
+    Ok(ble_nearby::scan_ble_nearby().await)
 }
 
 #[tauri::command]
 pub async fn trigger_ble_hotspot(
     req: TriggerBleHotspotRequest,
 ) -> Result<TriggerBleHotspotResult, String> {
-    tokio::task::spawn_blocking(move || ble_nearby::trigger_ble_hotspot(&req))
-        .await
-        .map_err(|e| format!("蓝牙热点唤醒任务异常: {e}"))?
+    ble_nearby::trigger_ble_hotspot(&req).await
 }

@@ -75,13 +75,12 @@ fun DexImeSettingsPopover(
         refreshAll()
     }
 
-    val options = remember(localImes, imeState.enabledImeIds, lockedImeId, imeState.currentImeId, imeState.pluginImeInstalled) {
+    val options = remember(localImes, imeState.enabledImeIds, lockedImeId, imeState.currentImeId) {
         DexImeCatalog.mergeOptions(
             localOptions = localImes,
             daemonEnabledIds = imeState.enabledImeIds,
             lockedImeId = lockedImeId,
             currentSystemImeId = imeState.currentImeId,
-            pluginImeInstalled = imeState.pluginImeInstalled,
         )
     }
 
@@ -177,7 +176,7 @@ fun DexImeSettingsPopover(
 
 /**
  * Flat inner content for [OpalCollapsibleSectionCard] in Tab 1 ("显示与外设") so the IME card
- * opens directly with display-position switcher, Yuyan plugin controls, and locked keyboard list.
+ * opens directly with built-in cast text pipe status, hardware keyboard policy, and locked keyboard list.
  */
 @Composable
 fun ConsoleDexImeSectionContent() {
@@ -200,13 +199,12 @@ fun ConsoleDexImeSectionContent() {
         }
     }
 
-    val options = remember(localImes, imeState.enabledImeIds, lockedImeId, imeState.currentImeId, imeState.pluginImeInstalled) {
+    val options = remember(localImes, imeState.enabledImeIds, lockedImeId, imeState.currentImeId) {
         DexImeCatalog.mergeOptions(
             localOptions = localImes,
             daemonEnabledIds = imeState.enabledImeIds,
             lockedImeId = lockedImeId,
             currentSystemImeId = imeState.currentImeId,
-            pluginImeInstalled = imeState.pluginImeInstalled,
         )
     }
 
@@ -270,13 +268,12 @@ fun ConsoleDexImeCard(
         refreshAll()
     }
 
-    val options = remember(localImes, imeState.enabledImeIds, lockedImeId, imeState.currentImeId, imeState.pluginImeInstalled) {
+    val options = remember(localImes, imeState.enabledImeIds, lockedImeId, imeState.currentImeId) {
         DexImeCatalog.mergeOptions(
             localOptions = localImes,
             daemonEnabledIds = imeState.enabledImeIds,
             lockedImeId = lockedImeId,
             currentSystemImeId = imeState.currentImeId,
-            pluginImeInstalled = imeState.pluginImeInstalled,
         )
     }
 
@@ -296,25 +293,20 @@ fun ConsoleDexImeCard(
             }
             Spacer(Modifier.width(8.dp))
             OpalStatusBadge(
-                label = when {
-                    imeState.pluginImeActive -> "语燕插件接管"
-                    imeState.pluginImeInstalled -> "语燕插件已装"
-                    displayMode == BridgeProtocol.DexImeDisplayMode.ALWAYS_LOCAL || lockedImeId.isNotBlank() -> "已自定义"
-                    else -> "智能自动"
-                },
-                color = when {
-                    imeState.pluginImeActive || imeState.pluginImeInstalled -> OpalPalette.AccentEmerald
-                    displayMode == BridgeProtocol.DexImeDisplayMode.ALWAYS_LOCAL || lockedImeId.isNotBlank() -> OpalPalette.AccentEmerald
-                    else -> OpalPalette.AccentBlue
-                },
+                label = if (displayMode != BridgeProtocol.DexImeDisplayMode.AUTO || lockedImeId.isNotBlank()) "已自定义" else "智能自动",
+                color = if (displayMode != BridgeProtocol.DexImeDisplayMode.AUTO || lockedImeId.isNotBlank()) OpalPalette.AccentEmerald else OpalPalette.AccentBlue,
             )
         }
 
         Spacer(Modifier.height(10.dp))
-        OpalText(text = "输入法显示位置（解决输入法弹在本机屏）", fontSize = 12.sp, color = OpalPalette.TextSecondary)
+        OpalText(text = "输入法显示位置（解决外屏不弹或弹在手机屏）", fontSize = 12.sp, color = OpalPalette.TextSecondary)
         Spacer(Modifier.height(6.dp))
         OpalSegmentedRow(
-            options = listOf("智能自动", "始终在 DeX 内", "本机屏幕"),
+            options = listOf(
+                DexImeCatalog.displayModeTitle(BridgeProtocol.DexImeDisplayMode.AUTO),
+                DexImeCatalog.displayModeTitle(BridgeProtocol.DexImeDisplayMode.ALWAYS_LOCAL),
+                DexImeCatalog.displayModeTitle(BridgeProtocol.DexImeDisplayMode.FALLBACK_HOST),
+            ),
             selectedIndex = displayMode.coerceIn(
                 BridgeProtocol.DexImeDisplayMode.AUTO,
                 BridgeProtocol.DexImeDisplayMode.FALLBACK_HOST,
@@ -357,7 +349,7 @@ fun ConsoleDexImeCard(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             OpalText(
-                text = if (expanded) "收起输入法锁定与语燕插件选项" else "查看语燕插件状态、锁定输入法与投屏选项",
+                text = if (expanded) "收起输入法锁定与投屏直通选项" else "查看投屏直通状态、锁定输入法与键盘选项",
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = OpalPalette.AccentBlue,

@@ -314,6 +314,8 @@ fun DesktopWallpaperContextMenu(
     phoneTrackpadVisible: Boolean = false,
     showDesktopGuideIcon: Boolean = true,
     isWidgetEditMode: Boolean = false,
+    topBarVisible: Boolean = false,
+    onToggleTopBarVisible: () -> Unit = {},
     onOpenWidgetStore: () -> Unit = {},
     onOpenDexSettings: () -> Unit = {},
     onToggleWidgetEditMode: () -> Unit = {},
@@ -425,6 +427,32 @@ fun DesktopWallpaperContextMenu(
                 .background(OpalPalette.DividerColor),
         )
         ContextMenuRow(
+            title = if (isZh) "全局搜索 / 全部应用" else "Search / All Apps",
+            textColor = OpalPalette.AccentBlue,
+        ) {
+            onDismiss()
+            onOpenSpotlight()
+        }
+        ContextMenuRow(
+            title = if (isZh) "控制中心" else "Control Center",
+        ) {
+            onDismiss()
+            onOpenControlCenter()
+        }
+        ContextMenuRow(
+            title = if (isZh) "通知中心" else "Notifications",
+        ) {
+            onDismiss()
+            onOpenNotifications()
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp, horizontal = 8.dp)
+                .height(0.8.dp)
+                .background(OpalPalette.DividerColor),
+        )
+        ContextMenuRow(
             title = if (isZh) "组件商店" else "Widget Store",
             textColor = OpalPalette.AccentBlue,
         ) {
@@ -433,10 +461,10 @@ fun DesktopWallpaperContextMenu(
         }
         ContextMenuRow(
             title = when {
-                isWidgetEditMode && isZh -> "退出组件编辑"
-                isWidgetEditMode -> "Exit Widget Edit"
-                isZh -> "编辑桌面组件"
-                else -> "Edit Widgets"
+                isWidgetEditMode && isZh -> "退出桌面编辑"
+                isWidgetEditMode -> "Exit Desktop Edit"
+                isZh -> "编辑桌面"
+                else -> "Edit Desktop"
             },
         ) {
             onDismiss()
@@ -444,6 +472,13 @@ fun DesktopWallpaperContextMenu(
         }
         ContextMenuRow(stringResource(if (isDark) R.string.taskbar_desktop_to_light else R.string.taskbar_desktop_to_dark)) {
             onToggleLightDark()
+            onDismiss()
+        }
+        ContextMenuRow(
+            title = stringResource(if (topBarVisible) R.string.topbar_menu_hide_top_bar else R.string.topbar_menu_show_top_bar),
+            textColor = if (topBarVisible) OpalPalette.TextPrimary else OpalPalette.AccentCyan,
+        ) {
+            onToggleTopBarVisible()
             onDismiss()
         }
         ContextMenuRow(

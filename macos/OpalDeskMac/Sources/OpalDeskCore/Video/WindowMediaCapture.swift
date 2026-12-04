@@ -17,6 +17,7 @@ public enum WindowMediaCaptureError: Error, Sendable, Equatable, LocalizedError 
     case fileWriteFailed(String)
     case alreadyRecording
     case notRecording
+    case recordingCancelled
     case noKeyframeReceived
     case assetWriterFailed(String)
     case sampleTimingCreationFailed(OSStatus)
@@ -37,6 +38,8 @@ public enum WindowMediaCaptureError: Error, Sendable, Equatable, LocalizedError 
             return "A screen recording session is already in progress."
         case .notRecording:
             return "No screen recording session is currently active."
+        case .recordingCancelled:
+            return "Screen recording was cancelled before finalization completed."
         case .noKeyframeReceived:
             return "Recording stopped before any video keyframe (IDR) arrived."
         case .assetWriterFailed(let detail):
@@ -73,7 +76,6 @@ public struct ScreenRecordingMetrics: Sendable, Equatable {
     public var outputURL: URL?
     public var durationSeconds: TimeInterval = 0
     public var videoFrameCount: UInt64 = 0
-    public var audioSampleCount: UInt64 = 0
     public var droppedPreKeyframeFrames: UInt64 = 0
     public var droppedBackpressureFrames: UInt64 = 0
 
@@ -84,20 +86,17 @@ public struct ScreenRecordingResult: Sendable, Equatable {
     public let url: URL
     public let durationSeconds: TimeInterval
     public let videoFrameCount: UInt64
-    public let audioSampleCount: UInt64
     public let fileSizeBytes: Int64
 
     public init(
         url: URL,
         durationSeconds: TimeInterval,
         videoFrameCount: UInt64,
-        audioSampleCount: UInt64,
         fileSizeBytes: Int64
     ) {
         self.url = url
         self.durationSeconds = durationSeconds
         self.videoFrameCount = videoFrameCount
-        self.audioSampleCount = audioSampleCount
         self.fileSizeBytes = fileSizeBytes
     }
 }

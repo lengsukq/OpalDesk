@@ -29,12 +29,26 @@ public final class AudioStreamPlayer: @unchecked Sendable {
     private var inputFormat: AVAudioFormat?
     private var outputFormat: AVAudioFormat?
     private var converter: AVAudioConverter?
+    private var configChangeObserver: NSObjectProtocol?
 
     public init() {
         engine.attach(playerNode)
+        configChangeObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.audioQueue.async { [weak self] in
+                self?.handleConfigurationChangeOnQueue()
+            }
+        }
     }
 
     deinit {
+        if let observer = configChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
         // Never dispatch synchronously onto `audioQueue` in `deinit`: if the last strong
         // reference drops inside an `audioQueue` block, `audioQueue.sync` would deadlock.
         // At `deinit`, no other reference can touch `engine` or `playerNode`.
@@ -287,6 +301,30 @@ public final class AudioStreamPlayer: @unchecked Sendable {
         metrics.withLock { $0.pendingBufferCount = 0 }
     }
 
+    private func handleConfigurationChangeOnQueue() {
+        guard isConfigured, let outFmt = outputFormat else { return }
+        OpalDeskLog.audio.info("Playback AVAudioEngine configuration changed; reconnecting output graph")
+
+        playerNode.stop()
+        if engine.isRunning {
+            engine.stop()
+        }
+        metrics.withLock { $0.pendingBufferCount = 0 }
+
+        engine.disconnectNodeOutput(playerNode)
+        engine.connect(playerNode, to: engine.mainMixerNode, format: outFmt)
+        let muted = metrics.withLock { $0.isMuted }
+        playerNode.volume = muted ? 0.0 : 1.0
+
+        do {
+            engine.prepare()
+            try engine.start()
+            playerNode.play()
+        } catch {
+            OpalDeskLog.audio.error("Failed to restart AVAudioEngine after audio route change: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
     private func decodeAndScheduleOnQueue(_ payload: Data) {
         guard isConfigured,
               let config = currentConfig,
@@ -298,6 +336,11 @@ public final class AudioStreamPlayer: @unchecked Sendable {
         }
 
         let (pending, muted) = metrics.withLock { ($0.pendingBufferCount, $0.isMuted) }
+
+        // Short-circuit before AAC/PCM decode when muted so we avoid wasted CPU work.
+        if muted {
+            return
+        }
 
         // Overflow guard: drop excess packets when queue builds up so audio stays synced with live video.
         if pending >= Self.maxScheduledBuffers {
@@ -312,10 +355,6 @@ public final class AudioStreamPlayer: @unchecked Sendable {
             outputFormat: outFmt,
             converter: conv
         ) else {
-            return
-        }
-
-        if muted {
             return
         }
 

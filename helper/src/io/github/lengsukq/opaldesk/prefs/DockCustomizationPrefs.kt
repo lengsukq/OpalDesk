@@ -149,6 +149,53 @@ object DockCustomizationStore {
     fun canChangePosition(dockVisible: Boolean, orbMode: Boolean): Boolean =
         dockVisible && !orbMode
 
+    /** Top edge Dock is mutually exclusive with the optional Workstation Top Menu Bar. */
+    fun isPositionAllowed(position: DockPosition, topBarVisible: Boolean): Boolean =
+        !(topBarVisible && position == DockPosition.TOP)
+
+    /**
+     * Runtime defensive guard ensuring Top Menu Bar and Top-edge Dock never stack simultaneously,
+     * even if restored from legacy preferences.
+     */
+    fun resolveEffectivePosition(
+        position: DockPosition,
+        orbMode: Boolean,
+        topBarVisible: Boolean,
+    ): DockPosition = when {
+        orbMode -> DockPosition.BOTTOM
+        topBarVisible && position == DockPosition.TOP -> DockPosition.BOTTOM
+        else -> position
+    }
+
+    /** Updates persisted Dock edge only when allowed by [topBarVisible]; returns true if applied. */
+    fun setPositionIfAllowed(
+        context: Context,
+        position: DockPosition,
+        topBarVisible: Boolean,
+    ): Boolean {
+        if (!isPositionAllowed(position, topBarVisible)) return false
+        update(context) { it.copy(position = position) }
+        return true
+    }
+
+    /**
+     * Migrates any persisted [DockPosition.TOP] (including underlying preference while Orb mode is active)
+     * back to [DockPosition.BOTTOM] when the Top Menu Bar is enabled. Returns true if migrated.
+     */
+    fun migrateOffTopIfNeeded(context: Context): Boolean {
+        ensureHydrated(context)
+        var migrated = false
+        update(context) { cur ->
+            if (cur.position == DockPosition.TOP) {
+                migrated = true
+                cur.copy(position = DockPosition.BOTTOM)
+            } else {
+                cur
+            }
+        }
+        return migrated
+    }
+
     fun toggleDockWidget(context: Context, widgetId: String): Boolean {
         val normalized = widgetId.trim()
         if (normalized.isEmpty()) return false

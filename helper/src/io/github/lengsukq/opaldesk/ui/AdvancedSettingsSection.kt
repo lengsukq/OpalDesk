@@ -80,8 +80,7 @@ fun ConsoleSlotsAndLayoutContent(
                             shape = shape,
                         )
                         .clickable {
-                            val loaded = ProfileConfigStore.loadSlot(ctx, slot.id)
-                            BridgeClient.syncProfileToDaemonAsync(loaded) {
+                            BridgeClient.switchProfileSlotAndApplyDisplayAsync(ctx, slot.id) { loaded ->
                                 Toast.makeText(ctx, ctx.getString(R.string.slot_loaded_toast, slot.id + 1, loaded.name), Toast.LENGTH_SHORT).show()
                             }
                         }
@@ -94,9 +93,10 @@ fun ConsoleSlotsAndLayoutContent(
                         color = if (selected) OpalPalette.AccentBlue else OpalPalette.TextPrimary,
                         maxLines = 1,
                     )
+                    val resBadge = formatSlotResolutionSummary(slot, compact = true)
                     val dpiBadge = if (slot.globalCustomDpi > 0) "${slot.globalCustomDpi} DPI" else stringResource(R.string.slot_auto_dpi)
                     OpalText(
-                        text = stringResource(R.string.slot_meta_line, dpiBadge, slot.appCustomDpis.size, slot.savedLayout.size),
+                        text = stringResource(R.string.slot_meta_line, resBadge, dpiBadge, slot.appCustomDpis.size, slot.savedLayout.size),
                         fontSize = 10.sp,
                         color = OpalPalette.TextMuted,
                         maxLines = 1,
@@ -260,8 +260,7 @@ fun ConsoleAdvancedSettingsSection(
                                 shape = shape,
                             )
                             .clickable {
-                                val loaded = ProfileConfigStore.loadSlot(ctx, slot.id)
-                                BridgeClient.syncProfileToDaemonAsync(loaded) {
+                                BridgeClient.switchProfileSlotAndApplyDisplayAsync(ctx, slot.id) { loaded ->
                                     Toast.makeText(ctx, "已载入槽位 ${slot.id + 1}「${loaded.name}」", Toast.LENGTH_SHORT).show()
                                 }
                             }
@@ -274,9 +273,10 @@ fun ConsoleAdvancedSettingsSection(
                             color = if (selected) OpalPalette.AccentBlue else OpalPalette.TextPrimary,
                             maxLines = 1,
                         )
+                        val resBadge = formatSlotResolutionSummary(slot, compact = true)
                         val dpiBadge = if (slot.globalCustomDpi > 0) "${slot.globalCustomDpi} DPI" else "自动 DPI"
                         OpalText(
-                            text = "$dpiBadge · ${slot.appCustomDpis.size} 应用 · ${slot.savedLayout.size} 窗",
+                            text = "$resBadge · $dpiBadge · ${slot.appCustomDpis.size} 应用 · ${slot.savedLayout.size} 窗",
                             fontSize = 10.sp,
                             color = OpalPalette.TextMuted,
                             maxLines = 1,
@@ -420,6 +420,16 @@ fun QuickSlotSwitcherStrip(
                     fontSize = 10.sp,
                     color = if (storeState.autoMatchTargetSlot) OpalPalette.AccentEmerald else OpalPalette.TextMuted,
                 )
+                OpalText(
+                    text = "· ${formatSlotResolutionSummary(activeSlot, compact = true)}",
+                    fontSize = 10.sp,
+                    color = if (activeSlot.autoCustomResolutionEnabled || activeSlot.externalNative1To1) {
+                        OpalPalette.AccentCyan
+                    } else {
+                        OpalPalette.TextMuted
+                    },
+                    maxLines = 1,
+                )
             }
             if (showRestoreButton && activeSlot.savedLayout.isNotEmpty()) {
                 OpalText(
@@ -457,8 +467,7 @@ fun QuickSlotSwitcherStrip(
                             shape = pillShape,
                         )
                         .clickable {
-                            val loaded = ProfileConfigStore.loadSlot(ctx, slot.id)
-                            BridgeClient.syncProfileToDaemonAsync(loaded) {
+                            BridgeClient.switchProfileSlotAndApplyDisplayAsync(ctx, slot.id) { loaded ->
                                 Toast.makeText(ctx, ctx.getString(R.string.slot_switched_toast, slot.id + 1, loaded.name), Toast.LENGTH_SHORT).show()
                             }
                             onSlotSelected?.invoke(slot.id)

@@ -69,11 +69,9 @@ public final class UhidProtocol {
     public static final int OFFSET_SET_REPORT_REPLY_ID = 4;    // uint32 LE
     public static final int OFFSET_SET_REPORT_REPLY_ERR = 8;   // uint16 LE
 
-    public static final int REPORT_ID_POINTER = 1;
     public static final int REPORT_ID_KEYBOARD = 2;
     public static final int REPORT_ID_TOUCH = 1;
     public static final int REPORT_ID_TOUCH_FEATURE = 3;
-    public static final int POINTER_REPORT_SIZE = 8;
     public static final int KEYBOARD_REPORT_SIZE = 9;
     public static final int MAX_TOUCH_CONTACTS = 10;
     public static final int TOUCH_CONTACT_BYTES = 6;
@@ -81,10 +79,8 @@ public final class UhidProtocol {
     /** Reserved HID contact identifier for cursorless touch-emulated wheel scrolling. */
     public static final int SCROLL_TOUCH_CONTACT_ID = 250;
     public static final int ABS_MAX = 32767;
-    public static final int REL_MAX = 32767;
 
     public static final int VENDOR_ID = 0x18D1;
-    public static final int PRODUCT_ID_POINTER = 0xEB01;
     public static final int PRODUCT_ID_KEYBOARD = 0xEB02;
     public static final int PRODUCT_ID_TOUCH = 0xEB03;
     public static final int DEVICE_VERSION = 0x0001;
@@ -174,59 +170,6 @@ public final class UhidProtocol {
     private static final int META_META_ON = 65536;
     private static final int META_META_LEFT_ON = 131072;
     private static final int META_META_RIGHT_ON = 262144;
-
-    /**
-     * Standard Relative HID Mouse report descriptor (`BTN_LEFT..BTN_EXTRA`, `REL_X`, `REL_Y`,
-     * `REL_WHEEL`, `REL_HWHEEL`) so Android `EventHub` classifies it as {@code InputDeviceClass::CURSOR}.
-     * Touch & primary absolute clicks use {@link #TOUCH_REPORT_DESCRIPTOR} instead.
-     */
-    private static final byte[] POINTER_REPORT_DESCRIPTOR = new byte[]{
-            0x05, 0x01,               // Usage Page (Generic Desktop)
-            0x09, 0x02,               // Usage (Mouse)
-            (byte) 0xA1, 0x01,        // Collection (Application)
-            (byte) 0x85, REPORT_ID_POINTER, // Report ID (1)
-            0x09, 0x01,               //   Usage (Pointer)
-            (byte) 0xA1, 0x00,        //   Collection (Physical)
-            // 5 buttons
-            0x05, 0x09,               //     Usage Page (Button)
-            0x19, 0x01,               //     Usage Minimum (Button 1)
-            0x29, 0x05,               //     Usage Maximum (Button 5)
-            0x15, 0x00,               //     Logical Minimum (0)
-            0x25, 0x01,               //     Logical Maximum (1)
-            (byte) 0x95, 0x05,        //     Report Count (5)
-            0x75, 0x01,               //     Report Size (1)
-            (byte) 0x81, 0x02,        //     Input (Data, Variable, Absolute)
-            // 3 bits padding
-            (byte) 0x95, 0x01,        //     Report Count (1)
-            0x75, 0x03,               //     Report Size (3)
-            (byte) 0x81, 0x03,        //     Input (Constant, Variable, Absolute)
-            // Relative X, Y (-32767..32767)
-            0x05, 0x01,               //     Usage Page (Generic Desktop)
-            0x09, 0x30,               //     Usage (X)
-            0x09, 0x31,               //     Usage (Y)
-            0x16, 0x01, (byte) 0x80,  //     Logical Minimum (-32767)
-            0x26, (byte) 0xFF, 0x7F,  //     Logical Maximum (32767)
-            0x75, 0x10,               //     Report Size (16)
-            (byte) 0x95, 0x02,        //     Report Count (2)
-            (byte) 0x81, 0x06,        //     Input (Data, Variable, Relative)
-            // Vertical wheel (-127..127)
-            0x09, 0x38,               //     Usage (Wheel)
-            0x15, (byte) 0x81,        //     Logical Minimum (-127)
-            0x25, 0x7F,               //     Logical Maximum (127)
-            0x75, 0x08,               //     Report Size (8)
-            (byte) 0x95, 0x01,        //     Report Count (1)
-            (byte) 0x81, 0x06,        //     Input (Data, Variable, Relative)
-            // Horizontal AC Pan (-127..127)
-            0x05, 0x0C,               //     Usage Page (Consumer)
-            0x0A, 0x38, 0x02,         //     Usage (AC Pan = 0x0238)
-            0x15, (byte) 0x81,        //     Logical Minimum (-127)
-            0x25, 0x7F,               //     Logical Maximum (127)
-            0x75, 0x08,               //     Report Size (8)
-            (byte) 0x95, 0x01,        //     Report Count (1)
-            (byte) 0x81, 0x06,        //     Input (Data, Variable, Relative)
-            (byte) 0xC0,              //   End Collection (Physical)
-            (byte) 0xC0               // End Collection (Application)
-    };
 
     private static final byte[] TOUCH_REPORT_DESCRIPTOR = buildTouchReportDescriptor();
 
@@ -384,10 +327,6 @@ public final class UhidProtocol {
         return m;
     }
 
-    public static byte[] getPointerReportDescriptor() {
-        return POINTER_REPORT_DESCRIPTOR.clone();
-    }
-
     public static byte[] getTouchReportDescriptor() {
         return TOUCH_REPORT_DESCRIPTOR.clone();
     }
@@ -398,10 +337,6 @@ public final class UhidProtocol {
 
     public static String touchPhysForDisplay(int displayId) {
         return "opaldesk-uhid-touch-" + displayId;
-    }
-
-    public static String pointerPhysForDisplay(int displayId) {
-        return "opaldesk-uhid-ptr-" + displayId;
     }
 
     public static String keyboardPhysForDisplay(int displayId) {
@@ -522,22 +457,6 @@ public final class UhidProtocol {
         bb.putInt(OFFSET_SET_REPORT_REPLY_ID, id);
         bb.putShort(OFFSET_SET_REPORT_REPLY_ERR, (short) (err & 0xFFFF));
         return buf;
-    }
-
-    public static byte[] buildPointerReport(
-            int buttonsMask, int relX, int relY, int vWheel, int hWheel) {
-        int clampedX = Math.max(-REL_MAX, Math.min(REL_MAX, relX));
-        int clampedY = Math.max(-REL_MAX, Math.min(REL_MAX, relY));
-        byte[] report = new byte[POINTER_REPORT_SIZE];
-        report[0] = REPORT_ID_POINTER;
-        report[1] = (byte) (buttonsMask & 0x1F);
-        report[2] = (byte) (clampedX & 0xFF);
-        report[3] = (byte) ((clampedX >>> 8) & 0xFF);
-        report[4] = (byte) (clampedY & 0xFF);
-        report[5] = (byte) ((clampedY >>> 8) & 0xFF);
-        report[6] = (byte) Math.max(-127, Math.min(127, vWheel));
-        report[7] = (byte) Math.max(-127, Math.min(127, hWheel));
-        return report;
     }
 
     public static byte[] buildTouchReport(

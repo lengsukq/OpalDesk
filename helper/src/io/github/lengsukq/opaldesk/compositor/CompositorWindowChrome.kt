@@ -237,10 +237,12 @@ internal fun BoxScope.ResizeHandleZone(
     onCommitFrame: (WindowRect) -> Unit,
     onDragCancelled: () -> Unit,
     showGrip: Boolean = false,
+    topBarDp: Float = CompositorGeometry.TOP_BAR_DP,
 ) {
     val latestWin by rememberUpdatedState(window)
     val latestHeaderPx by rememberUpdatedState(headerHeightPx)
     val latestGetFrameCoords by rememberUpdatedState(getFrameCoords)
+    val latestTopBarDp by rememberUpdatedState(topBarDp)
     val latestOnStart by rememberUpdatedState(onDragStarted)
     val latestOnLive by rememberUpdatedState(onLiveFrameChanged)
     val latestOnCommit by rememberUpdatedState(onCommitFrame)
@@ -299,6 +301,7 @@ internal fun BoxScope.ResizeHandleZone(
                                         canvasW,
                                         canvasH,
                                         densityVal,
+                                        latestTopBarDp,
                                     )
                                     // Smooth 120fps client GPU frame scaling during drag;
                                     // avoid mid-drag VirtualDisplay.resize storms that desync SurfaceFlinger/WM.
@@ -401,17 +404,13 @@ private fun forwardResizeZoneTapToWindow(
     val mappedY = CompositorGeometry.mapViewToDisplayCoord(surfY, surfH, win.contentHeight.coerceAtLeast(2))
 
     val isMouse = pointerType == PointerType.Mouse
-    val isStylus = pointerType == PointerType.Stylus
-    val source = when {
-        isMouse -> InputDevice.SOURCE_MOUSE
-        isStylus -> InputDevice.SOURCE_STYLUS
-        else -> InputDevice.SOURCE_TOUCHSCREEN
-    }
-    val toolType = when {
-        isMouse -> MotionEvent.TOOL_TYPE_MOUSE
-        isStylus -> MotionEvent.TOOL_TYPE_STYLUS
+    val toolType = when (pointerType) {
+        PointerType.Mouse -> MotionEvent.TOOL_TYPE_MOUSE
+        PointerType.Eraser -> MotionEvent.TOOL_TYPE_ERASER
+        PointerType.Stylus -> MotionEvent.TOOL_TYPE_STYLUS
         else -> MotionEvent.TOOL_TYPE_FINGER
     }
+    val source = WindowStylusInputPolicy.resolveMotionSource(isMouse = isMouse, toolTypes = intArrayOf(toolType))
     val downTime = downTimeMs.takeIf { it > 0L } ?: SystemClock.uptimeMillis()
     val upTime = (upTimeMs.takeIf { it > 0L } ?: SystemClock.uptimeMillis()).coerceAtLeast(downTime + 1L)
 

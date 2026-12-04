@@ -1,3 +1,6 @@
+use crate::clipboard;
+use crate::commands::files::extract_ipc_bytes;
+use crate::i18n;
 use crate::tray_notify;
 #[cfg(target_os = "windows")]
 use crate::WEBVIEW2_BROWSER_ARGS;
@@ -5,8 +8,11 @@ use crate::{
     DesktopState, OpenStandaloneWindowResult, StandaloneMeta, StandaloneWindowInfo, MAIN_TRAY_ID,
     MAX_STANDALONE_WINDOWS, STANDALONE_LABEL_PREFIX,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder};
+
+const WINDOW_DESTROY_POLL_INTERVAL: Duration = Duration::from_millis(20);
+const WINDOW_DESTROY_TIMEOUT: Duration = Duration::from_millis(1500);
 
 pub(crate) fn sanitize_standalone_label(pkg: &str) -> String {
     let sanitized: String = pkg
@@ -108,6 +114,8 @@ pub async fn open_standalone_window(
         title.trim().to_string()
     };
 
+    let _win_guard = state.standalone_window_lock.lock().await;
+
     if let Some(existing) = app.get_webview_window(&label) {
         let live_count = collect_live_standalone_windows(&app, &state).len();
         if !should_reload {
@@ -132,7 +140,10 @@ pub async fn open_standalone_window(
         state
             .log_store
             .info("Standalone", &format!("Reloading standalone window pkg={clean_pkg}"));
-        tokio::time::sleep(Duration::from_millis(240)).await;
+        let deadline = Instant::now() + WINDOW_DESTROY_TIMEOUT;
+        while app.get_webview_window(&label).is_some() && Instant::now() < deadline {
+            tokio::time::sleep(WINDOW_DESTROY_POLL_INTERVAL).await;
+        }
     }
 
     let current_live = collect_live_standalone_windows(&app, &state);
@@ -356,6 +367,24 @@ pub fn set_current_window_size(
 }
 
 #[tauri::command]
+pub fn set_current_window_fullscreen(
+    window: tauri::WebviewWindow,
+    fullscreen: bool,
+) -> Result<bool, String> {
+    window
+        .set_fullscreen(fullscreen)
+        .map_err(|e| format!("切换全屏状态失败: {e}"))?;
+    Ok(window.is_fullscreen().unwrap_or(fullscreen))
+}
+
+#[tauri::command]
+pub fn get_current_window_fullscreen(window: tauri::WebviewWindow) -> Result<bool, String> {
+    window
+        .is_fullscreen()
+        .map_err(|e| format!("读取全屏状态失败: {e}"))
+}
+
+#[tauri::command]
 pub fn update_call_hud_state(
     app: tauri::AppHandle,
     state: tauri::State<'_, DesktopState>,
@@ -384,7 +413,7 @@ pub fn dispatch_call_hud_action(
 }
 
 #[tauri::command]
-pub fn send_native_notification(
+pub async fn send_native_notification(
     title: String,
     body: String,
     app_label: Option<String>,
@@ -396,17 +425,22 @@ pub fn send_native_notification(
         app_label.as_deref().unwrap_or("OpalDesk"),
         tag.as_deref().unwrap_or(""),
     )
+    .await
 }
 
 #[tauri::command]
 pub fn update_tray_status(
     app: tauri::AppHandle,
+    state: tauri::State<'_, DesktopState>,
     connected: bool,
     device_name: Option<String>,
     unread_count: Option<usize>,
     call_active: Option<bool>,
 ) -> bool {
+    let lang = state.prefs_store.get().language;
+    let locale = i18n::resolve_active_locale(&lang);
     let tip = tray_notify::format_tray_tooltip(
+        locale,
         connected,
         device_name.as_deref().unwrap_or(""),
         unread_count.unwrap_or(0),
@@ -417,4 +451,15 @@ pub fn update_tray_status(
         return true;
     }
     false
+}
+
+#[tauri::command(async)]
+pub fn write_clipboard_text(text: String) -> Result<bool, String> {
+    clipboard::write_clipboard_text(&text)
+}
+
+#[tauri::command(async)]
+pub fn write_clipboard_png(request: tauri::ipc::Request<'_>) -> Result<bool, String> {
+    let bytes = extract_ipc_bytes(&request)?;
+    clipboard::write_clipboard_png(&bytes)
 }

@@ -41,7 +41,7 @@ object OpalFaqCatalog {
     const val ID_TOUCH_UNRESPONSIVE = "touch_unresponsive"
     const val ID_MOUSE_CURSOR_MISSING = "mouse_cursor_missing"
     const val ID_CUSTOM_KEY_MOUSE_HIJACK = "custom_key_mouse_hijack"
-    const val ID_YUYAN_IME_KEYBOARD = "yuyan_ime_keyboard"
+    const val ID_DEX_IME_KEYBOARD = "dex_ime_keyboard"
     const val ID_WIRELESS_CAST_NETWORK = "wireless_cast_network"
     const val ID_ACTIVATION_PAIRING_STUCK = "activation_pairing_stuck"
     const val ID_APP_ASPECT_DPI = "app_aspect_dpi"
@@ -130,7 +130,7 @@ object OpalFaqCatalog {
                 "打开控制台「显示 → 外接键鼠与桌面壁纸 → 外接键鼠输出目标」，重新切换为「优先投屏 / 外接端」。",
                 "检查蓝牙或 USB-C 扩展坞连接是否稳定，必要时重新插拔鼠标接收器或重连蓝牙。",
                 "排查后台是否同时运行 Scrcpy、系统桌面模式或其他第三方屏连工具，它们可能抢占外接鼠标焦点绑定。",
-                "在外接屏或投屏触控板顶栏可随时点击「外接键鼠」按钮切换光标作用屏幕。",
+                "在手机触控板顶部控制栏或控制台可随时点击「外接键鼠」按钮切换光标作用屏幕。",
             ),
             keywords = listOf(
                 "鼠标", "光标", "消失", "无法识别", "外接键鼠", "路由", "优先外接屏", "蓝牙鼠标", "USB鼠标",
@@ -152,18 +152,18 @@ object OpalFaqCatalog {
             ),
         ),
         OpalFaqEntry(
-            id = ID_YUYAN_IME_KEYBOARD,
+            id = ID_DEX_IME_KEYBOARD,
             category = OpalFaqCategory.TOUCH_INPUT,
-            question = "语燕输入法或实体键盘无法正常打字 / 切换中英文",
-            summary = "检查 DeX 输入法插件与显示位置设置，并避免自定义键鼠映射与常用打字快捷键冲突。",
+            question = "DeX 输入法或实体键盘无法正常打字 / 切换中英文",
+            summary = "检查 DeX 锁定输入法、投屏直通与实体键盘策略，并避免自定义键鼠映射与常用打字快捷键冲突。",
             steps = listOf(
-                "进入控制台「显示 → DeX 输入法」，确认已启用语燕输入法插件或选择目标锁定输入法，并检查屏内候选栏显示位置。",
+                "进入控制台「显示 → DeX 输入法」，确认目标锁定输入法及实体键盘软键盘显示策略设置正确。",
                 "连接蓝牙或 USB 实体键盘后，可使用 Shift+Space、Ctrl+Space 或地球键在当前窗口内切换中英文。",
                 "若出现按键被吞或无法上屏，前往「显示 → 键盘快捷键」检查是否启用了冲突的自定义键鼠劫持映射或全局热键。",
                 "部分应用首次切窗时需点击一次输入框重新获取焦点。",
             ),
             keywords = listOf(
-                "语燕", "输入法", "实体键盘", "物理键盘", "打字", "中英文", "候选栏", "IME", "键盘",
+                "输入法", "实体键盘", "物理键盘", "打字", "中英文", "候选栏", "IME", "键盘", "锁定输入法",
             ),
         ),
         OpalFaqEntry(
@@ -202,7 +202,7 @@ object OpalFaqCatalog {
             question = "部分 App 画面比例异常、黑边或字体过小",
             summary = "通过单应用独立 DPI 调节显示密度，或切换桌面 / 平板 / 竖屏窗口预设与 1:1 点对点输出。",
             steps = listOf(
-                "进入「显示 → 单 App 独立 DPI」，或在 DeX 桌面内点击顶栏 DPI 按钮 / 长按应用图标，单独调高或调低该应用的 DPI。",
+                "进入「显示 → 单 App 独立 DPI」，或在 DeX 桌面内右键/长按应用图标，或在窗口菜单与全屏控制栏中点击 DPI，单独调高或调低该应用的 DPI。",
                 "在窗口标题栏或布局菜单中切换「桌面 / 平板 / 竖屏」窗口比例预设，以适配竖屏优先的移动应用。",
                 "若 4:3 或异形便携屏两侧出现黑边，前往「显示 → 自定义分辨率与刷新率」开启「点对点原生输出（关闭系统缩放）」。",
                 "若电视画面边缘被裁切，可在「外接屏与无线投电视」中微调 0–6% 防裁边安全边距（Overscan）。",
@@ -269,7 +269,7 @@ object OpalFaqCatalog {
                 "Open Console → Display → Peripherals & Desktop Wallpaper → External Mouse / Keyboard Target and select \"Prefer Cast / Ext\".",
                 "Verify your Bluetooth pairing or USB-C hub connection, and replug the receiver if needed.",
                 "Close other screen-casting or desktop-mode tools (such as Scrcpy or vendor cast clients) that may hijack mouse pointer binding.",
-                "While casting, you can also toggle the pointer target directly from the Phone Trackpad top bar.",
+                "While casting, you can also toggle the pointer target directly from the Phone Trackpad top toolbar.",
             ),
             keywords = listOf(
                 "mouse", "cursor", "pointer", "missing", "external", "routing", "bluetooth", "usb",
@@ -291,18 +291,18 @@ object OpalFaqCatalog {
             ),
         ),
         OpalFaqEntry(
-            id = ID_YUYAN_IME_KEYBOARD,
+            id = ID_DEX_IME_KEYBOARD,
             category = OpalFaqCategory.TOUCH_INPUT,
-            question = "Yuyan IME or physical keyboard cannot type / switch language",
-            summary = "Check DeX IME placement and Yuyan plugin settings, and ensure custom key mappings do not conflict with typing shortcuts.",
+            question = "DeX IME or physical keyboard cannot type / switch language",
+            summary = "Check DeX locked IME and cast input settings, and ensure custom key mappings do not conflict with typing shortcuts.",
             steps = listOf(
-                "Open Console → Display → DeX Input Method to enable the Yuyan IME plugin (or lock your preferred IME) and verify in-display candidate bar placement.",
+                "Open Console → Display → DeX Input Method to check your locked IME, cast text pipe status, and hardware keyboard soft-IME policy.",
                 "With a Bluetooth or USB keyboard attached, press Shift+Space, Ctrl+Space, or the Globe key to toggle input languages.",
                 "If keys are swallowed or do not commit text, check Display → Keyboard Shortcuts for conflicting custom hijack mappings or global hotkeys.",
                 "Tap the target text field once after switching windows to ensure input focus.",
             ),
             keywords = listOf(
-                "yuyan", "ime", "keyboard", "physical keyboard", "typing", "chinese", "english", "language", "candidate",
+                "ime", "keyboard", "physical keyboard", "typing", "chinese", "english", "language", "candidate", "dex",
             ),
         ),
         OpalFaqEntry(
@@ -341,10 +341,10 @@ object OpalFaqCatalog {
             question = "App aspect ratio issues, black bars, or tiny fonts",
             summary = "Adjust Per-App Custom DPI, switch Desktop / Tablet / Portrait window presets, or enable 1:1 native pixel output.",
             steps = listOf(
-                "Open Console → Display → Per-App Custom DPI (or tap the DeX top-bar DPI control / long-press an app icon) to tune density for that specific app.",
+                "Open Console → Display → Per-App Custom DPI (or right-click / long-press an app icon or use the window/fullscreen DPI menu in DeX) to tune density for that specific app.",
                 "Switch between Desktop, Tablet, and Portrait window presets to match mobile-first apps.",
                 "To fix side black bars on 4:3 or portable monitors, enable \"1:1 Native Pixel Output\" under Display → Custom Resolution & Refresh Rate.",
-                "If a TV crops the top bar or dock, adjust TV Safe Margin (Overscan) from 0% to 6%.",
+                "If a TV crops screen edges or the dock, adjust TV Safe Margin (Overscan) from 0% to 6%.",
             ),
             keywords = listOf(
                 "aspect", "ratio", "black bars", "font", "small", "dpi", "resolution", "portrait", "tablet", "overscan",

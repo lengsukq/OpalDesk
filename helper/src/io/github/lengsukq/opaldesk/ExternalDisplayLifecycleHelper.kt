@@ -24,6 +24,7 @@ import io.github.lengsukq.opaldesk.external.ExternalPointerDispatcher
 import io.github.lengsukq.opaldesk.external.ExternalTrackpadBridge
 import io.github.lengsukq.opaldesk.external.WirelessDisplayHelper
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
+import io.github.lengsukq.opaldesk.prefs.ProfileConfigStore
 import io.github.lengsukq.opaldesk.protocol.BridgeProtocol
 import io.github.lengsukq.opaldesk.service.DisplayLaunchHelper
 import kotlin.math.roundToInt
@@ -103,7 +104,10 @@ internal fun maybeAutoNormalizeExternalDisplay(
         yDpi = extYDpi,
         rawModes = rawModes,
     ) > ExternalDisplayPolicy.ANISOTROPY_DPI_RATIO_THRESHOLD
-    val userNative1To1 = AppPrefs.isExternalNative1To1Enabled(ctx)
+    ProfileConfigStore.hydrate(ctx)
+    val activeSlot = ProfileConfigStore.workingConfig
+    val userNative1To1 = !activeSlot.isLocalOnlySlot && activeSlot.externalNative1To1
+    val autoCustomResEnabled = !activeSlot.isLocalOnlySlot && activeSlot.autoCustomResolutionEnabled
     if (!ExternalDisplayPolicy.shouldAutoNormalizeExternalOnEnter(
             nativeW = nativeW,
             nativeH = nativeH,
@@ -113,7 +117,7 @@ internal fun maybeAutoNormalizeExternalDisplay(
             primaryH = primaryH,
             hasAnisotropy = hasAnisotropy,
             userNative1To1Enabled = userNative1To1,
-            autoCustomResolutionEnabled = AppPrefs.isAutoCustomResolutionEnabled(ctx),
+            autoCustomResolutionEnabled = autoCustomResEnabled,
         )
     ) {
         return lastAutoNormalizedDisplayId
@@ -196,7 +200,12 @@ internal fun buildAndPublishDirectSession(
         isRemoteCastDisplay = isRemoteCast,
         isWirelessDisplay = isWireless,
     )
+    val isNewDirectSession = !isRemoteCast &&
+        ExternalTrackpadBridge.sessionFlow.value.displayId != currentDisplayId
     ExternalTrackpadBridge.publishSession(owner, session)
+    if (isNewDirectSession) {
+        ExternalAutoLaunchState.stabilityTracker.onDirectExtendedStarted(currentDisplayId)
+    }
     return session
 }
 
@@ -224,6 +233,7 @@ internal fun exitExternalDesktopByUser(
     activity: ComponentActivity,
     externalDisplayId: Int,
 ) {
+    ExternalAutoLaunchState.stabilityTracker.onDirectExtendedEndedNormally(externalDisplayId)
     BridgeService.markExternalDisplayUserDismissed(externalDisplayId)
     ExternalTrackpadBridge.clearSessionIfOwner(activity)
     activity.finishAndRemoveTask()
@@ -335,16 +345,6 @@ internal fun openConsoleSectionOnPrimaryDisplay(
         activity.startActivity(intent, opts)
     } catch (_: Throwable) {
         activity.startActivity(intent)
-    }
-}
-
-internal fun setDirectWindowNotFocusable(window: Window, notFocusable: Boolean) {
-    val hasFlag = (window.attributes.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0
-    if (notFocusable == hasFlag) return
-    if (notFocusable) {
-        window.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
-    } else {
-        window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
     }
 }
 

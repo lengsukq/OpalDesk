@@ -98,10 +98,17 @@ public final class BleNearbyScanner: Sendable {
     private static let logger = Logger(subsystem: "io.github.lengsukq.opaldesk.mac", category: "ble")
     public static let defaultStaleIntervalSeconds: TimeInterval = 20.0
     public static let defaultTriggerTimeoutSeconds: TimeInterval = 15.0
+    public static let defaultSnapshotThrottleIntervalSeconds: TimeInterval = 1.0
+    public static let rssiChangeThresholdDbm: Int = 6
 
     private static let serviceCBUUID = CBUUID(string: BleNearbyProtocol.serviceUUIDString)
     private static let challengeCBUUID = CBUUID(string: BleNearbyProtocol.challengeCharacteristicUUIDString)
     private static let commandCBUUID = CBUUID(string: BleNearbyProtocol.commandCharacteristicUUIDString)
+
+    private struct EmittedDeviceSnapshot {
+        let device: DiscoveredBleDevice
+        let emittedAt: Date
+    }
 
     private struct PendingHotspotTrigger {
         let peripheralId: String
@@ -121,6 +128,7 @@ public final class BleNearbyScanner: Sendable {
         var centralManager: CBCentralManager?
         var delegateProxy: CoreBluetoothProxy?
         var devicesById: [String: DiscoveredBleDevice] = [:]
+        var lastEmittedById: [String: EmittedDeviceSnapshot] = [:]
         var peripheralsById: [String: CBPeripheral] = [:]
         var pendingTrigger: PendingHotspotTrigger?
         var pruneTask: Task<Void, Never>?
@@ -131,6 +139,7 @@ public final class BleNearbyScanner: Sendable {
     private let trustStore: TrustStore
     private let staleIntervalSeconds: TimeInterval
     private let triggerTimeoutSeconds: TimeInterval
+    private let snapshotThrottleIntervalSeconds: TimeInterval
     private let nowProvider: @Sendable () -> Date
     private let bleQueue = DispatchQueue(label: "io.github.lengsukq.opaldesk.mac.ble", qos: .utility)
     private let state = OSAllocatedUnfairLock(initialState: MutableState())
@@ -139,6 +148,7 @@ public final class BleNearbyScanner: Sendable {
         trustStore: TrustStore,
         staleIntervalSeconds: TimeInterval = BleNearbyScanner.defaultStaleIntervalSeconds,
         triggerTimeoutSeconds: TimeInterval = BleNearbyScanner.defaultTriggerTimeoutSeconds,
+        snapshotThrottleIntervalSeconds: TimeInterval = BleNearbyScanner.defaultSnapshotThrottleIntervalSeconds,
         nowProvider: @escaping @Sendable () -> Date = { Date() },
         onDevicesChanged: (@Sendable ([DiscoveredBleDevice]) -> Void)? = nil,
         onAuthorizationChanged: (@Sendable (BleAuthorizationState) -> Void)? = nil
@@ -146,6 +156,7 @@ public final class BleNearbyScanner: Sendable {
         self.trustStore = trustStore
         self.staleIntervalSeconds = max(1.0, staleIntervalSeconds)
         self.triggerTimeoutSeconds = max(1.0, triggerTimeoutSeconds)
+        self.snapshotThrottleIntervalSeconds = max(0.0, snapshotThrottleIntervalSeconds)
         self.nowProvider = nowProvider
         self.state.withLock { s in
             s.onDevicesChanged = onDevicesChanged
@@ -263,11 +274,22 @@ public final class BleNearbyScanner: Sendable {
             lastSeenAt: now
         )
 
-        let (snapshot, callback): ([DiscoveredBleDevice], (@Sendable ([DiscoveredBleDevice]) -> Void)?) = state.withLock { s in
+        let emission: (snapshot: [DiscoveredBleDevice], callback: (@Sendable ([DiscoveredBleDevice]) -> Void)?)? = state.withLock { s in
             s.devicesById[peripheralId] = device
+            let shouldEmit: Bool
+            if let prev = s.lastEmittedById[peripheralId] {
+                shouldEmit = Self.hasMaterialChange(from: prev.device, to: device)
+                    || now.timeIntervalSince(prev.emittedAt) >= snapshotThrottleIntervalSeconds
+            } else {
+                shouldEmit = true
+            }
+            guard shouldEmit else { return nil }
+            s.lastEmittedById[peripheralId] = EmittedDeviceSnapshot(device: device, emittedAt: now)
             return (Self.sortedDevices(from: s.devicesById), s.onDevicesChanged)
         }
-        callback?(snapshot)
+        if let emission {
+            emission.callback?(emission.snapshot)
+        }
         return device
     }
 
@@ -284,6 +306,7 @@ public final class BleNearbyScanner: Sendable {
             }
             for id in staleIds {
                 s.devicesById.removeValue(forKey: id)
+                s.lastEmittedById.removeValue(forKey: id)
                 if s.pendingTrigger?.peripheralId != id {
                     s.peripheralsById.removeValue(forKey: id)
                 }
@@ -294,6 +317,17 @@ public final class BleNearbyScanner: Sendable {
             callback?(snapshot)
         }
         return removedCount
+    }
+
+    private static func hasMaterialChange(from previous: DiscoveredBleDevice, to current: DiscoveredBleDevice) -> Bool {
+        previous.trustedDevice != current.trustedDevice
+            || previous.fingerprintPrefix != current.fingerprintPrefix
+            || previous.wifiPort != current.wifiPort
+            || previous.isLanShareActive != current.isLanShareActive
+            || previous.isHotspotActive != current.isHotspotActive
+            || previous.supportsHotspotTrigger != current.supportsHotspotTrigger
+            || previous.batteryPercent != current.batteryPercent
+            || abs(previous.rssi - current.rssi) >= rssiChangeThresholdDbm
     }
 
     // MARK: - Authenticated GATT Hotspot Trigger

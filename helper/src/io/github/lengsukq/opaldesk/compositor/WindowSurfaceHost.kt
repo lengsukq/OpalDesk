@@ -86,7 +86,7 @@ fun WindowSurfaceHost(
         mutableStateOf(window.contentWidth to window.contentHeight)
     }
     val liveFrameCounter = remember(window.windowId) { AtomicLong(0L) }
-    val lastHoverEventTime = remember(window.windowId) { AtomicLong(-1L) }
+    val hoverInputState = remember(window.windowId) { WindowHoverInputState() }
 
     LaunchedEffect(window.windowId, window.isHibernated, window.snapshotVersion, occludedByFullscreen) {
         if (window.hasSnapshot) {
@@ -99,6 +99,7 @@ fun WindowSurfaceHost(
         }
         if (window.isHibernated || occludedByFullscreen) {
             hasRenderedLiveFrame = false
+            flushStylusHoverExitIfActive(currentWin, hoverInputState)
             surfaceContainer?.clearResizeBridgeImmediately()
         }
     }
@@ -136,7 +137,7 @@ fun WindowSurfaceHost(
                 getCurrentWindow = { currentWin },
                 getCurrentHeaderPx = { currentHeaderPx },
                 getCurrentCropTopPx = { currentCropTopPx },
-                lastHoverEventTime = lastHoverEventTime,
+                hoverInputState = hoverInputState,
             ),
     ) {
         if (!window.isHibernated && !occludedByFullscreen) {
@@ -144,6 +145,7 @@ fun WindowSurfaceHost(
 
             DisposableEffect(window.windowId) {
                 onDispose {
+                    flushStylusHoverExitIfActive(currentWin, hoverInputState)
                     surfaceContainer?.let { container ->
                         container.clearResizeBridgeImmediately()
                         LiveWindowPreviewRegistry.unregisterContainer(window.windowId, container)
@@ -253,6 +255,7 @@ fun WindowSurfaceHost(
                             }
 
                             override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                flushStylusHoverExitIfActive(currentWin, hoverInputState)
                                 LiveWindowPreviewRegistry.unregister(currentWin.windowId, tv)
                                 OpalLogStore.i("Surface", "TextureView destroyed wid=${currentWin.windowId} hadFrame=$hasRenderedLiveFrame")
                                 hasRenderedLiveFrame = false
@@ -305,12 +308,14 @@ fun WindowSurfaceHost(
                                 return@setOnTouchListener true
                             }
                             forwardMotionEventToWindow(
-                                v.width, v.height, ev, currentWin, currentHeaderPx, currentCropTopPx, currentFocusCb,
+                                v.width, v.height, ev, currentWin, currentHeaderPx, currentCropTopPx,
+                                currentFocusCb, hoverInputState,
                             )
                         }
                         tv.setOnGenericMotionListener { v, ev ->
                             handleGenericMotionForWindow(
-                                v.width, v.height, ev, currentWin, currentHeaderPx, currentCropTopPx, lastHoverEventTime, currentFocusCb,
+                                v.width, v.height, ev, currentWin, currentHeaderPx, currentCropTopPx,
+                                hoverInputState, currentFocusCb,
                             )
                         }
                     }

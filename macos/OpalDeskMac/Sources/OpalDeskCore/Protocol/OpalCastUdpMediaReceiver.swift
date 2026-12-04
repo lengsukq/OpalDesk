@@ -306,12 +306,13 @@ public struct OpalUdpFrameAssembler: Sendable {
 
 /// Native macOS UDP media receiver using `Network.NWConnection` + `CryptoKit` AES-128-GCM + `ReedSolomonFec`.
 /// Sends `0x7F` punch packets to open the server UDP return path and feeds recovered frames into `OpalCastSession`.
-public final class OpalCastUdpMediaReceiver: Sendable {
+public final class OpalCastUdpMediaReceiver: @unchecked Sendable {
     private static let punchKeepaliveIntervalNs: UInt64 = 5_000_000_000
+    private static let transientErrorRetryDelayMs: Int = 50
+    private static let maxConsecutiveTransientErrors: Int = 256
 
     private struct MutableState {
         var connection: NWConnection?
-        var assembler: OpalUdpFrameAssembler
         var punchTask: Task<Void, Never>?
         var punchSeq: UInt32 = 1
         var isStopped: Bool = false
@@ -319,18 +320,24 @@ public final class OpalCastUdpMediaReceiver: Sendable {
 
     private let host: String
     private let port: UInt16
+    private let sessionId: UInt32
     private let queue = DispatchQueue(label: "io.github.lengsukq.opaldesk.mac.udp-media", qos: .userInteractive)
     private let onFrame: @Sendable (OpalCastFrame) -> Void
-    private let state: OSAllocatedUnfairLock<MutableState>
+    private let state = OSAllocatedUnfairLock(initialState: MutableState())
+
+    // Strictly confined to `queue` (never touched under `state` unfair lock).
+    private var assembler: OpalUdpFrameAssembler
+    private var consecutiveReceiveErrors: Int = 0
 
     public init(
         host: String, port: UInt16, sessionId: UInt32, keyData: Data,
         onFrame: @escaping @Sendable (OpalCastFrame) -> Void
     ) throws {
-        let assembler = try OpalUdpFrameAssembler(sessionId: sessionId, keyData: keyData)
-        self.host = host; self.port = port
+        self.assembler = try OpalUdpFrameAssembler(sessionId: sessionId, keyData: keyData)
+        self.host = host
+        self.port = port
+        self.sessionId = sessionId
         self.onFrame = onFrame
-        self.state = OSAllocatedUnfairLock(initialState: MutableState(assembler: assembler))
     }
 
     deinit { stop() }
@@ -342,6 +349,7 @@ public final class OpalCastUdpMediaReceiver: Sendable {
         connection.stateUpdateHandler = { [weak self] newState in
             guard let self else { return }
             if case .ready = newState {
+                self.consecutiveReceiveErrors = 0
                 self.sendPunchBurst(over: connection)
                 self.startPunchKeepalive(over: connection)
                 self.receiveNextDatagram(from: connection)
@@ -367,7 +375,7 @@ public final class OpalCastUdpMediaReceiver: Sendable {
             guard !s.isStopped, s.connection === connection else { return nil }
             let seq = s.punchSeq
             s.punchSeq &+= 1
-            return OpalUdpPacketHeader.makePunchPacket(sessionId: s.assembler.sessionId, seq: seq)
+            return OpalUdpPacketHeader.makePunchPacket(sessionId: sessionId, seq: seq)
         }
         guard let packet else { return }
         connection.send(content: packet, completion: .contentProcessed { _ in })
@@ -383,6 +391,9 @@ public final class OpalCastUdpMediaReceiver: Sendable {
             }
         }
         let prev = state.withLock { s -> Task<Void, Never>? in
+            guard !s.isStopped, s.connection === connection else {
+                return task
+            }
             let old = s.punchTask
             s.punchTask = task
             return old
@@ -397,16 +408,44 @@ public final class OpalCastUdpMediaReceiver: Sendable {
             guard active else { return }
 
             if let data = content, !data.isEmpty {
-                let frameResult: Result<OpalCastFrame?, Error> = self.state.withLock { s in
-                    Result { try s.assembler.ingest(datagram: data) }
-                }
-                if case .success(let frame?) = frameResult {
+                // Runs exclusively on serial `queue` — zero lock held during RS FEC & AES-GCM crypto.
+                if let frame = try? self.assembler.ingest(datagram: data) {
                     self.onFrame(frame)
                 }
             }
-            if error == nil {
+
+            if let error {
+                self.handleReceiveError(error, connection: connection)
+            } else {
+                self.consecutiveReceiveErrors = 0
                 self.receiveNextDatagram(from: connection)
             }
+        }
+    }
+
+    private func handleReceiveError(_ error: NWError, connection: NWConnection) {
+        if case .posix(.ECANCELED) = error { return }
+        switch connection.state {
+        case .cancelled, .failed:
+            return
+        default:
+            break
+        }
+
+        consecutiveReceiveErrors += 1
+        if consecutiveReceiveErrors == 1 || consecutiveReceiveErrors % 32 == 0 {
+            OpalDeskLog.session.warning("UDP media receive transient error (#\(self.consecutiveReceiveErrors)): \(error.localizedDescription, privacy: .public)")
+        }
+        guard consecutiveReceiveErrors <= Self.maxConsecutiveTransientErrors else {
+            OpalDeskLog.session.error("UDP media receiver stopping after \(self.consecutiveReceiveErrors) consecutive errors")
+            return
+        }
+
+        queue.asyncAfter(deadline: .now() + .milliseconds(Self.transientErrorRetryDelayMs)) { [weak self] in
+            guard let self else { return }
+            let stillActive: Bool = self.state.withLock { !$0.isStopped && $0.connection === connection }
+            guard stillActive else { return }
+            self.receiveNextDatagram(from: connection)
         }
     }
 }

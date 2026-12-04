@@ -157,6 +157,39 @@ final class RemoteVideoEncoderConfig {
         list.add(dims);
     }
 
+    /**
+     * Picks the lowest standard conformant level (never exceeding {@code maxSupportedLevel}) that
+     * accommodates {@code width x height @ fps} so 1080p/2K streams never force Level 5.2+ or High Tier
+     * into emitted SPS headers.
+     */
+    static int resolveLevelForStream(String mime, int maxSupportedLevel, int width, int height, float fps) {
+        if (maxSupportedLevel <= 0) return 0;
+        long pixels = (long) Math.max(1, width) * Math.max(1, height);
+        float safeFps = (Float.isFinite(fps) && fps > 0f) ? fps : 60f;
+        double sampleRate = (double) pixels * (double) safeFps;
+        int desired;
+        if ("video/hevc".equalsIgnoreCase(mime)) {
+            if (pixels <= 2_228_224L && sampleRate <= 135_000_000.0) {
+                desired = DisplayGeometryUtil.HEVC_MAIN_TIER_LEVEL_41;
+            } else if (pixels <= 4_194_304L && sampleRate <= 270_000_000.0) {
+                desired = DisplayGeometryUtil.HEVC_MAIN_TIER_LEVEL_5;
+            } else {
+                desired = DisplayGeometryUtil.HEVC_MAIN_TIER_LEVEL_51;
+            }
+        } else if ("video/avc".equalsIgnoreCase(mime)) {
+            if (pixels <= 2_228_224L && sampleRate <= 135_000_000.0) {
+                desired = DisplayGeometryUtil.AVC_LEVEL_42;
+            } else if (pixels <= 4_194_304L && sampleRate <= 270_000_000.0) {
+                desired = DisplayGeometryUtil.AVC_LEVEL_51;
+            } else {
+                desired = DisplayGeometryUtil.AVC_LEVEL_52;
+            }
+        } else {
+            return maxSupportedLevel;
+        }
+        return Math.min(maxSupportedLevel, desired);
+    }
+
     static MediaFormat buildVideoFormat(
             String mime, String codecName, int width, int height, float fps, int bitrateKbps,
             int preferredProfile, int preferredLevel, long repeatAfterUs, ConfigTier tier) {
@@ -173,9 +206,10 @@ final class RemoteVideoEncoderConfig {
             fmt.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709);
             fmt.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
             fmt.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
-            if (preferredProfile > 0 && preferredLevel > 0) {
+            int effectiveLevel = resolveLevelForStream(mime, preferredLevel, width, height, targetFps);
+            if (preferredProfile > 0 && effectiveLevel > 0) {
                 fmt.setInteger(MediaFormat.KEY_PROFILE, preferredProfile);
-                fmt.setInteger(MediaFormat.KEY_LEVEL, preferredLevel);
+                fmt.setInteger(MediaFormat.KEY_LEVEL, effectiveLevel);
             }
             if (Build.VERSION.SDK_INT >= 29) {
                 fmt.setFloat(KEY_MAX_FPS_TO_ENCODER, (float) targetFps);

@@ -187,6 +187,12 @@ final class CompositorTaskReconciler {
                         ws.taskId = liveTid;
                         dirty = true;
                     }
+                } else if (ws.lastResizeAtMs > 0L
+                        && now >= ws.lastResizeAtMs
+                        && (now - ws.lastResizeAtMs) <= CompositorEngine.RESIZE_RECONCILE_GRACE_MS) {
+                    // Off-surface VirtualDisplay resize momentarily toggles Display.STATE_OFF and
+                    // triggers Activity reconfiguration; never treat that transient as backgrounded.
+                    continue;
                 } else if (ws.taskId > 0
                         && aliveTids != null
                         && !aliveTids.isEmpty()

@@ -172,13 +172,13 @@ public class CastEfficiencyPolicyTest {
         assertFalse(DisplayGeometryUtil.shouldPreferCbrMode("c2.exynos.h264.encoder"));
         assertFalse(DisplayGeometryUtil.shouldPreferCbrMode("c2.hisi.hevc.encoder"));
 
-        // H.264 prefers High Profile over Main/Baseline with highest supported level.
+        // H.264 prefers High Profile over Main/Baseline, capped at Level 5.2 (0x10000) so Level 6.x is never forced.
         assertArrayEquals(
-                new int[]{DisplayGeometryUtil.AVC_PROFILE_HIGH, 65536},
+                new int[]{DisplayGeometryUtil.AVC_PROFILE_HIGH, DisplayGeometryUtil.AVC_LEVEL_52},
                 DisplayGeometryUtil.selectPreferredProfileLevel(
                         "video/avc",
-                        new int[]{1, 2, 8, 8},
-                        new int[]{32768, 32768, 16384, 65536}));
+                        new int[]{1, 2, 8, 8, 8},
+                        new int[]{32768, 32768, 16384, 65536, 0x20000}));
         // H.264 falls back to Main if High is absent.
         assertArrayEquals(
                 new int[]{DisplayGeometryUtil.AVC_PROFILE_MAIN, 32768},
@@ -186,13 +186,46 @@ public class CastEfficiencyPolicyTest {
                         "video/avc",
                         new int[]{1, 2},
                         new int[]{65536, 32768}));
-        // HEVC picks Main profile with highest supported level.
+        // HEVC picks Main profile strictly on Main Tier (even bitmasks), rejecting High Tier (0x20000/0x80000)
+        // and capping at MainTierLevel51 (0x10000) for Windows D3D11/MediaFoundation compatibility.
         assertArrayEquals(
-                new int[]{DisplayGeometryUtil.HEVC_PROFILE_MAIN, 16384},
+                new int[]{DisplayGeometryUtil.HEVC_PROFILE_MAIN, DisplayGeometryUtil.HEVC_MAIN_TIER_LEVEL_51},
                 DisplayGeometryUtil.selectPreferredProfileLevel(
                         "video/hevc",
-                        new int[]{1, 2, 1},
-                        new int[]{4096, 32768, 16384}));
+                        new int[]{1, 2, 1, 1, 1, 1},
+                        new int[]{0x1000, 0x8000, 0x4000, 0x10000, 0x20000, 0x80000}));
+        assertArrayEquals(
+                new int[]{DisplayGeometryUtil.HEVC_PROFILE_MAIN, DisplayGeometryUtil.HEVC_MAIN_TIER_LEVEL_5},
+                DisplayGeometryUtil.selectPreferredProfileLevel(
+                        "video/hevc",
+                        new int[]{1, 2, 1, 1},
+                        new int[]{4096, 32768, 16384, 32768}));
+
+        // Stream-sized level selection keeps 1080p@60 at L4.1/L4.2 and 2K@60 at L5.0/L5.1.
+        assertEquals(
+                DisplayGeometryUtil.HEVC_MAIN_TIER_LEVEL_41,
+                DisplayGeometryUtil.resolveEncoderLevelForStream(
+                        "video/hevc", DisplayGeometryUtil.HEVC_MAIN_TIER_LEVEL_51, 1920, 1080, 60f));
+        assertEquals(
+                DisplayGeometryUtil.HEVC_MAIN_TIER_LEVEL_5,
+                DisplayGeometryUtil.resolveEncoderLevelForStream(
+                        "video/hevc", DisplayGeometryUtil.HEVC_MAIN_TIER_LEVEL_51, 2560, 1440, 60f));
+        assertEquals(
+                DisplayGeometryUtil.HEVC_MAIN_TIER_LEVEL_51,
+                DisplayGeometryUtil.resolveEncoderLevelForStream(
+                        "video/hevc", DisplayGeometryUtil.HEVC_MAIN_TIER_LEVEL_51, 3840, 2160, 60f));
+        assertEquals(
+                DisplayGeometryUtil.AVC_LEVEL_42,
+                DisplayGeometryUtil.resolveEncoderLevelForStream(
+                        "video/avc", DisplayGeometryUtil.AVC_LEVEL_52, 1920, 1080, 60f));
+        assertEquals(
+                DisplayGeometryUtil.AVC_LEVEL_51,
+                DisplayGeometryUtil.resolveEncoderLevelForStream(
+                        "video/avc", DisplayGeometryUtil.AVC_LEVEL_52, 2560, 1440, 60f));
+        assertEquals(
+                DisplayGeometryUtil.AVC_LEVEL_52,
+                DisplayGeometryUtil.resolveEncoderLevelForStream(
+                        "video/avc", DisplayGeometryUtil.AVC_LEVEL_52, 3840, 2160, 60f));
     }
 
     @Test

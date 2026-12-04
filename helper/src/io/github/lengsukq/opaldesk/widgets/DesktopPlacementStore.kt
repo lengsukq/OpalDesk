@@ -36,6 +36,29 @@ internal object DesktopPlacementStore {
     }
 
     @Synchronized
+    fun remove(context: Context, slot: Int, itemKey: String) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefix = "slot_${slot}_cols_"
+        val editor = prefs.edit()
+        var dirty = false
+        prefs.all.keys.filter { it.startsWith(prefix) }.forEach { prefKey ->
+            val raw = prefs.getString(prefKey, null) ?: return@forEach
+            val json = runCatching { JSONObject(raw) }.getOrNull() ?: return@forEach
+            if (json.has(itemKey)) {
+                json.remove(itemKey)
+                editor.putString(prefKey, json.toString())
+                dirty = true
+            }
+        }
+        if (dirty) editor.apply()
+        flows.filterKeys { it.startsWith(prefix) }.values.forEach { flow ->
+            if (itemKey in flow.value) {
+                flow.value = flow.value - itemKey
+            }
+        }
+    }
+
+    @Synchronized
     fun reset(context: Context, slot: Int) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val prefix = "slot_${slot}_cols_"

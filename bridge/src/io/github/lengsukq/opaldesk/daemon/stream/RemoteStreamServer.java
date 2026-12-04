@@ -328,38 +328,6 @@ public final class RemoteStreamServer {
         }
     }
 
-    // ---- Desktop-session convenience senders ----
-
-    public void sendAudioConfig(OpalCastProtocol.AudioConfig config, long timestampUs) {
-        ClientSession s = sessions.getDesktopSession();
-        if (s != null) sendAudioConfig(s.sessionId, config, timestampUs);
-    }
-
-    public void sendAudioFrame(byte[] aacAu, long timestampUs) {
-        ClientSession s = sessions.getDesktopSession();
-        if (s != null) sendAudioFrame(s.sessionId, aacAu, timestampUs);
-    }
-
-    public void sendDeviceState(OpalCastProtocol.DeviceState state) {
-        ClientSession s = sessions.getDesktopSession();
-        if (s != null) sendDeviceState(s.sessionId, state);
-    }
-
-    public void sendClipboardPush(long seq, String text) {
-        ClientSession s = sessions.getDesktopSession();
-        if (s != null) sendClipboardPush(s.sessionId, seq, text);
-    }
-
-    public void sendClipboardImagePush(long seq, byte[] pngData) {
-        ClientSession s = sessions.getDesktopSession();
-        if (s != null) sendClipboardImagePush(s.sessionId, seq, pngData);
-    }
-
-    public void sendFileTransferAck(int transferId, int status, String pathOrError) {
-        ClientSession s = sessions.getDesktopSession();
-        if (s != null) sendFileTransferAck(s.sessionId, transferId, status, pathOrError);
-    }
-
     void runAuthenticatedSessionForTest(
             int sinkType, boolean isAdbLocalSocket, boolean permanentTrust,
             String clientId, String clientName, OpalCastProtocol.HelloMsg hello,

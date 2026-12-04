@@ -22,18 +22,16 @@ class ExternalMouseEventSynthesizer {
         final int targetDisplayId;
         final String displayUniqueId;
         final boolean isMouse;
-        final boolean boundAsWindowKeyboard;
 
         BoundMouse(
                 String descriptor, String location, int bindKind, int targetDisplayId,
-                String displayUniqueId, boolean isMouse, boolean boundAsWindowKeyboard) {
+                String displayUniqueId, boolean isMouse) {
             this.descriptor = descriptor;
             this.location = location;
             this.bindKind = bindKind;
             this.targetDisplayId = targetDisplayId;
             this.displayUniqueId = displayUniqueId;
             this.isMouse = isMouse;
-            this.boundAsWindowKeyboard = boundAsWindowKeyboard;
         }
     }
 
@@ -87,6 +85,14 @@ class ExternalMouseEventSynthesizer {
 
     int getDisplayPhysicalPort(int displayId) {
         return (displayId >= 0 && services != null) ? services.getDisplayPhysicalPort(displayId) : -1;
+    }
+
+    int getDisplayImePolicy(int displayId) {
+        return (displayId > 0 && services != null) ? services.getDisplayImePolicy(displayId) : -1;
+    }
+
+    boolean setDisplayImePolicy(int displayId, int policy) {
+        return displayId > 0 && services != null && services.setDisplayImePolicy(displayId, policy);
     }
 
     int getConnectedMouseCount() {

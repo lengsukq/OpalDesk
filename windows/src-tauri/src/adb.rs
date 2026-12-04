@@ -3,19 +3,22 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const HELPER_PACKAGE: &str = "io.github.lengsukq.opaldesk";
 const DAEMON_CLASS: &str = "io.github.lengsukq.opaldesk.daemon.OpalDeskDaemon";
 const DAEMON_PATTERN_SHORT: &str = "^app_process.*OpalDeskDaemon";
 const DAEMON_PATTERN_FULL: &str = "^/system/bin/app_process.*OpalDeskDaemon";
-const ABSTRACT_SOCKET_NAME: &str = "opaldesk_stream";
+const REMOTE_FORWARD_SPEC: &str = "localabstract:opaldesk_stream";
 
 const EXIT_CODE_NO_JAR: i32 = 23;
 const EXIT_CODE_UNTRUSTED_APK: i32 = 24;
 
 const QUICK_TIMEOUT: Duration = Duration::from_secs(8);
 const BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(24);
+const SYNC_CLEANUP_PER_CMD_TIMEOUT: Duration = Duration::from_millis(1500);
+const SYNC_CLEANUP_TOTAL_BUDGET: Duration = Duration::from_millis(4000);
+const SYNC_WAIT_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -45,6 +48,13 @@ pub struct AdbForwardResult {
     pub local_ws_url: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedAdbForward {
+    pub serial: String,
+    pub local_port: u16,
+    pub remote_spec: String,
+}
+
 #[derive(Default)]
 struct MutableAdbState {
     custom_adb_path: Option<String>,
@@ -54,6 +64,7 @@ struct MutableAdbState {
 pub struct AdbManager {
     resource_dir: Option<PathBuf>,
     state: Mutex<MutableAdbState>,
+    forward_lock: tokio::sync::Mutex<()>,
 }
 
 pub fn sanitize_custom_adb_path(path: Option<String>) -> Option<String> {
@@ -83,6 +94,7 @@ impl AdbManager {
         Self {
             resource_dir,
             state: Mutex::new(MutableAdbState::default()),
+            forward_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -231,6 +243,43 @@ impl AdbManager {
         Ok(detail)
     }
 
+    /// Sweeps stale `localabstract:opaldesk_stream` forwards left behind by prior crashed runs.
+    pub async fn sweep_stale_forwards(&self) {
+        let _guard = self.forward_lock.lock().await;
+        let Some(adb) = self.locate_adb() else {
+            return;
+        };
+        let listed = list_all_forwards(&adb).await;
+        if listed.is_empty() {
+            return;
+        }
+        let tracked = self
+            .state
+            .lock()
+            .ok()
+            .map(|s| s.active_forwards.clone())
+            .unwrap_or_default();
+        for entry in listed {
+            if entry.remote_spec != REMOTE_FORWARD_SPEC {
+                continue;
+            }
+            if !tracked.contains(&(entry.serial.clone(), entry.local_port)) {
+                let _ = run_adb_command(
+                    &adb,
+                    &[
+                        "-s",
+                        &entry.serial,
+                        "forward",
+                        "--remove",
+                        &format!("tcp:{}", entry.local_port),
+                    ],
+                    Duration::from_secs(3),
+                )
+                .await;
+            }
+        }
+    }
+
     pub async fn bootstrap_and_forward(
         &self,
         serial: &str,
@@ -244,30 +293,48 @@ impl AdbManager {
             return Err("未选择目标 Android 设备序列号".into());
         }
 
+        // Serialize per-manager forward lifecycle so concurrent desktop + popout launches
+        // never TOCTOU-race into allocating duplicate host ports.
+        let _guard = self.forward_lock.lock().await;
+
         ensure_daemon_running(&adb, clean_serial).await?;
 
-        // Reuse an already-active forward for the same serial when no explicit port is requested,
-        // so desktop + up to 3 standalone floating windows + app catalog cleanly share one tunnel.
+        let live_forwards = list_all_forwards(&adb).await;
+        // Prune dead in-memory entries no longer registered in the host adb server.
+        if let Ok(mut s) = self.state.lock() {
+            s.active_forwards.retain(|(ser, port)| {
+                is_forward_present_in_list(&live_forwards, ser, *port)
+            });
+        }
+
+        // Reuse an already-active forward for the same serial (including crash-surviving forwards)
+        // when no explicit port is requested, and prune any extra duplicates for that serial.
         if preferred_port.is_none() {
-            let existing_port = self
-                .state
-                .lock()
-                .ok()
-                .and_then(|s| {
-                    s.active_forwards
-                        .iter()
-                        .rev()
-                        .find(|(ser, _)| ser == clean_serial)
-                        .map(|(_, p)| *p)
-                });
-            if let Some(port) = existing_port {
-                if is_forward_listed(&adb, clean_serial, port).await {
-                    return Ok(AdbForwardResult {
-                        serial: clean_serial.to_string(),
-                        local_port: port,
-                        local_ws_url: format!("ws://127.0.0.1:{port}/ws"),
-                    });
+            let matching_ports: Vec<u16> = live_forwards
+                .iter()
+                .filter(|f| f.serial == clean_serial && f.remote_spec == REMOTE_FORWARD_SPEC)
+                .map(|f| f.local_port)
+                .collect();
+            if let Some(&reused_port) = matching_ports.first() {
+                for &dup_port in matching_ports.iter().skip(1) {
+                    let _ = run_adb_command(
+                        &adb,
+                        &["-s", clean_serial, "forward", "--remove", &format!("tcp:{dup_port}")],
+                        Duration::from_secs(3),
+                    )
+                    .await;
                 }
+                if let Ok(mut s) = self.state.lock() {
+                    let entry = (clean_serial.to_string(), reused_port);
+                    if !s.active_forwards.contains(&entry) {
+                        s.active_forwards.push(entry);
+                    }
+                }
+                return Ok(AdbForwardResult {
+                    serial: clean_serial.to_string(),
+                    local_port: reused_port,
+                    local_ws_url: format!("ws://127.0.0.1:{reused_port}/ws"),
+                });
             }
         }
 
@@ -275,11 +342,10 @@ impl AdbManager {
             .filter(|&p| p > 0)
             .map(|p| format!("tcp:{p}"))
             .unwrap_or_else(|| "tcp:0".to_string());
-        let remote_spec = format!("localabstract:{ABSTRACT_SOCKET_NAME}");
 
         let fwd = run_adb_command(
             &adb,
-            &["-s", clean_serial, "forward", &local_spec, &remote_spec],
+            &["-s", clean_serial, "forward", &local_spec, REMOTE_FORWARD_SPEC],
             QUICK_TIMEOUT,
         )
         .await?;
@@ -312,6 +378,8 @@ impl AdbManager {
         })
     }
 
+    /// Removes tracked host ADB forwards on app exit with strict per-command and total timeouts
+    /// so a wedged `adb` server can never hang shutdown.
     pub fn cleanup_all_forwards_sync(&self) {
         let forwards = self
             .state
@@ -325,19 +393,53 @@ impl AdbManager {
         let Some(adb) = self.locate_adb() else {
             return;
         };
+        let total_deadline = Instant::now() + SYNC_CLEANUP_TOTAL_BUDGET;
         for (serial, port) in forwards {
-            let mut cmd = std::process::Command::new(&adb);
-            cmd.args(["-s", &serial, "forward", "--remove", &format!("tcp:{port}")])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                const CREATE_NO_WINDOW: u32 = 0x08000000;
-                cmd.creation_flags(CREATE_NO_WINDOW);
+            let remaining = total_deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
             }
-            let _ = cmd.status();
+            let cmd_timeout = remaining.min(SYNC_CLEANUP_PER_CMD_TIMEOUT);
+            run_sync_adb_with_timeout(
+                &adb,
+                &["-s", &serial, "forward", "--remove", &format!("tcp:{port}")],
+                cmd_timeout,
+            );
+        }
+    }
+}
+
+fn run_sync_adb_with_timeout(adb: &Path, args: &[&str], timeout: Duration) {
+    let mut cmd = std::process::Command::new(adb);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let Ok(mut child) = cmd.spawn() else {
+        return;
+    };
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return;
+                }
+                std::thread::sleep(SYNC_WAIT_POLL_INTERVAL);
+            }
+            Err(_) => {
+                let _ = child.kill();
+                return;
+            }
         }
     }
 }
@@ -402,17 +504,73 @@ async fn is_daemon_running(adb: &Path, serial: &str) -> Result<bool, String> {
     Ok(res.exit_code == 0 && !res.stdout.trim().is_empty())
 }
 
-async fn is_forward_listed(adb: &Path, serial: &str, local_port: u16) -> bool {
-    let Ok(out) = run_adb_command(adb, &["-s", serial, "forward", "--list"], QUICK_TIMEOUT).await else {
-        return false;
+/// Parses `adb forward --list` output using exact whitespace tokens (preserving serials with spaces).
+pub fn parse_forward_list_output(output: &str) -> Vec<ListedAdbForward> {
+    let mut out = Vec::new();
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((head_and_local, remote_spec)) = split_last_whitespace_token(line) else {
+            continue;
+        };
+        let Some((serial_part, local_spec)) = split_last_whitespace_token(head_and_local) else {
+            continue;
+        };
+        let Some(port_str) = local_spec.strip_prefix("tcp:") else {
+            continue;
+        };
+        let Ok(local_port) = port_str.parse::<u16>() else {
+            continue;
+        };
+        let serial = serial_part.trim();
+        if serial.is_empty() || local_port == 0 {
+            continue;
+        }
+        out.push(ListedAdbForward {
+            serial: serial.to_string(),
+            local_port,
+            remote_spec: remote_spec.to_string(),
+        });
+    }
+    out
+}
+
+fn split_last_whitespace_token(s: &str) -> Option<(&str, &str)> {
+    let trimmed = s.trim_end();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let idx = trimmed.rfind(char::is_whitespace)?;
+    let head = trimmed[..idx].trim_end();
+    let tail = &trimmed[idx..].trim_start();
+    if head.is_empty() || tail.is_empty() {
+        return None;
+    }
+    Some((head, tail))
+}
+
+pub fn is_forward_present_in_list(
+    listed: &[ListedAdbForward],
+    serial: &str,
+    local_port: u16,
+) -> bool {
+    listed.iter().any(|entry| {
+        entry.serial == serial
+            && entry.local_port == local_port
+            && entry.remote_spec == REMOTE_FORWARD_SPEC
+    })
+}
+
+async fn list_all_forwards(adb: &Path) -> Vec<ListedAdbForward> {
+    let Ok(out) = run_adb_command(adb, &["forward", "--list"], QUICK_TIMEOUT).await else {
+        return Vec::new();
     };
     if out.exit_code != 0 {
-        return false;
+        return Vec::new();
     }
-    let needle = format!("tcp:{local_port}");
-    out.stdout
-        .lines()
-        .any(|line| line.contains(&needle) && line.contains(ABSTRACT_SOCKET_NAME))
+    parse_forward_list_output(&out.stdout)
 }
 
 async fn is_helper_installed(adb: &Path, serial: &str) -> Result<bool, String> {
@@ -509,10 +667,8 @@ if [ -n "$APK_PATHS" ]; then
     echo "ERR_SWAP_JAR: failed to replace /data/local/tmp/opaldesk.jar" >&2
     exit 22
   fi
-  appops set {HELPER_PACKAGE} SYSTEM_ALERT_WINDOW allow 2>/dev/null
   appops set {HELPER_PACKAGE} POST_NOTIFICATION allow 2>/dev/null
   appops set {HELPER_PACKAGE} RUN_ANY_IN_BACKGROUND allow 2>/dev/null
-  appops set {HELPER_PACKAGE} 10021 allow 2>/dev/null
   appops set {HELPER_PACKAGE} ACCESS_RESTRICTED_SETTINGS allow 2>/dev/null
   pm grant {HELPER_PACKAGE} android.permission.POST_NOTIFICATIONS 2>/dev/null
   pm grant {HELPER_PACKAGE} android.permission.ACCESS_LOCAL_NETWORK 2>/dev/null
@@ -538,7 +694,7 @@ if (umask 022; set -C; : > /data/local/tmp/opaldesk.log) 2>/dev/null && [ -f /da
   chown -h 2000:2000 /data/local/tmp/opaldesk.log 2>/dev/null
   LOG_DST=/data/local/tmp/opaldesk.log
 fi
-chown -h 2000:2000 /data/local/tmp/opaldesk.jar /data/local/tmp/opaldesk.conf /data/local/tmp/opaldesk_apps.conf /data/local/tmp/opaldesk_healed_v2 2>/dev/null
+chown -h 2000:2000 /data/local/tmp/opaldesk.jar /data/local/tmp/opaldesk.conf /data/local/tmp/opaldesk_apps.conf 2>/dev/null
 export CLASSPATH=/data/local/tmp/opaldesk.jar
 CUR_CTX=$(id -Z 2>/dev/null || echo "")
 case "$CUR_CTX" in
@@ -686,12 +842,35 @@ mod tests {
     }
 
     #[test]
-    fn bootstrap_script_contains_helper_signature_verification() {
+    fn parses_forward_list_with_exact_port_matching_and_spaced_serials() {
+        let sample = format!(
+            "f8a92b11 tcp:50001 {REMOTE_FORWARD_SPEC}\n\
+             adb-R52X10 (2)._adb-tls-connect._tcp tcp:5000 {REMOTE_FORWARD_SPEC}\n\
+             f8a92b11 tcp:5000 localabstract:other_socket\n"
+        );
+        let listed = parse_forward_list_output(&sample);
+        assert_eq!(listed.len(), 3);
+        assert!(is_forward_present_in_list(&listed, "f8a92b11", 50001));
+        // Must NOT substring-match tcp:5000 against tcp:50001 or against a different remote socket.
+        assert!(!is_forward_present_in_list(&listed, "f8a92b11", 5000));
+        assert!(is_forward_present_in_list(
+            &listed,
+            "adb-R52X10 (2)._adb-tls-connect._tcp",
+            5000
+        ));
+    }
+
+    #[test]
+    fn bootstrap_script_contains_helper_signature_verification_and_no_oem_hacks() {
         let script = build_remote_bootstrap_script(true);
         assert!(script.contains("--verify-helper"));
         assert!(script.contains("exit 24"));
+        assert!(!script.contains("10021"));
+        assert!(!script.contains("SYSTEM_ALERT_WINDOW"));
+        assert!(!script.contains("opaldesk_healed_v2"));
         let fallback = build_remote_bootstrap_script(false);
         assert!(fallback.contains("exit 23"));
+        assert!(!fallback.contains("opaldesk_healed_v2"));
     }
 
     #[test]

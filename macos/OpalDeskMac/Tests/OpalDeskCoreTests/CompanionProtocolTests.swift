@@ -358,7 +358,8 @@ struct CompanionProtocolTests {
         bridge.start { action in
             receivedActions.withLock { $0.append(action) }
         }
-        #expect(backend.state.withLock { $0.registerCount } == 1)
+        // Must NOT hijack hardware media keys before Android actually reports active media.
+        #expect(backend.state.withLock { $0.registerCount } == 0)
 
         let pngBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
         let playingState = MediaStatePayload(
@@ -374,6 +375,7 @@ struct CompanionProtocolTests {
             artworkBase64: pngBytes.base64EncodedString()
         )
         bridge.applyRemoteMediaState(playingState)
+        #expect(backend.state.withLock { $0.registerCount } == 1)
 
         let updates = backend.state.withLock { $0.updates }
         #expect(updates.count == 1)
@@ -387,19 +389,25 @@ struct CompanionProtocolTests {
         backend.simulateCommand(.seek(positionMs: 65_000))
         #expect(receivedActions.withLock { $0 } == [.toggle(), .next(), .seek(positionMs: 65_000)])
 
-        // Inactive media state clears NowPlaying
+        // Inactive media state clears NowPlaying AND immediately unregisters hardware media keys
         bridge.applyRemoteMediaState(MediaStatePayload(active: false))
         #expect(bridge.currentState == nil)
         #expect(backend.state.withLock { $0.clearCount } == 1)
+        #expect(backend.state.withLock { $0.unregisterCount } == 1)
 
-        // Disabling suppresses further commands
+        // Re-activating media re-registers; disabling immediately unregisters commands so macOS apps keep media keys
+        bridge.applyRemoteMediaState(playingState)
+        #expect(backend.state.withLock { $0.registerCount } == 2)
         bridge.isEnabled = false
+        #expect(backend.state.withLock { $0.unregisterCount } == 2)
         backend.simulateCommand(.play())
         #expect(receivedActions.withLock { $0.count } == 3)
 
-        // Stop unregisters remote commands
+        // Re-enabling while media is active re-registers; stop unregisters cleanly
+        bridge.isEnabled = true
+        #expect(backend.state.withLock { $0.registerCount } == 3)
         bridge.stop()
-        #expect(backend.state.withLock { $0.unregisterCount } == 1)
+        #expect(backend.state.withLock { $0.unregisterCount } == 3)
     }
 
     @Test("CompanionConnectionManager auto-connects trusted devices, prevents reconnect storms, and handles handoff/clipboard")
@@ -531,9 +539,7 @@ struct CompanionProtocolTests {
         #expect(receivedClipTexts.withLock { $0.count } == 1)
         #expect(receivedClipTexts.withLock { $0[0].1 } == "hello from phone")
 
-        // Echo back of identical text is suppressed
-        #expect(manager.sendClipboardText(seq: 1, text: "hello from phone") == false)
-        // New Mac text succeeds
+        // Outbound Mac text succeeds while main desktop session is inactive (dedup is owned by ClipboardSyncManager)
         #expect(manager.sendClipboardText(seq: 2, text: "hello from mac") == true)
         #expect(transport.sentFramesSnapshot().last?.type == .inputText)
 

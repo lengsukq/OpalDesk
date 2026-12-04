@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Network
 import os
@@ -63,6 +64,7 @@ public final class LocalWebDavServer: Sendable {
         var listener: NWListener?
         var port: UInt16?
         var isRunning: Bool = false
+        var startContinuation: CheckedContinuation<URL, Error>?
         var nextConnectionId: UInt64 = 1
         var activeConnections: [UInt64: NWConnection] = [:]
         var activeTasks: [UInt64: Task<Void, Never>] = [:]
@@ -107,8 +109,54 @@ public final class LocalWebDavServer: Sendable {
         self.maxCacheBytes = max(1024, maxCacheBytes)
         let resolvedToken = token ?? WebDavWireCodec.generateRandomHexToken(byteCount: 16)
         self.token = resolvedToken
+        let pid = ProcessInfo.processInfo.processIdentifier
         self.cacheDirectory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("opaldesk-webdav-\(resolvedToken.prefix(12))-\(UUID().uuidString.prefix(6))", isDirectory: true)
+            .appendingPathComponent("opaldesk-webdav-p\(pid)-\(resolvedToken.prefix(12))-\(UUID().uuidString.prefix(6))", isDirectory: true)
+    }
+
+    /// Sweeps orphaned `$TMPDIR/opaldesk-webdav-*` temporary caches left behind by crashed or
+    /// force-quit OpalDesk processes while leaving any live process's active cache untouched.
+    public static func sweepOrphanedTempCaches(
+        in tempDirectory: URL = FileManager.default.temporaryDirectory,
+        excluding activeDirectoryNames: Set<String> = []
+    ) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: tempDirectory,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: []
+        ) else { return }
+
+        let currentPid = ProcessInfo.processInfo.processIdentifier
+        for entry in entries {
+            let name = entry.lastPathComponent
+            guard name.hasPrefix("opaldesk-webdav-"), !activeDirectoryNames.contains(name) else { continue }
+            if let ownerPid = parseOwnerPid(fromCacheDirName: name) {
+                if ownerPid == currentPid || isProcessAlive(ownerPid) {
+                    continue
+                }
+            }
+            do {
+                try fm.removeItem(at: entry)
+                logger.info("Swept orphaned WebDAV temp cache \(name, privacy: .public)")
+            } catch {
+                logger.warning("Failed to sweep WebDAV temp cache \(name, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    private static func parseOwnerPid(fromCacheDirName name: String) -> Int32? {
+        let prefix = "opaldesk-webdav-p"
+        guard name.hasPrefix(prefix) else { return nil }
+        let rest = name.dropFirst(prefix.count)
+        guard let dash = rest.firstIndex(of: "-") else { return nil }
+        return Int32(rest[..<dash])
+    }
+
+    private static func isProcessAlive(_ pid: Int32) -> Bool {
+        guard pid > 0 else { return false }
+        if Darwin.kill(pid, 0) == 0 { return true }
+        return errno != ESRCH
     }
 
     deinit {
@@ -170,94 +218,109 @@ public final class LocalWebDavServer: Sendable {
             throw LocalWebDavServerError.listenerFailed(error.localizedDescription)
         }
 
-        let startClaimed = OSAllocatedUnfairLock<Bool>(initialState: false)
-        let claimOnce: @Sendable () -> Bool = {
-            startClaimed.withLock { done in
-                if done { return false }
-                done = true
-                return true
-            }
-        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, Error>) in
+                if Task.isCancelled {
+                    listener.cancel()
+                    continuation.resume(throwing: LocalWebDavServerError.listenerCancelled)
+                    return
+                }
+                let previousPending: CheckedContinuation<URL, Error>? = state.withLock { s in
+                    let prev = s.startContinuation
+                    s.startContinuation = continuation
+                    s.listener = listener
+                    return prev
+                }
+                previousPending?.resume(throwing: LocalWebDavServerError.listenerCancelled)
 
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, Error>) in
-            listener.stateUpdateHandler = { [weak self] newState in
-                self?.handleListenerStateChange(
-                    newState,
-                    listener: listener,
-                    claimOnce: claimOnce,
-                    continuation: continuation
-                )
+                listener.stateUpdateHandler = { [weak self] newState in
+                    self?.handleListenerStateChange(newState, listener: listener)
+                }
+                listener.newConnectionHandler = { [weak self] connection in
+                    self?.acceptConnection(connection)
+                }
+                listener.start(queue: listenerQueue)
             }
-            listener.newConnectionHandler = { [weak self] connection in
-                self?.acceptConnection(connection)
-            }
-            state.withLock { $0.listener = listener }
-            listener.start(queue: listenerQueue)
+        } onCancel: { [weak self] in
+            self?.stop()
         }
     }
 
     private func handleListenerStateChange(
         _ newState: NWListener.State,
-        listener: NWListener,
-        claimOnce: @Sendable () -> Bool,
-        continuation: CheckedContinuation<URL, Error>
+        listener: NWListener
     ) {
         switch newState {
         case .ready:
             guard let assignedPort = listener.port?.rawValue, assignedPort > 0 else {
-                if claimOnce() {
-                    listener.cancel()
-                    continuation.resume(throwing: LocalWebDavServerError.failedToBindPort)
+                let cont: CheckedContinuation<URL, Error>? = state.withLock { s in
+                    guard s.listener === listener else { return nil }
+                    let c = s.startContinuation
+                    s.startContinuation = nil
+                    s.listener = nil
+                    s.port = nil
+                    s.isRunning = false
+                    return c
                 }
+                listener.cancel()
+                cont?.resume(throwing: LocalWebDavServerError.failedToBindPort)
                 return
             }
-            state.withLock { s in
-                s.listener = listener
+            let cont: CheckedContinuation<URL, Error>? = state.withLock { s in
+                guard s.listener === listener else { return nil }
                 s.port = assignedPort
                 s.isRunning = true
+                let c = s.startContinuation
+                s.startContinuation = nil
+                return c
             }
-            if claimOnce() {
+            if let cont {
                 let url = URL(string: "http://127.0.0.1:\(assignedPort)/\(token)/")!
                 Self.logger.info("LocalWebDavServer listening on 127.0.0.1:\(assignedPort, privacy: .public)")
-                continuation.resume(returning: url)
+                cont.resume(returning: url)
             }
 
         case .failed(let err):
-            clearStoppedListenerIfCurrent(listener)
-            if claimOnce() {
-                continuation.resume(throwing: LocalWebDavServerError.listenerFailed(err.localizedDescription))
-            }
+            let cont = clearStoppedListenerAndTakeStartContinuation(listener)
+            cont?.resume(throwing: LocalWebDavServerError.listenerFailed(err.localizedDescription))
 
         case .cancelled:
-            clearStoppedListenerIfCurrent(listener)
-            if claimOnce() {
-                continuation.resume(throwing: LocalWebDavServerError.listenerCancelled)
-            }
+            let cont = clearStoppedListenerAndTakeStartContinuation(listener)
+            cont?.resume(throwing: LocalWebDavServerError.listenerCancelled)
 
         default:
             break
         }
     }
 
-    private func clearStoppedListenerIfCurrent(_ listener: NWListener) {
+    private func clearStoppedListenerAndTakeStartContinuation(_ listener: NWListener) -> CheckedContinuation<URL, Error>? {
         state.withLock { s in
-            if s.listener === listener {
-                s.isRunning = false
-                s.port = nil
-                s.listener = nil
-            }
+            guard s.listener === listener else { return nil }
+            s.isRunning = false
+            s.port = nil
+            s.listener = nil
+            let c = s.startContinuation
+            s.startContinuation = nil
+            return c
         }
     }
 
-    /// Stops the listener, closes all active connections, and purges the per-session temporary cache.
+    /// Stops the listener, closes all active connections, resumes any pending `start()`, and purges the temporary cache.
     public func stop() {
-        let (listener, connections, tasks): (NWListener?, [NWConnection], [Task<Void, Never>]) = state.withLock { s in
+        let (listener, connections, tasks, pendingStart): (
+            NWListener?,
+            [NWConnection],
+            [Task<Void, Never>],
+            CheckedContinuation<URL, Error>?
+        ) = state.withLock { s in
             let l = s.listener
             let conns = Array(s.activeConnections.values)
             let t = Array(s.activeTasks.values)
+            let startCont = s.startContinuation
             s.listener = nil
             s.port = nil
             s.isRunning = false
+            s.startContinuation = nil
             s.activeConnections.removeAll()
             s.activeTasks.removeAll()
             s.cacheByKey.removeAll()
@@ -265,12 +328,13 @@ public final class LocalWebDavServer: Sendable {
             s.metadataStubs.removeAll()
             s.totalMetadataBytes = 0
             s.locksByToken.removeAll()
-            return (l, conns, t)
+            return (l, conns, t, startCont)
         }
 
         listener?.stateUpdateHandler = nil
         listener?.newConnectionHandler = nil
         listener?.cancel()
+        pendingStart?.resume(throwing: LocalWebDavServerError.listenerCancelled)
         tasks.forEach { $0.cancel() }
         connections.forEach { $0.cancel() }
         try? FileManager.default.removeItem(at: cacheDirectory)
@@ -386,18 +450,22 @@ public final class LocalWebDavServer: Sendable {
         for head: WebDavParsedRequestHead,
         on stream: WebDavConnectionStream
     ) async -> (tempFileURL: URL?, smallData: Data)? {
+        var putFileURL: URL?
         do {
             if head.method == "PUT" {
                 let fileURL = makeTemporaryUploadFileURL()
+                putFileURL = fileURL
                 try await stream.readBodyToFile(headers: head.headers, destinationURL: fileURL, maxBytes: Self.maxPutBodyBytes)
                 return (fileURL, Data())
             }
             let data = try await stream.readBodyToData(headers: head.headers, maxBytes: Self.maxSmallBodyBytes)
             return (nil, data)
         } catch WebDavHTTPParseError.bodyTooLarge {
+            if let putFileURL { try? FileManager.default.removeItem(at: putFileURL) }
             try? await sendSimpleResponse(stream, status: 413, reason: "Content Too Large", close: true)
             return nil
         } catch {
+            if let putFileURL { try? FileManager.default.removeItem(at: putFileURL) }
             try? await sendSimpleResponse(stream, status: 400, reason: "Bad Request", close: true)
             return nil
         }
@@ -411,21 +479,25 @@ public final class LocalWebDavServer: Sendable {
     ) async throws -> (url: URL, sizeBytes: Int64, unlinkAfterServe: Bool) {
         let cacheKey = "\(remotePath)|\(item.modifiedAtMs)|\(item.sizeBytes)"
 
-        let hit: CacheEntry? = state.withLock { s in
+        let candidate: CacheEntry? = state.withLock { s in
             guard var entry = s.cacheByKey[cacheKey] else { return nil }
-            guard FileManager.default.fileExists(atPath: entry.localURL.path) else {
-                s.cacheByKey.removeValue(forKey: cacheKey)
-                s.totalCachedBytes = max(0, s.totalCachedBytes - entry.sizeBytes)
-                return nil
-            }
             s.cacheAccessSeq &+= 1
             entry.lastAccessSeq = s.cacheAccessSeq
             s.cacheByKey[cacheKey] = entry
             return entry
         }
 
-        if let hit {
-            return (hit.localURL, hit.sizeBytes, false)
+        if let candidate {
+            // Check filesystem existence strictly outside the unfair lock.
+            if FileManager.default.fileExists(atPath: candidate.localURL.path) {
+                return (candidate.localURL, candidate.sizeBytes, false)
+            }
+            state.withLock { s in
+                if let existing = s.cacheByKey[cacheKey], existing.localURL == candidate.localURL {
+                    s.cacheByKey.removeValue(forKey: cacheKey)
+                    s.totalCachedBytes = max(0, s.totalCachedBytes - existing.sizeBytes)
+                }
+            }
         }
 
         try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)

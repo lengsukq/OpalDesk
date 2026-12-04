@@ -33,7 +33,7 @@ class DexSettingsModelsTest {
         assertEquals(listOf(DexSettingsCategory.DOCK), filterDexSettingsCategories("小白点"))
         assertEquals(listOf(DexSettingsCategory.DOCK), filterDexSettingsCategories("悬浮球"))
         assertEquals(listOf(DexSettingsCategory.DISPLAY_CAST), filterDexSettingsCategories("分辨率"))
-        assertEquals(listOf(DexSettingsCategory.INPUT_IME), filterDexSettingsCategories("语燕"))
+        assertEquals(listOf(DexSettingsCategory.INPUT_IME), filterDexSettingsCategories("输入法"))
         assertEquals(listOf(DexSettingsCategory.AUDIO), filterDexSettingsCategories("扬声器"))
         assertEquals(listOf(DexSettingsCategory.APPEARANCE), filterDexSettingsCategories("壁纸"))
         assertEquals(listOf(DexSettingsCategory.WINDOWS), filterDexSettingsCategories("虚拟屏"))

@@ -530,7 +530,7 @@
         </button>
         <button id="tbExitAppFsBtn" type="button" class="tb-btn active" data-i18n="stage.exitAppFsBtn" data-i18n-title="stage.exitAppFsTitle" title="Exit remote app fullscreen" hidden>Exit Fullscreen</button>
         <span class="tb-sep" aria-hidden="true"></span>
-        <button id="tbPinBtn" type="button" class="tb-btn" data-i18n="standalone.pinBtn" data-i18n-title="standalone.pinOffTitle" title="Pin window on top (Alt+Shift+T)" hidden>Pin</button>
+        <button id="tbPinBtn" type="button" class="tb-btn" data-i18n="standalone.pinBtn" data-i18n-title="standalone.pinOffTitle" title="Pin window on top (Ctrl+Alt+T)" hidden>Pin</button>
         <div id="tbStandalonePrefsGroup" class="tb-standalone-prefs" hidden>
           <button id="tbPopoutFavoriteBtn" type="button" class="tb-btn" data-i18n-title="standalone.favAddTitle" title="Favorite &amp; pin to top">☆</button>
           <select id="tbPopoutPresetSelect" class="tb-select" data-i18n-title="standalone.presetSelectTitle" title="Window aspect preset">
@@ -550,7 +550,7 @@
             <option value="440">440</option>
           </select>
         </div>
-        <button id="tbBlackoutBtn" type="button" class="tb-btn" data-i18n="stage.blackoutBtn" data-i18n-title="stage.blackoutTitle" title="Toggle Host Screen Off (Alt+Shift+B)">Screen Off</button>
+        <button id="tbBlackoutBtn" type="button" class="tb-btn" data-i18n="stage.blackoutBtn" data-i18n-title="stage.blackoutTitle" title="Toggle Host Screen Off (Ctrl+Alt+B)">Screen Off</button>
         <button id="tbAppsBtn" type="button" class="tb-btn" data-i18n="stage.appsBtn" data-i18n-title="stage.appsTitle" title="Open phone apps or Standalone Windows">Apps</button>
         <button id="tbFilesBtn" type="button" class="tb-btn" data-i18n="stage.filesBtn" data-i18n-title="stage.filesTitle" title="Phone Files / Storage Analyzer / Wireless APK">Files</button>
         <button id="tbDialerBtn" type="button" class="tb-btn" data-i18n="stage.dialerBtn" data-i18n-title="stage.dialerTitle" title="Quick Dialer">Dialer</button>
@@ -576,6 +576,7 @@
         <button id="tbFullscreenBtn" type="button" class="tb-btn tb-icon-btn" data-i18n-title="stage.fsEnterTitle" data-i18n-aria="stage.fsEnterTitle" title="Fullscreen" aria-label="Fullscreen">
           <svg class="tb-icon-fs-enter" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.4 6V2.4H6M10 2.4h3.6V6M13.6 10v3.6H10M6 13.6H2.4V10" /></svg>
           <svg class="tb-icon-fs-exit" viewBox="0 0 16 16" aria-hidden="true" hidden><path d="M2.4 6H6V2.4M13.6 6H10V2.4M13.6 10H10v3.6M2.4 10H6v3.6" /></svg>
+          <span class="tb-inline-label" data-i18n="stage.fsExitBtnLabel" hidden>Exit</span>
         </button>
         <span class="tb-sep" aria-hidden="true"></span>
         <button id="tbDisconnectBtn" type="button" class="tb-btn danger" data-i18n="stage.disconnectBtn" data-i18n-title="stage.disconnectTitle" title="Disconnect Cast">Disconnect</button>

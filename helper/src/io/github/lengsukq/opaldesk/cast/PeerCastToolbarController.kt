@@ -85,14 +85,11 @@ internal fun PeerCastViewerContent(
     onDispatchGenericMotion: (MotionEvent, Int, Int) -> Boolean,
     onOpenFloatingPicker: () -> Unit,
     onRetryConnect: () -> Unit,
-    onSendBack: () -> Unit,
-    onSendHome: () -> Unit,
     onExitRemoteFullscreen: () -> Unit,
     onToggleDisplayMode: () -> Unit,
     onPopOutMirrorFloating: () -> Unit,
     onToggleBlackout: () -> Unit,
     onSelectBitrateKbps: (Int) -> Unit,
-    onRequestIdr: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
     val ratio = (videoW.toFloat() / videoH.coerceAtLeast(1).toFloat()).coerceIn(0.38f, 3.0f)
@@ -108,12 +105,15 @@ internal fun PeerCastViewerContent(
         val fitHeightFirst = containerRatio > ratio
 
         // Invisible native IME host so the receiver tablet/phone's built-in IME pops up seamlessly
+        // without mutating this device's own local daemon focus state.
         NativeImeBridgeHost(
             controller = imeController,
             onSendKey = onSendImeKey,
             onCommitText = onCommitImeText,
             onComposingChanged = onComposingChanged,
             onImeVisibilityChanged = onImeVisibilityChanged,
+            notifyLocalBridgeFocus = false,
+            preferDirectCommitForAscii = true,
             modifier = Modifier.align(Alignment.BottomStart),
         )
 

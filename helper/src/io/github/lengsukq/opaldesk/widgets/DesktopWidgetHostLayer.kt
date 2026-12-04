@@ -96,6 +96,7 @@ fun DesktopWidgetHostLayer(
     onContextGuide: (Offset) -> Unit = {},
     onLaunchDesktopApp: (InstalledAppEntry) -> Unit = {},
     onContextDesktopApp: (String, Offset) -> Unit = { _, _ -> },
+    onRemoveDesktopShortcut: (DesktopGridShortcutItem) -> Unit = {},
     onEnterEditMode: () -> Unit,
     onExitEditMode: () -> Unit,
     onOpenWidgetStore: () -> Unit,
@@ -265,32 +266,41 @@ fun DesktopWidgetHostLayer(
                         var dragging by remember(isEditMode) { mutableStateOf(false) }
                         val shortcutAccent = OpalPalette.AccentBlue
                         val scale by animateFloatAsState(if (dragging) 1.10f else 1f, tween(130), label = "shortcutDrag")
+                        val fallbackDrag = if (isEditMode && desktopDrag == null) {
+                            Modifier.pointerInput(shortcutItem.stableKey, slot, cellW, cellH) {
+                                detectDragGestures(
+                                    onDragStart = { dragging = true; activeGhost = WidgetGhostPreview(slot.first, slot.second, 1, 1, shortcutAccent) },
+                                    onDragCancel = { dragging = false; dx = 0f; dy = 0f; activeGhost = null },
+                                    onDragEnd = {
+                                        val (c, r) = DesktopWidgetGridMath.snapToGrid(sx + dx, sy + dy, cellW, cellH, 1, 1, gridCols, maxOf(contentRows, baseGridRows))
+                                        DesktopPlacementStore.place(ctx, slotId, gridCols, shortcutItem.stableKey, c, r)
+                                        dragging = false; dx = 0f; dy = 0f; activeGhost = null
+                                    },
+                                    onDrag = { change, amount ->
+                                        change.consume(); dx += amount.x; dy += amount.y
+                                        val (c, r) = DesktopWidgetGridMath.snapToGrid(sx + dx, sy + dy, cellW, cellH, 1, 1, gridCols, maxOf(contentRows, baseGridRows))
+                                        activeGhost = WidgetGhostPreview(c, r, 1, 1, shortcutAccent)
+                                    },
+                                )
+                            }
+                        } else {
+                            null
+                        }
                         Box(Modifier.offset { IntOffset(sx + dx.roundToInt(), sy + dy.roundToInt()) }
                             .size(with(density) { cellW.toDp() }, with(density) { cellH.toDp() }).zIndex(if (dragging) 40f else 6f)
                             .graphicsLayer { scaleX = scale; scaleY = scale }) {
-                        DesktopGridShortcutTile(
-                            item = shortcutItem,
-                            isEditMode = isEditMode,
-                            onOpenDexSettings = onOpenDexSettings,
-                            onOpenGuide = onOpenGuide,
-                            onContextGuide = onContextGuide,
-                            onLaunchApp = onLaunchDesktopApp,
-                            onContextApp = onContextDesktopApp,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        if (isEditMode && desktopDrag == null) Box(Modifier.fillMaxSize().pointerInput(shortcutItem.stableKey, slot, cellW, cellH) {
-                            detectDragGestures(onDragStart = { dragging = true; activeGhost = WidgetGhostPreview(slot.first,slot.second,1,1,shortcutAccent) },
-                                onDragCancel = { dragging = false; dx = 0f; dy = 0f; activeGhost = null },
-                                onDragEnd = {
-                                    val (c,r) = DesktopWidgetGridMath.snapToGrid(sx + dx, sy + dy, cellW, cellH, 1,1,gridCols,maxOf(contentRows,baseGridRows))
-                                    DesktopPlacementStore.place(ctx,slotId,gridCols,shortcutItem.stableKey,c,r)
-                                    dragging = false; dx = 0f; dy = 0f; activeGhost = null
-                                }, onDrag = { change, amount ->
-                                    change.consume(); dx += amount.x; dy += amount.y
-                                    val (c,r) = DesktopWidgetGridMath.snapToGrid(sx+dx,sy+dy,cellW,cellH,1,1,gridCols,maxOf(contentRows,baseGridRows))
-                                    activeGhost = WidgetGhostPreview(c,r,1,1,shortcutAccent)
-                                })
-                        })
+                            DesktopGridShortcutTile(
+                                item = shortcutItem,
+                                isEditMode = isEditMode,
+                                onOpenDexSettings = onOpenDexSettings,
+                                onOpenGuide = onOpenGuide,
+                                onContextGuide = onContextGuide,
+                                onLaunchApp = onLaunchDesktopApp,
+                                onContextApp = onContextDesktopApp,
+                                onRemoveShortcut = onRemoveDesktopShortcut,
+                                fallbackDragModifier = fallbackDrag,
+                                modifier = Modifier.fillMaxSize(),
+                            )
                         }
                     }
                 }
@@ -332,7 +342,7 @@ fun DesktopWidgetHostLayer(
             }
         }
 
-        if (isEditMode) {
+        if (isEditMode && !externalDragging) {
             WidgetEditActionPill(
                 isZh = isZh,
                 onOpenWidgetStore = onOpenWidgetStore,
@@ -562,19 +572,14 @@ private fun DesktopWidgetCardSlot(
                 OpalGlyphIcon(ChromeGlyph.CONTROL_CENTER, tint = accent, size = 14.dp)
             }
             // Top-right frosted delete button
-            Box(
+            FrostedDeleteBadge(
+                onClick = onRemove,
+                badgeSize = 26.dp,
+                iconSize = 11.dp,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .offset(x = 6.dp, y = (-6).dp)
-                    .size(26.dp)
-                    .clip(CircleShape)
-                    .background(if (colors.isDark) Color(0xE02A181C) else Color(0xF0FFF1F2))
-                    .border(1.dp, OpalPalette.AccentDanger.copy(alpha = 0.65f), CircleShape)
-                    .clickable(onClick = onRemove),
-                contentAlignment = Alignment.Center,
-            ) {
-                OpalGlyphIcon(glyph = ChromeGlyph.CLOSE, tint = OpalPalette.AccentDanger, size = 11.dp)
-            }
+                    .offset(x = 6.dp, y = (-6).dp),
+            )
 
             // Adaptive grids reflow on commit; desktop retains direct free positioning.
             run {

@@ -27,17 +27,17 @@ public class UhidDescriptorTest {
 
     @Test
     public void testLinux64BitUhidCreate2StructOffsets() {
-        byte[] rd = UhidProtocol.getPointerReportDescriptor();
-        String phys = UhidProtocol.pointerPhysForDisplay(7);
-        assertEquals("opaldesk-uhid-ptr-7", phys);
+        byte[] rd = UhidProtocol.getTouchReportDescriptor();
+        String phys = UhidProtocol.touchPhysForDisplay(7);
+        assertEquals("opaldesk-uhid-touch-7", phys);
 
         byte[] ev = UhidProtocol.buildCreate2Event(
-                "OpalDesk Pointer",
+                "OpalDesk Touch",
                 phys,
-                "opaldesk-ptr-7",
+                "opaldesk-touch-7",
                 UhidProtocol.BUS_VIRTUAL,
                 UhidProtocol.VENDOR_ID,
-                UhidProtocol.PRODUCT_ID_POINTER,
+                UhidProtocol.PRODUCT_ID_TOUCH,
                 UhidProtocol.DEVICE_VERSION,
                 0,
                 rd);
@@ -45,13 +45,13 @@ public class UhidDescriptorTest {
         assertEquals("64-bit struct uhid_event must be exactly 4380 bytes", 4380, ev.length);
         ByteBuffer bb = ByteBuffer.wrap(ev).order(ByteOrder.LITTLE_ENDIAN);
         assertEquals(UhidProtocol.UHID_CREATE2, bb.getInt(0));
-        assertEquals("OpalDesk Pointer", readCString(ev, 4, 128));
-        assertEquals("opaldesk-uhid-ptr-7", readCString(ev, 132, 64));
-        assertEquals("opaldesk-ptr-7", readCString(ev, 196, 64));
+        assertEquals("OpalDesk Touch", readCString(ev, 4, 128));
+        assertEquals("opaldesk-uhid-touch-7", readCString(ev, 132, 64));
+        assertEquals("opaldesk-touch-7", readCString(ev, 196, 64));
         assertEquals(rd.length, bb.getShort(260) & 0xFFFF);
         assertEquals(UhidProtocol.BUS_VIRTUAL, bb.getShort(262) & 0xFFFF);
         assertEquals(UhidProtocol.VENDOR_ID, bb.getInt(264));
-        assertEquals(UhidProtocol.PRODUCT_ID_POINTER, bb.getInt(268));
+        assertEquals(UhidProtocol.PRODUCT_ID_TOUCH, bb.getInt(268));
         assertEquals(UhidProtocol.DEVICE_VERSION, bb.getInt(272));
         assertEquals(0, bb.getInt(276));
 
@@ -63,28 +63,19 @@ public class UhidDescriptorTest {
 
     @Test
     public void testUhidInput2AndDestroyStructOffsets() {
-        byte[] ptrReport = UhidProtocol.buildPointerReport(0x05, -120, -45, -3, 2);
-        assertEquals(UhidProtocol.POINTER_REPORT_SIZE, ptrReport.length);
-        assertEquals(UhidProtocol.REPORT_ID_POINTER, ptrReport[0]);
-        assertEquals(0x05, ptrReport[1] & 0xFF);
-        ByteBuffer repBb = ByteBuffer.wrap(ptrReport).order(ByteOrder.LITTLE_ENDIAN);
-        assertEquals(-120, repBb.getShort(2));
-        assertEquals(-45, repBb.getShort(4));
-        assertEquals(-3, ptrReport[6]);
-        assertEquals(2, ptrReport[7]);
+        byte[] kbdReport = UhidProtocol.buildKeyboardReport(UhidProtocol.MOD_LEFT_CTRL, new int[]{0x04});
+        assertEquals(UhidProtocol.KEYBOARD_REPORT_SIZE, kbdReport.length);
+        assertEquals(UhidProtocol.REPORT_ID_KEYBOARD, kbdReport[0]);
+        assertEquals(UhidProtocol.MOD_LEFT_CTRL, kbdReport[1] & 0xFF);
+        assertEquals(0x04, kbdReport[3] & 0xFF);
 
-        byte[] clampedPtr = UhidProtocol.buildPointerReport(0x01, 50000, -50000, 0, 0);
-        ByteBuffer clampedBb = ByteBuffer.wrap(clampedPtr).order(ByteOrder.LITTLE_ENDIAN);
-        assertEquals(UhidProtocol.REL_MAX, clampedBb.getShort(2));
-        assertEquals(-UhidProtocol.REL_MAX, clampedBb.getShort(4));
-
-        byte[] inputEv = UhidProtocol.buildInput2Event(ptrReport);
+        byte[] inputEv = UhidProtocol.buildInput2Event(kbdReport);
         assertEquals(4380, inputEv.length);
         ByteBuffer inBb = ByteBuffer.wrap(inputEv).order(ByteOrder.LITTLE_ENDIAN);
         assertEquals(UhidProtocol.UHID_INPUT2, inBb.getInt(0));
-        assertEquals(ptrReport.length, inBb.getShort(4) & 0xFFFF);
-        for (int i = 0; i < ptrReport.length; i++) {
-            assertEquals(ptrReport[i], inputEv[6 + i]);
+        assertEquals(kbdReport.length, inBb.getShort(4) & 0xFFFF);
+        for (int i = 0; i < kbdReport.length; i++) {
+            assertEquals(kbdReport[i], inputEv[6 + i]);
         }
 
         byte[] destroyEv = UhidProtocol.buildDestroyEvent();
@@ -94,23 +85,13 @@ public class UhidDescriptorTest {
 
     @Test
     public void testHidReportDescriptorsWellFormed() {
-        byte[] ptrRd = UhidProtocol.getPointerReportDescriptor();
         byte[] touchRd = UhidProtocol.getTouchReportDescriptor();
         byte[] kbdRd = UhidProtocol.getKeyboardReportDescriptor();
-        assertTrue(ptrRd.length > 30 && ptrRd.length < UhidProtocol.HID_MAX_DESCRIPTOR_SIZE);
         assertTrue(touchRd.length > 100 && touchRd.length < UhidProtocol.HID_MAX_DESCRIPTOR_SIZE);
         assertTrue(kbdRd.length > 30 && kbdRd.length < UhidProtocol.HID_MAX_DESCRIPTOR_SIZE);
 
-        assertBalancedCollections(ptrRd);
         assertBalancedCollections(touchRd);
         assertBalancedCollections(kbdRd);
-
-        // Relative pointer descriptor: Report ID 1, -32767..32767, Input Relative (0x81 0x06), AC Pan
-        assertTrue(containsSequence(ptrRd, new byte[]{(byte) 0x85, 0x01}));
-        assertTrue(containsSequence(ptrRd, new byte[]{0x16, 0x01, (byte) 0x80}));
-        assertTrue(containsSequence(ptrRd, new byte[]{0x26, (byte) 0xFF, 0x7F}));
-        assertTrue(containsSequence(ptrRd, new byte[]{(byte) 0x81, 0x06}));
-        assertTrue(containsSequence(ptrRd, new byte[]{0x0A, 0x38, 0x02}));
 
         // Multitouch touchscreen descriptor: Digitizer Touch Screen, Tip Switch, Contact ID, Count, Feature Max=10
         assertTrue(containsSequence(touchRd, new byte[]{0x05, 0x0D, 0x09, 0x04}));

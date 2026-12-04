@@ -14,6 +14,7 @@ import io.github.lengsukq.opaldesk.external.ExternalTrackpadLauncher
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
 import io.github.lengsukq.opaldesk.protocol.AppProfileKey
 import io.github.lengsukq.opaldesk.protocol.BridgeProtocol
+import io.github.lengsukq.opaldesk.protocol.CompositorGeometry
 import io.github.lengsukq.opaldesk.protocol.CompositorScene
 import io.github.lengsukq.opaldesk.protocol.DaemonStatus
 import io.github.lengsukq.opaldesk.protocol.RemoteStreamStatus
@@ -165,9 +166,7 @@ internal fun handleFeatureGuideAction(
             ui.showDpiPopover = true
         }
         io.github.lengsukq.opaldesk.guide.OpalGuidePolicy.ACTION_OPEN_TILING -> {
-            ui.showFeatureGuide = false
-            ui.controlCenterInitialTab = 1
-            ui.showControlCenter = true
+            ui.openExposeOverview(openTools = true)
         }
         io.github.lengsukq.opaldesk.guide.OpalGuidePolicy.ACTION_OPEN_DOCK_SETTINGS -> {
             ui.showFeatureGuide = false
@@ -176,6 +175,7 @@ internal fun handleFeatureGuideAction(
         io.github.lengsukq.opaldesk.guide.OpalGuidePolicy.ACTION_OPEN_CONTROL_CENTER -> {
             ui.showFeatureGuide = false
             ui.controlCenterInitialTab = 0
+            ui.controlCenterAnchor = PopoverAnchorSource.DOCK
             ui.showControlCenter = true
         }
         io.github.lengsukq.opaldesk.guide.OpalGuidePolicy.ACTION_OPEN_CONSOLE -> {
@@ -205,9 +205,11 @@ internal fun handleWorkspaceSpotlightSelection(
     canvasH: Int,
     densityVal: Float,
     effectiveDockInsetDp: Float,
+    effectiveTopWorkInsetDp: Float = CompositorGeometry.TOP_BAR_DP,
     isExternalMonitor: Boolean,
     isCurrentlyDark: Boolean,
     dockVisible: Boolean,
+    topBarVisible: Boolean = false,
     phoneTrackpadVisible: Boolean,
     onPickCustomWallpaper: () -> Unit,
     onOpenConsole: () -> Unit,
@@ -245,31 +247,31 @@ internal fun handleWorkspaceSpotlightSelection(
             when (chosen.id) {
                 DexCommandIds.SPLIT_2 -> {
                     ui.dismissAllPopovers()
-                    applyWindowTilingLayout(WindowTilingLayout.SPLIT_2_COLS, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp)
+                    applyWindowTilingLayout(WindowTilingLayout.SPLIT_2_COLS, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp, effectiveTopWorkInsetDp)
                 }
                 DexCommandIds.SPLIT_2_MAIN_SIDE -> {
                     ui.dismissAllPopovers()
-                    applyWindowTilingLayout(WindowTilingLayout.SPLIT_2_MAIN_SIDE, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp)
+                    applyWindowTilingLayout(WindowTilingLayout.SPLIT_2_MAIN_SIDE, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp, effectiveTopWorkInsetDp)
                 }
                 DexCommandIds.SPLIT_3 -> {
                     ui.dismissAllPopovers()
-                    applyWindowTilingLayout(WindowTilingLayout.SPLIT_3_COLS, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp)
+                    applyWindowTilingLayout(WindowTilingLayout.SPLIT_3_COLS, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp, effectiveTopWorkInsetDp)
                 }
                 DexCommandIds.SPLIT_4_COLS -> {
                     ui.dismissAllPopovers()
-                    applyWindowTilingLayout(WindowTilingLayout.SPLIT_4_COLS, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp)
+                    applyWindowTilingLayout(WindowTilingLayout.SPLIT_4_COLS, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp, effectiveTopWorkInsetDp)
                 }
                 DexCommandIds.SPLIT_4_GRID -> {
                     ui.dismissAllPopovers()
-                    applyWindowTilingLayout(WindowTilingLayout.SPLIT_4_GRID, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp)
+                    applyWindowTilingLayout(WindowTilingLayout.SPLIT_4_GRID, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp, effectiveTopWorkInsetDp)
                 }
                 DexCommandIds.SPLIT_6_GRID -> {
                     ui.dismissAllPopovers()
-                    applyWindowTilingLayout(WindowTilingLayout.SPLIT_6_GRID, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp)
+                    applyWindowTilingLayout(WindowTilingLayout.SPLIT_6_GRID, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp, effectiveTopWorkInsetDp)
                 }
                 DexCommandIds.CASCADE -> {
                     ui.dismissAllPopovers()
-                    applyWindowTilingLayout(WindowTilingLayout.CASCADE, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp)
+                    applyWindowTilingLayout(WindowTilingLayout.CASCADE, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp, effectiveTopWorkInsetDp)
                 }
                 DexCommandIds.EXPOSE -> ui.showExposeOverview = true
                 DexCommandIds.MINIMIZE_ALL -> minimizeAllVisibleWindows(scene)
@@ -310,14 +312,17 @@ internal fun handleWorkspaceSpotlightSelection(
                     AppPrefs.setThemeMode(ctx, next)
                 }
                 DexCommandIds.TOGGLE_DOCK -> AppPrefs.setDockVisible(ctx, !dockVisible)
+                DexCommandIds.TOGGLE_TOP_BAR -> TopMenuBarPolicy.toggleTopBarVisible(ctx, !topBarVisible)
                 DexCommandIds.OPEN_GUIDE -> ui.showFeatureGuide = true
                 DexCommandIds.OPEN_NOTIFICATIONS -> {
+                    ui.notificationCenterAnchor = PopoverAnchorSource.DOCK
                     ui.showNotificationCenter = true
                     io.github.lengsukq.opaldesk.notifications.OpalNotificationStore.refreshAccessState(ctx)
                     io.github.lengsukq.opaldesk.notifications.OpalNotificationStore.requestSync()
                 }
                 DexCommandIds.OPEN_CONTROL_CENTER -> {
                     ui.controlCenterInitialTab = 0
+                    ui.controlCenterAnchor = PopoverAnchorSource.DOCK
                     ui.showControlCenter = true
                 }
                 DexCommandIds.OPEN_CONSOLE -> onOpenConsole()

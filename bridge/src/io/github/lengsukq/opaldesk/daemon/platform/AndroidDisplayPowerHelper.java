@@ -8,15 +8,17 @@ import android.view.Display;
 
 import io.github.lengsukq.opaldesk.daemon.DisplayGeometryUtil;
 import io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol;
+import io.github.lengsukq.opaldesk.daemon.util.AtomicFiles;
 import io.github.lengsukq.opaldesk.daemon.util.ShellCommand;
 
+import java.io.File;
+import java.io.IOException;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
-import java.util.Collections;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 /**
  * Manages primary physical display power state (blackout / wake) and secondary external display
@@ -53,10 +55,11 @@ final class AndroidDisplayPowerHelper {
 
     private final AndroidServices services;
     private final Object displayPowerLock = new Object();
-    private final Set<Integer> forcedExternalSizeDisplays = Collections.newSetFromMap(new ConcurrentHashMap<>());
-    private final Set<Integer> forcedExternalScalingDisplays = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private final ExternalDisplayOverrideJournal overrideJournal = new ExternalDisplayOverrideJournal();
     private final DisplayPowerBackend powerBackend;
     private final HostScreenWakeMonitor wakeMonitor;
+    private volatile File blackoutBackupFile;
+    private volatile Consumer<Boolean> hostScreenPowerChangeListener;
     private volatile boolean hostScreenOff = false;
     private volatile boolean displayControlResolved = false;
     private volatile Class<?> displayControlClass;
@@ -78,6 +81,70 @@ final class AndroidDisplayPowerHelper {
         this.wakeMonitor = (wakeMonitor != null) ? wakeMonitor : new HostScreenWakeMonitor();
     }
 
+    void setOverrideBackupFile(File backupFile) {
+        overrideJournal.setBackupFile(backupFile);
+    }
+
+    void setBlackoutBackupFile(File backupFile) {
+        this.blackoutBackupFile = backupFile;
+    }
+
+    void setHostScreenPowerChangeListener(Consumer<Boolean> listener) {
+        this.hostScreenPowerChangeListener = listener;
+    }
+
+    int recoverExternalDisplayOverridesFromPreviousCrash() {
+        return overrideJournal.recoverFromPreviousCrash(createOverrideResetter());
+    }
+
+    /**
+     * Startup crash recovery: if a previous daemon crashed while primary physical display blackout
+     * was active, restores the recorded brightness and wakes Display 0 immediately.
+     */
+    boolean recoverHostBlackoutFromPreviousCrash() {
+        File file = this.blackoutBackupFile;
+        if (file == null || !file.isFile()) {
+            return false;
+        }
+        boolean active = false;
+        int rawBrightness = DisplayBrightnessRestorer.INVALID_RAW_BRIGHTNESS;
+        float normalizedBrightness = DisplayBrightnessRestorer.DEFAULT_BRIGHTNESS;
+        try {
+            List<String> lines = Files.readAllLines(file.toPath(), StandardCharsets.UTF_8);
+            for (String rawLine : lines) {
+                if (rawLine == null) continue;
+                String line = rawLine.trim();
+                int eq = line.indexOf('=');
+                if (eq <= 0) continue;
+                String key = line.substring(0, eq).trim();
+                String val = line.substring(eq + 1).trim();
+                if ("active".equals(key)) {
+                    active = "1".equals(val) || "true".equalsIgnoreCase(val);
+                } else if ("rawBrightness".equals(key)) {
+                    try { rawBrightness = Integer.parseInt(val); } catch (NumberFormatException ignored) {}
+                } else if ("normalizedBrightness".equals(key)) {
+                    try { normalizedBrightness = Float.parseFloat(val); } catch (NumberFormatException ignored) {}
+                }
+            }
+        } catch (IOException | RuntimeException e) {
+            System.err.println("OPALDESK_BLACKOUT_BACKUP_LOAD_WARN: " + e.getMessage());
+            active = true;
+        }
+        if (!active) {
+            deleteBlackoutBackupQuietly();
+            return false;
+        }
+        synchronized (displayPowerLock) {
+            savedBrightness = new DisplayBrightnessRestorer.BrightnessSnapshot(rawBrightness, normalizedBrightness);
+            hostScreenOff = true;
+        }
+        boolean recovered = setPrimaryPhysicalDisplayPower(true);
+        if (recovered) {
+            System.out.println("OPALDESK_HOST_BLACKOUT_RECOVERED rawBrightness=" + rawBrightness);
+        }
+        return recovered;
+    }
+
     boolean isHostScreenOff() {
         return hostScreenOff;
     }
@@ -90,8 +157,11 @@ final class AndroidDisplayPowerHelper {
         boolean userActivityOk = false;
         boolean keyEventOk = false;
         boolean ok;
+        boolean stateChanged = false;
+        boolean newHostScreenOff;
         int api = powerBackend.sdkInt();
         synchronized (displayPowerLock) {
+            boolean prevHostScreenOff = hostScreenOff;
             if (!screenOn) {
                 try {
                     DisplayBrightnessRestorer.BrightnessSnapshot snap = powerBackend.captureCurrentBrightness();
@@ -101,6 +171,8 @@ final class AndroidDisplayPowerHelper {
                 } catch (RuntimeException ignored) {
                     savedBrightness = DisplayBrightnessRestorer.BrightnessSnapshot.defaultSnapshot();
                 }
+                // Write-ahead crash-recovery journal BEFORE turning off the physical panel.
+                persistBlackoutBackupQuietly(savedBrightness);
             }
             surfaceControlOk = powerBackend.setSurfaceControlPowerMode(screenOn);
             if (screenOn) {
@@ -117,12 +189,20 @@ final class AndroidDisplayPowerHelper {
                 }
                 powerManagerOk = wakeUpOk || userActivityOk || keyEventOk;
                 ok = surfaceControlOk || powerManagerOk;
+                if (ok) {
+                    deleteBlackoutBackupQuietly();
+                }
             } else {
                 ok = surfaceControlOk;
+                if (!ok) {
+                    deleteBlackoutBackupQuietly();
+                }
             }
             if (ok) {
                 hostScreenOff = !screenOn;
+                stateChanged = (prevHostScreenOff != hostScreenOff);
             }
+            newHostScreenOff = hostScreenOff;
         }
         if (ok) {
             if (!screenOn) {
@@ -134,9 +214,18 @@ final class AndroidDisplayPowerHelper {
             System.err.println("OPALDESK_HOST_SCREEN_WAKE_FAILED surfaceControl=" + surfaceControlOk
                     + " wakeUp=" + wakeUpOk + " userActivity=" + userActivityOk
                     + " keyEvent=" + keyEventOk + " brightOk=" + brightnessOk
-                    + " hostScreenOff=" + hostScreenOff);
-            if (hostScreenOff && !wakeMonitor.isActive()) {
+                    + " hostScreenOff=" + newHostScreenOff);
+            if (newHostScreenOff && !wakeMonitor.isActive()) {
                 startWakeMonitor();
+            }
+        }
+        if (stateChanged) {
+            Consumer<Boolean> listener = this.hostScreenPowerChangeListener;
+            if (listener != null) {
+                try {
+                    listener.accept(newHostScreenOff);
+                } catch (RuntimeException ignored) {
+                }
             }
         }
         System.out.println("OPALDESK_HOST_SCREEN_POWER on=" + screenOn
@@ -146,6 +235,28 @@ final class AndroidDisplayPowerHelper {
                 + " brightOk=" + brightnessOk
                 + " ok=" + ok);
         return ok;
+    }
+
+    private void persistBlackoutBackupQuietly(DisplayBrightnessRestorer.BrightnessSnapshot snap) {
+        File file = this.blackoutBackupFile;
+        if (file == null) return;
+        DisplayBrightnessRestorer.BrightnessSnapshot safe =
+                (snap != null) ? snap : DisplayBrightnessRestorer.BrightnessSnapshot.defaultSnapshot();
+        String content = "active=1\n"
+                + "rawBrightness=" + safe.rawSetting + "\n"
+                + "normalizedBrightness=" + String.format(Locale.US, "%.4f", safe.normalized) + "\n";
+        try {
+            AtomicFiles.writeAtomicUtf8(file, content, AtomicFiles.MODE_OWNER_RW);
+        } catch (IOException e) {
+            System.err.println("OPALDESK_BLACKOUT_BACKUP_SAVE_WARN: " + e.getMessage());
+        }
+    }
+
+    private void deleteBlackoutBackupQuietly() {
+        File file = this.blackoutBackupFile;
+        if (file != null && file.exists() && !file.delete()) {
+            System.err.println("OPALDESK_BLACKOUT_BACKUP_DELETE_WARN path=" + file.getAbsolutePath());
+        }
     }
 
     private void startWakeMonitor() {
@@ -414,9 +525,13 @@ final class AndroidDisplayPowerHelper {
             Object type = Display.class.getMethod("getType").invoke(display);
             if (!(type instanceof Integer) || ((Integer) type) != 2) return false;
             if (display.getRotation() == rotation) return true;
+            overrideJournal.markRotation(displayId, true);
             ShellCommand.Result result = ShellCommand.runWithTimeout(3000L, "/system/bin/wm",
                     "user-rotation", "-d", Integer.toString(displayId), "lock", Integer.toString(rotation));
-            if (!result.isSuccess()) return false;
+            if (!result.isSuccess()) {
+                overrideJournal.markRotation(displayId, false);
+                return false;
+            }
             // Some vendor WMS implementations accept the command but ignore it. Verify the actual
             // logical display rotation rather than reporting success just from the exit code.
             for (int i = 0; i < 16; i++) {
@@ -429,6 +544,14 @@ final class AndroidDisplayPowerHelper {
             System.err.println("OPALDESK_EXT_ROTATION_WARN id=" + displayId + ": " + AndroidServices.unwrapMessage(e));
         }
         return false;
+    }
+
+    boolean clearWiredDisplayRotation(int displayId) {
+        if (displayId <= Display.DEFAULT_DISPLAY) return false;
+        overrideJournal.markRotation(displayId, false);
+        ShellCommand.Result result = ShellCommand.runWithTimeout(
+                2500L, "/system/bin/wm", "user-rotation", "-d", Integer.toString(displayId), "free");
+        return result != null && result.isSuccess();
     }
 
     @SuppressWarnings("deprecation")
@@ -487,7 +610,7 @@ final class AndroidDisplayPowerHelper {
                 return forcedOk;
             }
 
-            if (forcedExternalScalingDisplays.contains(displayId)
+            if (overrideJournal.hasScalingOverride(displayId)
                     || scalingModePref == BridgeProtocol.EXTERNAL_SCALING_FORCE_SYSTEM_AUTO) {
                 setForcedExternalDisplayScalingMode(displayId, 0);
             }
@@ -640,6 +763,15 @@ final class AndroidDisplayPowerHelper {
 
     private boolean applyUserPreferredDisplayMode(Display disp, int displayId, Display.Mode chosen) {
         if (displayId <= 0 || chosen == null) return false;
+        overrideJournal.markPreferredMode(displayId, true);
+        boolean ok = invokeSetUserPreferredDisplayMode(disp, displayId, chosen);
+        if (!ok) {
+            overrideJournal.markPreferredMode(displayId, false);
+        }
+        return ok;
+    }
+
+    private boolean invokeSetUserPreferredDisplayMode(Display disp, int displayId, Display.Mode chosen) {
         if (disp != null) {
             try {
                 Method dispSet = AndroidServices.findMethodOrNull(Display.class, "setUserPreferredDisplayMode", Display.Mode.class);
@@ -689,6 +821,7 @@ final class AndroidDisplayPowerHelper {
 
     private boolean clearUserPreferredDisplayMode(Display disp, int displayId) {
         if (displayId <= 0) return false;
+        overrideJournal.markPreferredMode(displayId, false);
         if (disp != null) {
             try {
                 Method dispClear = AndroidServices.findMethodOrNull(Display.class, "clearUserPreferredDisplayMode");
@@ -746,8 +879,7 @@ final class AndroidDisplayPowerHelper {
     boolean setForcedExternalDisplayScalingMode(int displayId, int mode) {
         if (displayId <= 0) return false;
         int safeMode = (mode == 1) ? 1 : 0;
-        if (safeMode == 1) forcedExternalScalingDisplays.add(displayId);
-        else forcedExternalScalingDisplays.remove(displayId);
+        overrideJournal.markScaling(displayId, safeMode == 1);
         if (services.iWindowManager != null && services.setForcedDisplayScalingModeMethod != null) {
             try {
                 services.setForcedDisplayScalingModeMethod.invoke(services.iWindowManager, displayId, safeMode);
@@ -760,15 +892,19 @@ final class AndroidDisplayPowerHelper {
         String arg = (safeMode == 1) ? "off" : "auto";
         ShellCommand.Result res = ShellCommand.runWithTimeout(
                 new String[]{"/system/bin/cmd", "window", "scaling", arg, "-d", Integer.toString(displayId)}, 2500L);
-        return isCmdDisplaySuccess(res);
+        boolean ok = isCmdDisplaySuccess(res);
+        if (!ok && safeMode == 1) {
+            overrideJournal.markScaling(displayId, false);
+        }
+        return ok;
     }
 
     boolean setForcedExternalDisplaySize(int displayId, int width, int height) {
         if (displayId <= 0 || width <= 0 || height <= 0) return false;
+        overrideJournal.markSize(displayId, true);
         if (services.iWindowManager != null && services.setForcedDisplaySizeMethod != null) {
             try {
                 services.setForcedDisplaySizeMethod.invoke(services.iWindowManager, displayId, width, height);
-                forcedExternalSizeDisplays.add(displayId);
                 return true;
             } catch (ReflectiveOperationException | RuntimeException e) {
                 System.err.println("OPALDESK_FORCED_SIZE_BINDER_WARN id=" + displayId + ": " + AndroidServices.unwrapMessage(e));
@@ -778,15 +914,15 @@ final class AndroidDisplayPowerHelper {
                 new String[]{"/system/bin/cmd", "window", "size", width + "x" + height, "-d", Integer.toString(displayId)},
                 2500L);
         if (res.isSuccess()) {
-            forcedExternalSizeDisplays.add(displayId);
             return true;
         }
+        overrideJournal.markSize(displayId, false);
         return false;
     }
 
     boolean clearForcedExternalDisplaySize(int displayId) {
         if (displayId <= 0) return false;
-        forcedExternalSizeDisplays.remove(displayId);
+        overrideJournal.markSize(displayId, false);
         if (services.iWindowManager != null && services.clearForcedDisplaySizeMethod != null) {
             try {
                 services.clearForcedDisplaySizeMethod.invoke(services.iWindowManager, displayId);
@@ -802,13 +938,38 @@ final class AndroidDisplayPowerHelper {
     }
 
     void clearAllForcedExternalDisplaySizes() {
-        List<Integer> scalingSnapshot = new ArrayList<>(forcedExternalScalingDisplays);
-        for (Integer id : scalingSnapshot) {
-            if (id != null && id > 0) setForcedExternalDisplayScalingMode(id, 0);
-        }
-        List<Integer> snapshot = new ArrayList<>(forcedExternalSizeDisplays);
-        for (Integer id : snapshot) {
-            if (id != null && id > 0) clearForcedExternalDisplaySize(id);
-        }
+        ExternalDisplayOverrideJournal.Snapshot snap = overrideJournal.drainAll();
+        ExternalDisplayOverrideJournal.applySnapshot(snap, createOverrideResetter());
+    }
+
+    private ExternalDisplayOverrideJournal.OverrideResetter createOverrideResetter() {
+        return new ExternalDisplayOverrideJournal.OverrideResetter() {
+            @Override
+            public void resetScaling(int displayId) {
+                setForcedExternalDisplayScalingMode(displayId, 0);
+            }
+
+            @Override
+            public void resetSize(int displayId) {
+                clearForcedExternalDisplaySize(displayId);
+            }
+
+            @Override
+            public void resetPreferredMode(int displayId) {
+                Display disp = null;
+                if (services != null && services.displayManager != null) {
+                    try {
+                        disp = services.displayManager.getDisplay(displayId);
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+                clearUserPreferredDisplayMode(disp, displayId);
+            }
+
+            @Override
+            public void resetRotation(int displayId) {
+                clearWiredDisplayRotation(displayId);
+            }
+        };
     }
 }

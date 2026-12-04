@@ -363,4 +363,48 @@ public class UtilTest {
             tmpDir.delete();
         }
     }
+
+    @Test
+    public void testTopBarInsetGeometryAndDaemonConfigPreservation() throws Exception {
+        int w = 1920;
+        int h = 1080;
+        int dpi = 320; // 2px per dp
+        DisplayGeometryUtil.IntRect workOff = WindowSnapGeometry.computeWorkArea(w, h, dpi, 76, 0);
+        DisplayGeometryUtil.IntRect workOn = WindowSnapGeometry.computeWorkArea(w, h, dpi, 76, 28);
+        assertEquals(DisplayGeometryUtil.dpToPx(4, dpi), workOff.top);
+        assertEquals(DisplayGeometryUtil.dpToPx(32, dpi), workOn.top);
+        assertTrue(workOn.top > workOff.top);
+
+        // Clamping a window pushed above y=0 respects topBarInsetDp
+        DisplayGeometryUtil.IntRect clampedOn = WindowSnapGeometry.clampWindowFrame(
+                new DisplayGeometryUtil.IntRect(100, -50, 900, 550), w, h, dpi, 28);
+        assertEquals(DisplayGeometryUtil.dpToPx(28, dpi), clampedOn.top);
+
+        // Snap frames respect topBarInsetDp, while FULLSCREEN always spans full (0,0)-(w,h)
+        DisplayGeometryUtil.IntRect snapLeft = WindowSnapGeometry.computeSnapFrame(
+                io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol.PRES_SNAP_LEFT, w, h, dpi, 76, 28);
+        assertEquals(workOn.top, snapLeft.top);
+        DisplayGeometryUtil.IntRect fullscreen = WindowSnapGeometry.computeSnapFrame(
+                io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol.PRES_FULLSCREEN, w, h, dpi, 76, 28);
+        assertEquals(0, fullscreen.top);
+        assertEquals(0, fullscreen.left);
+
+        // DaemonConfig updates topBarReservedDp on >= 0 and preserves it when slot sync passes -1
+        File dir = tmpDir.newFolder("cfg_topbar");
+        DaemonConfig cfg = new DaemonConfig(new File(dir, "main.conf"), new File(dir, "profiles.conf"));
+        assertEquals(0, cfg.getTopBarReservedDp());
+        cfg.updateRuntimeConfig(
+                io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol.INPUT_BACKEND_AUTO,
+                6, 1920, 1080, 320, 76, 28);
+        assertEquals(28, cfg.getTopBarReservedDp());
+        // 5-arg slot sync overload passes -1 for dock & topBar -> must NOT reset topBarReservedDp!
+        cfg.updateRuntimeConfig(
+                io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol.INPUT_BACKEND_AUTO,
+                4, 1920, 1080, 320);
+        assertEquals(28, cfg.getTopBarReservedDp());
+        cfg.updateRuntimeConfig(
+                io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol.INPUT_BACKEND_AUTO,
+                4, 1920, 1080, 320, 76, 0);
+        assertEquals(0, cfg.getTopBarReservedDp());
+    }
 }

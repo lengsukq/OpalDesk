@@ -23,16 +23,9 @@ public final class BridgeProtocol {
     public static final String OPALDESK_BRIDGE_IME_ID =
             io.github.lengsukq.opaldesk.daemon.BridgeBuildConfig.HELPER_PACKAGE + OPALDESK_BRIDGE_IME_SERVICE_SUFFIX;
 
-    /** Optional standalone same-cert Yuyan/Rime companion IME plugin APK. */
-    public static final String OPALDESK_IME_PLUGIN_PACKAGE = "io.github.lengsukq.opaldesk.ime";
-    public static final String OPALDESK_IME_PLUGIN_SERVICE_SUFFIX = "/.OpalYuyanImeService";
-    public static final String OPALDESK_IME_PLUGIN_ID =
-            OPALDESK_IME_PLUGIN_PACKAGE + OPALDESK_IME_PLUGIN_SERVICE_SUFFIX;
-
     public static boolean isManagedOpalImeId(String imeId) {
         if (imeId == null || imeId.isEmpty()) return false;
-        String clean = imeId.trim();
-        return OPALDESK_BRIDGE_IME_ID.equals(clean) || OPALDESK_IME_PLUGIN_ID.equals(clean);
+        return OPALDESK_BRIDGE_IME_ID.equals(imeId.trim());
     }
 
     public static final String PROVIDER_METHOD_SET_BINDER = "setBinder";
@@ -41,7 +34,6 @@ public final class BridgeProtocol {
     public static final String PROVIDER_METHOD_IME_REQUEST = "imeRequest";
     public static final String PROVIDER_METHOD_IME_COMMIT_TEXT = "imeCommitText";
     public static final String PROVIDER_METHOD_REMOTE_STATE_CHANGED = "remoteStateChanged";
-    public static final String PROVIDER_METHOD_PLUGIN_IME_SYNC = "pluginImeSync";
     public static final String PROVIDER_METHOD_NOTIFICATION_ACTION = "notificationAction";
     public static final String PROVIDER_METHOD_MEDIA_ACTION = "mediaAction";
     public static final String PROVIDER_METHOD_CALL_ACTION = "callAction";
@@ -55,6 +47,9 @@ public final class BridgeProtocol {
     public static final String EXTRA_IME_INPUT_TYPE = "inputType";
     public static final String EXTRA_IME_COMMIT_TEXT = "text";
     public static final String EXTRA_IME_COMMITTED = "committed";
+    public static final String EXTRA_IME_EXPECTED_DISPLAY_ID = "expectedDisplayId";
+    public static final String EXTRA_IME_EXPECTED_PKG = "expectedPkg";
+    public static final String EXTRA_IME_REJECT_SELF_PKG = "rejectSelfPkg";
     public static final String EXTRA_NOTIF_ACTION_OP = "op";
     public static final String EXTRA_NOTIF_ACTION_KEY = "key";
     public static final String EXTRA_NOTIF_ACTION_REPLY_TEXT = "replyText";
@@ -129,12 +124,11 @@ public final class BridgeProtocol {
     public static final int INPUT_CAPTURE_OP_START = 1;
     public static final int INPUT_CAPTURE_OP_POLL = 2;
 
-    // ---- Built-in / Companion Plugin IME Event Codes (TX_NOTIFY_BRIDGE_IME_EVENT) ----
+    // ---- Built-in Cast Bridge IME Event Codes (TX_NOTIFY_BRIDGE_IME_EVENT) ----
     public static final int BRIDGE_IME_EVT_START_INPUT = 1;
     public static final int BRIDGE_IME_EVT_SHOW_REQUESTED = 2;
     public static final int BRIDGE_IME_EVT_HIDE_OR_FINISH = 3;
     public static final int BRIDGE_IME_EVT_YIELD_TO_DISPLAY0 = 4;
-    public static final int BRIDGE_IME_EVT_PLUGIN_PKG_CHANGED = 5;
 
     // ---- Downlink Audio Routing Modes (OpalCast DeX) ----
     /** Legacy/default: capture all system playback audio (REMOTE_SUBMIX) to DeX receiver. */
@@ -251,7 +245,7 @@ public final class BridgeProtocol {
     public static final int DISPLAY_IME_POLICY_HIDE = 2;
 
     // ---- User-Configurable DeX IME Display Modes ----
-    /** Smart automatic policy: LOCAL when physical/Pogo keyboard connected, FALLBACK otherwise. */
+    /** Smart automatic policy: LOCAL on external displays & physical keyboards, FALLBACK on Display 0 touch. */
     public static final int DEX_IME_DISPLAY_AUTO = 0;
     /** Always render IME inside DeX / external monitor displays (never pop on Display 0). */
     public static final int DEX_IME_DISPLAY_ALWAYS_LOCAL = 1;

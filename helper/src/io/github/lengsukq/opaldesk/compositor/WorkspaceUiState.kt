@@ -17,6 +17,12 @@ import io.github.lengsukq.opaldesk.settings.DexSettingsCategory
  * Keeping these mutable states in a single @Stable holder avoids 80-parameter lambda captures
  * (which can exceed the 255-register DEX threshold under R8 full-mode optimization).
  */
+enum class PopoverAnchorSource {
+    DOCK,
+    TOP_BAR,
+    FULLSCREEN_BAR,
+}
+
 @Stable
 class WorkspaceUiState(initialSpotlightPulse: Long) {
     var allApps by mutableStateOf<List<InstalledAppEntry>>(emptyList())
@@ -25,8 +31,13 @@ class WorkspaceUiState(initialSpotlightPulse: Long) {
     var desktopDropGrid by mutableStateOf<io.github.lengsukq.opaldesk.widgets.DesktopDropGrid?>(null)
     var showAppDrawer by mutableStateOf(false)
     var showExposeOverview by mutableStateOf(false)
+    var showExposeTools by mutableStateOf(false)
+    var showWorkstationMenu by mutableStateOf(false)
+    var showTilingPopover by mutableStateOf(false)
     var showControlCenter by mutableStateOf(false)
     var controlCenterInitialTab by mutableIntStateOf(0)
+    var controlCenterAnchor by mutableStateOf(PopoverAnchorSource.DOCK)
+    var notificationCenterAnchor by mutableStateOf(PopoverAnchorSource.DOCK)
     var showDexSettings by mutableStateOf(false)
     var dexSettingsMinimized by mutableStateOf(false)
         private set
@@ -98,6 +109,18 @@ class WorkspaceUiState(initialSpotlightPulse: Long) {
         showDexSettings = false
     }
 
+    fun openExposeOverview(openTools: Boolean = false) {
+        dismissAllPopovers()
+        showExposeTools = openTools
+        showExposeOverview = true
+    }
+
+    fun closeExposeOverview() {
+        showExposeTools = false
+        showExposeOverview = false
+        showExposeTools = false
+    }
+
     fun openSpotlightAppMenu(appKey: String, window: CompositorWindow?, anchor: Offset) {
         if (showSpotlight && appKey.isNotBlank()) {
             contextMenuTarget = Triple(appKey, window, anchor)
@@ -113,6 +136,8 @@ class WorkspaceUiState(initialSpotlightPulse: Long) {
         showSpotlight ||
             showAppDrawer ||
             showExposeOverview ||
+            showWorkstationMenu ||
+            showTilingPopover ||
             contextMenuTarget != null ||
             guideIconMenuPos != null ||
             wallpaperMenuPos != null ||
@@ -135,6 +160,8 @@ class WorkspaceUiState(initialSpotlightPulse: Long) {
         showSpotlight ||
             showAppDrawer ||
             showExposeOverview ||
+            showWorkstationMenu ||
+            showTilingPopover ||
             showControlCenter ||
             showDexSettings ||
             showDpiPopover ||
@@ -170,11 +197,16 @@ class WorkspaceUiState(initialSpotlightPulse: Long) {
             showImePopover -> showImePopover = false
             showResolutionModal -> showResolutionModal = false
             showDpiPopover -> showDpiPopover = false
+            showTilingPopover -> showTilingPopover = false
+            showWorkstationMenu -> showWorkstationMenu = false
             showNotificationCenter -> showNotificationCenter = false
             showControlCenter -> showControlCenter = false
             showSpotlight -> showSpotlight = false
             showAppDrawer -> showAppDrawer = false
-            showExposeOverview -> showExposeOverview = false
+            showExposeOverview -> {
+                if (showExposeTools) showExposeTools = false
+                else showExposeOverview = false
+            }
             isWidgetEditMode -> isWidgetEditMode = false
             showDexSettings && dexSettingsFocused -> closeDexSettings()
             else -> return false
@@ -186,6 +218,9 @@ class WorkspaceUiState(initialSpotlightPulse: Long) {
         showSpotlight = false
         showAppDrawer = false
         showExposeOverview = false
+        showExposeTools = false
+        showWorkstationMenu = false
+        showTilingPopover = false
         showControlCenter = false
         showDpiPopover = false
         showResolutionModal = false

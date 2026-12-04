@@ -96,4 +96,89 @@ struct KeyCodeMapperTests {
         #expect(!KeyCodeMapper.isModifierKeyCode(UInt16(kVK_ANSI_A)))
         #expect(KeyCodeMapper.modifierFlag(for: UInt16(kVK_ANSI_A)) == nil)
     }
+
+    @Test("Disambiguates simultaneous Left and Right modifiers via Darwin device-dependent side masks")
+    func simultaneousLeftRightModifierDisambiguation() {
+        let leftShiftDown = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.shift.rawValue | KeyCodeMapper.DeviceModifierMask.leftShift)
+        let bothShiftsDown = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.shift.rawValue | KeyCodeMapper.DeviceModifierMask.leftShift | KeyCodeMapper.DeviceModifierMask.rightShift)
+
+        // While Left Shift is already held, pressing Right Shift reports .down and releasing Right Shift reports .up
+        #expect(KeyCodeMapper.modifierKeyAction(
+            for: UInt16(kVK_RightShift),
+            currentFlags: bothShiftsDown,
+            previousFlags: leftShiftDown
+        ) == .down)
+        #expect(KeyCodeMapper.modifierKeyAction(
+            for: UInt16(kVK_RightShift),
+            currentFlags: leftShiftDown,
+            previousFlags: bothShiftsDown
+        ) == .up)
+        // Releasing Left Shift while Right Shift stays held reports .up for Left Shift
+        let rightShiftOnly = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.shift.rawValue | KeyCodeMapper.DeviceModifierMask.rightShift)
+        #expect(KeyCodeMapper.modifierKeyAction(
+            for: UInt16(kVK_Shift),
+            currentFlags: rightShiftOnly,
+            previousFlags: bothShiftsDown
+        ) == .up)
+
+        // Same side-mask disambiguation for Left/Right Command
+        let leftCmd = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.command.rawValue | KeyCodeMapper.DeviceModifierMask.leftCommand)
+        let bothCmd = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.command.rawValue | KeyCodeMapper.DeviceModifierMask.leftCommand | KeyCodeMapper.DeviceModifierMask.rightCommand)
+        #expect(KeyCodeMapper.modifierKeyAction(
+            for: UInt16(kVK_RightCommand),
+            currentFlags: bothCmd,
+            previousFlags: leftCmd
+        ) == .down)
+        #expect(KeyCodeMapper.modifierKeyAction(
+            for: UInt16(kVK_RightCommand),
+            currentFlags: leftCmd,
+            previousFlags: bothCmd
+        ) == .up)
+    }
+
+    @Test("shouldInterceptCommandShortcutInCanvas intercepts Android Cmd shortcuts while preserving macOS/OpalDesk menu shortcuts")
+    func commandShortcutCanvasInterception() {
+        // Intercepted editing & tab shortcuts when mapCommandToCtrl is enabled
+        for vk in [kVK_ANSI_W, kVK_ANSI_N, kVK_ANSI_C, kVK_ANSI_V, kVK_ANSI_A, kVK_ANSI_Z, kVK_ANSI_T] {
+            #expect(KeyCodeMapper.shouldInterceptCommandShortcutInCanvas(
+                macKeyCode: UInt16(vk),
+                modifiers: [.command],
+                mapCommandToCtrl: true
+            ))
+        }
+        // Cmd+Shift+Z (Redo) is intercepted
+        #expect(KeyCodeMapper.shouldInterceptCommandShortcutInCanvas(
+            macKeyCode: UInt16(kVK_ANSI_Z),
+            modifiers: [.command, .shift],
+            mapCommandToCtrl: true
+        ))
+
+        // macOS / OpalDesk app menu shortcuts must pass through to menu bar
+        let menuPassThrough: [(Int, NSEvent.ModifierFlags)] = [
+            (kVK_ANSI_Q, [.command]),
+            (kVK_ANSI_Comma, [.command]),
+            (kVK_ANSI_H, [.command]),
+            (kVK_ANSI_M, [.command]),
+            (kVK_ANSI_LeftBracket, [.command]),
+            (kVK_ANSI_S, [.command, .shift]),
+            (kVK_ANSI_W, [.command, .shift]),
+            (kVK_ANSI_F, [.command, .shift]),
+            (kVK_ANSI_T, [.command, .shift]),
+            (kVK_ANSI_F, [.command, .option])
+        ]
+        for (vk, mods) in menuPassThrough {
+            #expect(!KeyCodeMapper.shouldInterceptCommandShortcutInCanvas(
+                macKeyCode: UInt16(vk),
+                modifiers: mods,
+                mapCommandToCtrl: true
+            ))
+        }
+
+        // Disabled when mapCommandToCtrl is false
+        #expect(!KeyCodeMapper.shouldInterceptCommandShortcutInCanvas(
+            macKeyCode: UInt16(kVK_ANSI_W),
+            modifiers: [.command],
+            mapCommandToCtrl: false
+        ))
+    }
 }

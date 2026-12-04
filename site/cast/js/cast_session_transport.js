@@ -56,7 +56,13 @@ export {
 const $ = (id) => document.getElementById(id);
 
 export function promptTofuConfirmation(app, host, port, evalRes) {
-  return new Promise((resolve) => {
+  const prevChain = app._tofuPromptChain || Promise.resolve();
+  const nextPromise = prevChain.catch(() => {}).then(() => new Promise((resolve) => {
+    if (app.tofuResolver) {
+      const stale = app.tofuResolver;
+      app.tofuResolver = null;
+      stale(false);
+    }
     app.tofuResolver = resolve;
     const isChanged = evalRes.status === 'changed';
     $('tofuModalTitle').textContent = isChanged ? t('tofu.titleChanged') : t('tofu.titleFirst');
@@ -75,7 +81,9 @@ export function promptTofuConfirmation(app, host, port, evalRes) {
     $('tofuShortFp').textContent = evalRes.actualShort || '----';
     $('tofuFullFp').textContent = evalRes.actualFingerprint || '';
     $('tofuModalOverlay').hidden = false;
-  });
+  }));
+  app._tofuPromptChain = nextPromise.catch(() => {});
+  return nextPromise;
 }
 
 export function resolveTofuModal(app, approved) {
@@ -244,10 +252,16 @@ export function openCastWebSocket(app, wsUrl, host, port, isUsb) {
 
   ws.onopen = () => {
     app.connected = true;
+    const reqCodec = $('castCodecSelect')?.value || 'h264';
+    app.diagnostics?.log(
+      'I',
+      'Video',
+      `HELLO codec=${reqCodec} size=${reqSpec.width}x${reqSpec.height}@${reqSpec.fps}fps dpi=${reqSpec.dpi} br=${reqSpec.bitrateKbps} role=${app.sessionRole}`
+    );
     const helloPayload = encodeHello({
       clientName: detectBrowserName(),
       clientId: app.clientId,
-      preferredCodec: $('castCodecSelect').value || 'h264',
+      preferredCodec: reqCodec,
       width: reqSpec.width,
       height: reqSpec.height,
       dpi: reqSpec.dpi,
@@ -336,14 +350,31 @@ export function computeInitialStreamSpec(app) {
   return { width, height, dpi, fps, bitrateKbps: brCfg.bitrateKbps };
 }
 
+export function handleAutoCodecFallback(app, nextCodec, detail = '') {
+  if (nextCodec !== 'h264' || app.hevcFallbackInProgress || !app.connected) return;
+  app.hevcFallbackInProgress = true;
+  if ($('castCodecSelect')) $('castCodecSelect').value = 'h264';
+  app.persistCastPrefs({ preferredCodec: 'h264' });
+  app.diagnostics?.log('W', 'Video', `Auto-downgrading session HEVC -> H.264 (${detail})`);
+  disconnectCast(app, '');
+  app.showToast(t('cast.hevcAutoFallbackToast'));
+  setTimeout(() => {
+    app.hevcFallbackInProgress = false;
+    if (!app.connected) {
+      app.startCastConnection();
+    }
+  }, 250);
+}
+
 export function applyLiveResizeConfig(app, { bitrateOverrideKbps = null, silent = false } = {}) {
   if (!app.authenticated) return;
+  const isStandalone = app.sessionRole === SESSION_ROLE_STANDALONE_APP;
+  const isFullscreenFill = !isStandalone && app.isStageFullscreen();
   let w;
   let h;
-  if (app.resizeMode === 'auto') {
+  if (app.resizeMode === 'auto' || isFullscreenFill) {
     const rect = $('canvasWrap').getBoundingClientRect();
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const isStandalone = app.sessionRole === SESSION_ROLE_STANDALONE_APP;
     const isWired = app.transportMode === 'usb';
     const minW = isStandalone ? 480 : 640;
     const rawW = Math.max(minW, Math.round(rect.width * dpr));
@@ -396,28 +427,37 @@ export function applyLiveResizeConfig(app, { bitrateOverrideKbps = null, silent 
 export async function sendDroppedFiles(app, files) {
   for (const file of files) {
     const transferId = app.transferSeq++;
-    app.showToast(t('cast.fileSendingToast', { name: file.name, mb: (file.size / 1024 / 1024).toFixed(2) }));
-    const buf = new Uint8Array(await file.arrayBuffer());
+    const canSlice = typeof file.slice === 'function' && Number.isFinite(Number(file.size));
+    const fallbackBuf = canSlice ? null : new Uint8Array(await file.arrayBuffer());
+    const totalSize = canSlice ? Math.max(0, Math.round(Number(file.size))) : fallbackBuf.byteLength;
+    app.showToast(t('cast.fileSendingToast', { name: file.name, mb: (totalSize / 1024 / 1024).toFixed(2) }));
+
     let offset = 0;
     let isFirst = true;
-    while (offset < buf.byteLength || isFirst) {
-      const end = Math.min(buf.byteLength, offset + FILE_CHUNK_SIZE);
-      const slice = buf.subarray(offset, end);
+    while (offset < totalSize || isFirst) {
+      const end = Math.min(totalSize, offset + FILE_CHUNK_SIZE);
+      const slice = canSlice
+        ? (end > offset ? new Uint8Array(await file.slice(offset, end).arrayBuffer()) : new Uint8Array(0))
+        : fallbackBuf.subarray(offset, end);
       let flags = FILE_FLAG_DATA;
       if (isFirst) flags |= FILE_FLAG_START;
-      if (end >= buf.byteLength) flags |= FILE_FLAG_END;
-      app.sendOpalFrame(
+      if (end >= totalSize) flags |= FILE_FLAG_END;
+      const sent = app.sendOpalFrame(
         TYPE_FILE_TRANSFER_CHUNK,
         0,
         encodeFileTransferChunk(transferId, flags, {
           fileName: file.name,
-          totalSize: buf.byteLength,
+          totalSize,
           data: slice,
         })
       );
+      if (!sent) {
+        app.showToast(t('cast.fileFailToast', { error: t('cast.errDisconnected') }));
+        return;
+      }
       isFirst = false;
       offset = end;
-      if (app.ws && app.ws.bufferedAmount > 2 * 1024 * 1024) {
+      while (app.ws && app.ws.readyState === WebSocket.OPEN && app.ws.bufferedAmount > 2 * 1024 * 1024) {
         await new Promise((r) => setTimeout(r, 30));
       }
     }
@@ -448,6 +488,7 @@ export function disconnectCast(app, reasonMessage = '') {
     app.recorder.stop();
   }
   app.fileBrowserClient?.reset(t('cast.errDisconnected'));
+  app.fileBrowser?.clearSessionCaches?.();
   app.syncBlackoutUi();
   app.syncRemoteFullscreenUi();
   teardownCastSocket(app);
@@ -462,9 +503,14 @@ export function disconnectCast(app, reasonMessage = '') {
   $('appsPopover').hidden = true;
   $('connectCastBtn').disabled = false;
   $('connectCastBtn').textContent = app.desktop.enabled ? t('cast.connectDesktopBtn') : t('cast.connectWebBtn');
+  if (app.isNativeFullscreen && app.desktop?.enabled) {
+    app.isNativeFullscreen = false;
+    app.desktop.setCurrentWindowFullscreen(false).catch(() => {});
+  }
   if (document.fullscreenElement) {
     document.exitFullscreen().catch(() => {});
   }
+  app.syncFullscreenUi?.();
   if (reasonMessage) {
     app.setCastError(reasonMessage);
   }

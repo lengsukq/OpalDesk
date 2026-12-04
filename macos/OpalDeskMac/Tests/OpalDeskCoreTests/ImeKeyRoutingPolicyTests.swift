@@ -63,6 +63,21 @@ struct ImeKeyRoutingPolicyTests {
         #expect(!ImeKeyRoutingPolicy.shouldCommitViaInputText(text: ",", wasMarked: false))
         #expect(!ImeKeyRoutingPolicy.shouldCommitViaInputText(text: " ", wasMarked: false))
         #expect(!ImeKeyRoutingPolicy.shouldCommitViaInputText(text: "", wasMarked: true))
+
+        // Non-keyDown insertText (Emoji & Symbols, Dictation, candidate bar click) commits ASCII too
+        #expect(ImeKeyRoutingPolicy.shouldCommitViaInputText(
+            text: "a",
+            wasMarked: false,
+            isInKeyDownEvent: false,
+            didAlreadyCommitTextInKeyDown: false
+        ))
+        // Dead-key fallback (second insertText inside same keyDown, e.g. Option+e then 'x') commits ASCII
+        #expect(ImeKeyRoutingPolicy.shouldCommitViaInputText(
+            text: "x",
+            wasMarked: false,
+            isInKeyDownEvent: true,
+            didAlreadyCommitTextInKeyDown: true
+        ))
     }
 
     @Test("Hardware key forwarding suppresses IMK-consumed shortcuts while keeping Enter/Backspace/Ctrl+A/ASCII working")
@@ -176,6 +191,50 @@ struct ImeKeyRoutingPolicyTests {
             consumedByInputContext: false,
             hasMarkedText: false,
             inputSourceChanged: false
+        ))
+        #expect(ImeKeyRoutingPolicy.isCapsLockTogglePulse(
+            macKeyCode: UInt16(kVK_CapsLock),
+            currentFlags: [.capsLock],
+            previousFlags: []
+        ))
+        #expect(ImeKeyRoutingPolicy.isCapsLockTogglePulse(
+            macKeyCode: UInt16(kVK_CapsLock),
+            currentFlags: [],
+            previousFlags: [.capsLock]
+        ))
+        #expect(!ImeKeyRoutingPolicy.isCapsLockTogglePulse(
+            macKeyCode: UInt16(kVK_CapsLock),
+            currentFlags: [],
+            previousFlags: []
+        ))
+
+        // Bare Command suppressed when mapCommandToCtrl is enabled; forwarded when disabled
+        #expect(!ImeKeyRoutingPolicy.shouldForwardFlagsChanged(
+            macKeyCode: UInt16(kVK_Command),
+            currentFlags: [.command],
+            previousFlags: [],
+            consumedByInputContext: false,
+            hasMarkedText: false,
+            inputSourceChanged: false,
+            mapCommandToCtrl: true
+        ))
+        #expect(!ImeKeyRoutingPolicy.shouldForwardFlagsChanged(
+            macKeyCode: UInt16(kVK_RightCommand),
+            currentFlags: [.command],
+            previousFlags: [],
+            consumedByInputContext: false,
+            hasMarkedText: false,
+            inputSourceChanged: false,
+            mapCommandToCtrl: true
+        ))
+        #expect(ImeKeyRoutingPolicy.shouldForwardFlagsChanged(
+            macKeyCode: UInt16(kVK_Command),
+            currentFlags: [.command],
+            previousFlags: [],
+            consumedByInputContext: false,
+            hasMarkedText: false,
+            inputSourceChanged: false,
+            mapCommandToCtrl: false
         ))
     }
 

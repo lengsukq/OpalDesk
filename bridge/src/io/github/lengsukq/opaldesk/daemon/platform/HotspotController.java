@@ -28,8 +28,10 @@ public final class HotspotController {
     public static final String MSG_NEEDS_USER_TOGGLE = "ROM 限制后台自动开热点，请在手机端确认开启";
     public static final String MSG_UNAUTHORIZED = "未经授权的蓝牙热点请求";
 
-    private static final long PROBE_CMD_TIMEOUT_MS = 2_000L;
-    private static final long START_CMD_TIMEOUT_MS = 3_500L;
+    private static final long PROBE_CMD_TIMEOUT_MS = 1_500L;
+    private static final long START_CMD_TIMEOUT_MS = 2_500L;
+    private static final long DEFAULT_TOTAL_BUDGET_MS = 6_000L;
+    private static final long MIN_CMD_TIMEOUT_MS = 250L;
     private static final int DEFAULT_POLL_ATTEMPTS = 6;
     private static final long DEFAULT_POLL_INTERVAL_MS = 350L;
 
@@ -102,14 +104,15 @@ public final class HotspotController {
     private final Sleeper sleeper;
     private final int pollAttempts;
     private final long pollIntervalMs;
+    private final long totalBudgetMs;
 
     public HotspotController() {
         this(ShellCommand::runWithTimeout, HotspotController::sleepQuietly,
-                DEFAULT_POLL_ATTEMPTS, DEFAULT_POLL_INTERVAL_MS);
+                DEFAULT_POLL_ATTEMPTS, DEFAULT_POLL_INTERVAL_MS, DEFAULT_TOTAL_BUDGET_MS);
     }
 
     public HotspotController(CommandRunner commandRunner, Sleeper sleeper) {
-        this(commandRunner, sleeper, DEFAULT_POLL_ATTEMPTS, DEFAULT_POLL_INTERVAL_MS);
+        this(commandRunner, sleeper, DEFAULT_POLL_ATTEMPTS, DEFAULT_POLL_INTERVAL_MS, DEFAULT_TOTAL_BUDGET_MS);
     }
 
     public HotspotController(
@@ -117,29 +120,50 @@ public final class HotspotController {
             Sleeper sleeper,
             int pollAttempts,
             long pollIntervalMs) {
+        this(commandRunner, sleeper, pollAttempts, pollIntervalMs, DEFAULT_TOTAL_BUDGET_MS);
+    }
+
+    public HotspotController(
+            CommandRunner commandRunner,
+            Sleeper sleeper,
+            int pollAttempts,
+            long pollIntervalMs,
+            long totalBudgetMs) {
         this.commandRunner = (commandRunner != null) ? commandRunner : ShellCommand::runWithTimeout;
         this.sleeper = (sleeper != null) ? sleeper : HotspotController::sleepQuietly;
         this.pollAttempts = Math.max(1, pollAttempts);
         this.pollIntervalMs = Math.max(0L, pollIntervalMs);
+        this.totalBudgetMs = Math.max(1_000L, totalBudgetMs);
     }
 
     public HotspotResult triggerHotspot(int wifiPort) {
-        SoftApProbe existing = probeActiveSoftAp();
+        long deadlineNs = System.nanoTime() + totalBudgetMs * 1_000_000L;
+        SoftApProbe existing = probeActiveSoftAp(deadlineNs);
         if (existing.active && !existing.gatewayIp.isEmpty()) {
             return new HotspotResult(
                     STATUS_ALREADY_ACTIVE, existing.ssid, existing.gatewayIp, wifiPort, MSG_ALREADY_ACTIVE);
         }
+        if (remainingBudgetMs(deadlineNs) <= MIN_CMD_TIMEOUT_MS) {
+            return new HotspotResult(STATUS_NEEDS_USER_TOGGLE, "", "", wifiPort, MSG_NEEDS_USER_TOGGLE);
+        }
 
-        boolean startIssued = tryStartSoftApViaShell();
+        boolean startIssued = tryStartSoftApViaShell(deadlineNs);
         if (!startIssued) {
             return new HotspotResult(STATUS_NEEDS_USER_TOGGLE, "", "", wifiPort, MSG_NEEDS_USER_TOGGLE);
         }
 
         for (int attempt = 0; attempt < pollAttempts; attempt++) {
-            if (pollIntervalMs > 0L) {
-                sleeper.sleepMs(pollIntervalMs);
+            long remMs = remainingBudgetMs(deadlineNs);
+            if (remMs <= MIN_CMD_TIMEOUT_MS) {
+                break;
             }
-            SoftApProbe after = probeActiveSoftAp();
+            if (pollIntervalMs > 0L) {
+                sleeper.sleepMs(Math.min(pollIntervalMs, Math.max(0L, remMs - MIN_CMD_TIMEOUT_MS)));
+            }
+            if (remainingBudgetMs(deadlineNs) <= 0L) {
+                break;
+            }
+            SoftApProbe after = probeActiveSoftAp(deadlineNs);
             if (after.active && !after.gatewayIp.isEmpty()) {
                 return new HotspotResult(
                         STATUS_STARTED, after.ssid, after.gatewayIp, wifiPort, MSG_STARTED);
@@ -149,16 +173,21 @@ public final class HotspotController {
     }
 
     public boolean isHotspotActive() {
-        SoftApProbe probe = probeActiveSoftAp();
+        long deadlineNs = System.nanoTime() + DEFAULT_TOTAL_BUDGET_MS * 1_000_000L;
+        SoftApProbe probe = probeActiveSoftAp(deadlineNs);
         return probe.active && !probe.gatewayIp.isEmpty();
     }
 
-    private boolean tryStartSoftApViaShell() {
-        ShellCommand.Result wifiCmd = runSafe(START_CMD_TIMEOUT_MS, "cmd", "wifi", "start-softap");
+    private boolean tryStartSoftApViaShell(long deadlineNs) {
+        long t1 = cappedTimeout(START_CMD_TIMEOUT_MS, deadlineNs);
+        if (t1 <= 0L) return false;
+        ShellCommand.Result wifiCmd = runSafe(t1, "cmd", "wifi", "start-softap");
         if (isShellStartAccepted(wifiCmd)) {
             return true;
         }
-        ShellCommand.Result tetherCmd = runSafe(START_CMD_TIMEOUT_MS, "cmd", "connectivity", "tether", "wifi", "start");
+        long t2 = cappedTimeout(START_CMD_TIMEOUT_MS, deadlineNs);
+        if (t2 <= 0L) return false;
+        ShellCommand.Result tetherCmd = runSafe(t2, "cmd", "connectivity", "tether", "wifi", "start");
         return isShellStartAccepted(tetherCmd);
     }
 
@@ -177,37 +206,62 @@ public final class HotspotController {
     }
 
     SoftApProbe probeActiveSoftAp() {
-        ShellCommand.Result ipRes = runSafe(PROBE_CMD_TIMEOUT_MS, "ip", "-4", "addr");
+        return probeActiveSoftAp(System.nanoTime() + DEFAULT_TOTAL_BUDGET_MS * 1_000_000L);
+    }
+
+    private SoftApProbe probeActiveSoftAp(long deadlineNs) {
+        long ipTimeout = cappedTimeout(PROBE_CMD_TIMEOUT_MS, deadlineNs);
+        if (ipTimeout <= 0L) return new SoftApProbe(false, "", "");
+        ShellCommand.Result ipRes = runSafe(ipTimeout, "ip", "-4", "addr");
         List<InterfaceIpv4> ifaces = parseIpAddrInterfaces(ipRes != null ? ipRes.output : "");
 
         String dedicatedApIp = selectDedicatedSoftApIp(ifaces);
-        ShellCommand.Result wifiStatusRes = runSafe(PROBE_CMD_TIMEOUT_MS, "cmd", "wifi", "status");
+        String fallbackGatewayIp = dedicatedApIp.isEmpty() ? selectFallbackSoftApGatewayIp(ifaces) : "";
+        // If no SoftAP or gateway interface exists yet, skip expensive dumpsys wifi polling.
+        if (dedicatedApIp.isEmpty() && fallbackGatewayIp.isEmpty()) {
+            return new SoftApProbe(false, "", "");
+        }
+
+        long statusTimeout = cappedTimeout(PROBE_CMD_TIMEOUT_MS, deadlineNs);
+        ShellCommand.Result wifiStatusRes = (statusTimeout > 0L)
+                ? runSafe(statusTimeout, "cmd", "wifi", "status")
+                : null;
         String wifiStatusText = (wifiStatusRes != null) ? wifiStatusRes.output : "";
 
         boolean softApReportedEnabled = isSoftApReportedEnabled(wifiStatusText);
         String ssid = extractSoftApSsid(wifiStatusText);
 
         if (dedicatedApIp.isEmpty() || ssid.isEmpty()) {
-            ShellCommand.Result dumpRes = runSafe(PROBE_CMD_TIMEOUT_MS, "dumpsys", "wifi");
-            String dumpText = (dumpRes != null) ? dumpRes.output : "";
-            if (!softApReportedEnabled) {
-                softApReportedEnabled = isSoftApReportedEnabled(dumpText);
-            }
-            if (ssid.isEmpty()) {
-                ssid = extractSoftApSsid(dumpText);
+            long dumpTimeout = cappedTimeout(PROBE_CMD_TIMEOUT_MS, deadlineNs);
+            if (dumpTimeout > 0L) {
+                ShellCommand.Result dumpRes = runSafe(dumpTimeout, "dumpsys", "wifi");
+                String dumpText = (dumpRes != null) ? dumpRes.output : "";
+                if (!softApReportedEnabled) {
+                    softApReportedEnabled = isSoftApReportedEnabled(dumpText);
+                }
+                if (ssid.isEmpty()) {
+                    ssid = extractSoftApSsid(dumpText);
+                }
             }
         }
 
         if (!dedicatedApIp.isEmpty()) {
             return new SoftApProbe(true, ssid, dedicatedApIp);
         }
-        if (softApReportedEnabled) {
-            String fallbackGatewayIp = selectFallbackSoftApGatewayIp(ifaces);
-            if (!fallbackGatewayIp.isEmpty()) {
-                return new SoftApProbe(true, ssid, fallbackGatewayIp);
-            }
+        if (softApReportedEnabled && !fallbackGatewayIp.isEmpty()) {
+            return new SoftApProbe(true, ssid, fallbackGatewayIp);
         }
         return new SoftApProbe(false, "", "");
+    }
+
+    private static long remainingBudgetMs(long deadlineNs) {
+        return Math.max(0L, (deadlineNs - System.nanoTime()) / 1_000_000L);
+    }
+
+    private static long cappedTimeout(long preferredMs, long deadlineNs) {
+        long remaining = remainingBudgetMs(deadlineNs);
+        if (remaining < MIN_CMD_TIMEOUT_MS) return 0L;
+        return Math.min(preferredMs, remaining);
     }
 
     private ShellCommand.Result runSafe(long timeoutMs, String... cmd) {

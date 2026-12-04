@@ -56,6 +56,9 @@ import {
 
 const $ = (id) => document.getElementById(id);
 
+const NOTIF_BURST_WINDOW_MS = 1500;
+const NOTIF_BURST_MAX = 3;
+
 export class OpalCompanionController {
   constructor(app) {
     this.app = app;
@@ -77,6 +80,7 @@ export class OpalCompanionController {
     this.pingTimer = null;
     this.pingSeq = 1n;
     this.autoConnectAttempted = false;
+    this.recentNativeNotifTimes = [];
 
     // BLE Nearby devices
     this.bleSupported = false;
@@ -155,8 +159,8 @@ export class OpalCompanionController {
     // BLE Nearby refresh
     $('refreshBleBtn')?.addEventListener('click', () => void this.refreshBleNearby(true));
 
-    // Tauri desktop event listeners (Call HUD actions + deep links + tray commands)
-    if (this.desktop.enabled) {
+    // Tauri desktop event listeners (main window only: Call HUD actions + deep links + tray commands)
+    if (this.desktop.enabled && this.app.sessionRole !== 'standalone_app') {
       this.desktop.listenEvent('opaldesk:call-hud-action', (payload) => {
         if (payload && typeof payload === 'object') {
           this.handleCallHudAction(payload);
@@ -178,8 +182,9 @@ export class OpalCompanionController {
   }
 
   async initialize() {
+    if (this.app.sessionRole === 'standalone_app') return;
     this.renderCompanionHub();
-    if (this.desktop.enabled && this.app.sessionRole !== 'standalone_app') {
+    if (this.desktop.enabled) {
       void this.refreshBleNearby(false);
       // Register zero-admin HKCU opaldesk:// protocol silently on first start
       void this.desktop.registerUrlProtocol().catch(() => {});
@@ -208,6 +213,16 @@ export class OpalCompanionController {
       }
     }
     return false;
+  }
+
+  getControlBufferedAmount() {
+    if (this.app.authenticated && this.app.ws && this.app.ws.readyState === WebSocket.OPEN) {
+      return Number(this.app.ws.bufferedAmount || 0);
+    }
+    if (this.isCompanionOnline && this.ws) {
+      return Number(this.ws.bufferedAmount || 0);
+    }
+    return 0;
   }
 
   hasControlChannel() {
@@ -382,6 +397,7 @@ export class OpalCompanionController {
     this.authenticated = false;
     if (!this.app.authenticated) {
       this.app.fileBrowserClient?.reset(t('companion.resetDisconnected'));
+      this.app.fileBrowser?.clearSessionCaches?.();
       this.clearCompanionState();
     }
     this.renderCompanionHub();
@@ -427,9 +443,11 @@ export class OpalCompanionController {
         this.handleDeviceState(decodeDeviceState(frame.payload));
         break;
       case TYPE_CLIPBOARD_PUSH: {
-        const clip = decodeClipboardPush(frame.payload, frame.flags);
-        if (!clip.isImage && clip.text) {
-          navigator.clipboard?.writeText(clip.text).catch(() => {});
+        try {
+          const clip = decodeClipboardPush(frame.payload, frame.flags);
+          void this._syncRemoteClipboardInBackground(clip);
+        } catch {
+          // Ignore malformed clipboard payload
         }
         break;
       }
@@ -449,6 +467,38 @@ export class OpalCompanionController {
     }
   }
 
+  async _syncRemoteClipboardInBackground(clip) {
+    if (!clip) return;
+    if (clip.isImage && clip.pngData && clip.pngData.byteLength > 0) {
+      if (this.desktop.enabled && typeof this.desktop.writeClipboardImagePng === 'function') {
+        const ok = await this.desktop.writeClipboardImagePng(clip.pngData);
+        if (ok) return;
+      }
+      if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+        const blob = new Blob([clip.pngData], { type: 'image/png' });
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]).catch(() => {});
+      }
+      return;
+    }
+    if (!clip.isImage && clip.text) {
+      if (this.desktop.enabled && typeof this.desktop.writeClipboardText === 'function') {
+        const ok = await this.desktop.writeClipboardText(clip.text);
+        if (ok) return;
+      }
+      await navigator.clipboard?.writeText(clip.text).catch(() => {});
+    }
+  }
+
+  _consumeNativeNotifBudget() {
+    const now = Date.now();
+    this.recentNativeNotifTimes = this.recentNativeNotifTimes.filter((ts) => (now - ts) < NOTIF_BURST_WINDOW_MS);
+    if (this.recentNativeNotifTimes.length >= NOTIF_BURST_MAX) {
+      return false;
+    }
+    this.recentNativeNotifTimes.push(now);
+    return true;
+  }
+
   // ==================== SHARED DOWNLINK HANDLERS (DESKTOP CAST + COMPANION) ====================
 
   handleDeviceState(state) {
@@ -465,8 +515,9 @@ export class OpalCompanionController {
       return;
     }
     const { added } = this.notifications.applyEvent(evt);
-    if (evt.action === 'posted' && added.length > 0 && this.desktop.enabled) {
-      for (const item of added.slice(0, 3)) {
+    if (evt.action === 'posted' && added.length > 0 && this.desktop.enabled && this.app.sessionRole !== 'standalone_app') {
+      for (const item of added.slice(0, NOTIF_BURST_MAX)) {
+        if (!this._consumeNativeNotifBudget()) break;
         void this.desktop.sendNativeNotification({
           title: item.title || item.appLabel || t('companion.nativeNotifTitle'),
           body: item.otpCode ? t('companion.nativeNotifOtpBody', { code: item.otpCode, text: item.text }) : item.text,
@@ -777,7 +828,7 @@ export class OpalCompanionController {
   }
 
   _syncTrayStatus() {
-    if (!this.desktop.enabled) return;
+    if (!this.desktop.enabled || this.app.sessionRole === 'standalone_app') return;
     void this.desktop.updateTrayStatus({
       connected: this.hasControlChannel(),
       deviceName: this.activePeerName,

@@ -113,19 +113,31 @@ fun DesktopDockOrbHost(
     dexSettingsRunning: Boolean = false,
     dexSettingsActive: Boolean = false,
     onToggleDexSettings: () -> Unit = {},
+    topBarVisible: Boolean = false,
+    topBarDp: Float = CompositorGeometry.TOP_BAR_DP,
 ) {
     val ctx = LocalContext.current
     val density = LocalDensity.current
     val dockCustom by remember(ctx) { DockCustomizationStore.observe(ctx) }.collectAsState()
 
     if (!dockCustom.orbMode) {
-        val dockAlignment = when (dockCustom.position) {
+        val effectivePos = DockCustomizationStore.resolveEffectivePosition(
+            position = dockCustom.position,
+            orbMode = false,
+            topBarVisible = topBarVisible,
+        )
+        val dockAlignment = when (effectivePos) {
             DockPosition.BOTTOM -> Alignment.BottomCenter
             DockPosition.TOP -> Alignment.TopCenter
             DockPosition.LEFT -> Alignment.CenterStart
             DockPosition.RIGHT -> Alignment.CenterEnd
         }
-        val topSafePad = if (dockCustom.position == DockPosition.TOP) CompositorGeometry.TOP_BAR_DP.dp else 0.dp
+        // Keep edge-docked LEFT/RIGHT bars and any TOP bar cleanly below an active Top Menu Bar
+        val topSafePad = if (topBarDp > 0f && (effectivePos == DockPosition.TOP || effectivePos.isVertical)) {
+            topBarDp.dp
+        } else {
+            0.dp
+        }
         Box(
             modifier = modifier
                 .fillMaxSize()
@@ -160,6 +172,7 @@ fun DesktopDockOrbHost(
                 onShowDesktopToggle = onShowDesktopToggle,
                 onLaunchOrToggleApp = onLaunchOrToggleApp,
                 onContextApp = onContextApp,
+                topBarVisible = topBarVisible,
             )
         }
         return
@@ -169,7 +182,7 @@ fun DesktopDockOrbHost(
     val haloPadPx = with(density) { ORB_HALO_PAD_DP.dp.toPx() }
     val containerSizePx = orbSizePx + haloPadPx * 2f
     val edgeMarginPx = with(density) { 10.dp.toPx() }
-    val topBoundPx = with(density) { (CompositorGeometry.TOP_BAR_DP + 10f).dp.toPx() } - haloPadPx
+    val topBoundPx = with(density) { (topBarDp.coerceAtLeast(0f) + 10f).dp.toPx() } - haloPadPx
     val bottomBoundPx = (canvasH.toFloat() - orbSizePx - edgeMarginPx - haloPadPx).coerceAtLeast(topBoundPx)
     val leftEdgePx = edgeMarginPx - haloPadPx
     val rightEdgePx = (canvasW.toFloat() - orbSizePx - edgeMarginPx - haloPadPx).coerceAtLeast(leftEdgePx)
@@ -189,7 +202,7 @@ fun DesktopDockOrbHost(
     var rawOrbX by remember { mutableFloatStateOf(targetInitialX) }
     var rawOrbY by remember { mutableFloatStateOf(targetInitialY) }
 
-    LaunchedEffect(canvasW, canvasH, dockCustom.orbDockedRight, dockCustom.orbVerticalFraction, isDraggingOrb) {
+    LaunchedEffect(canvasW, canvasH, topBarDp, dockCustom.orbDockedRight, dockCustom.orbVerticalFraction, isDraggingOrb) {
         if (!isDraggingOrb && canvasW > 0 && canvasH > 0) {
             rawOrbX = if (dockCustom.orbDockedRight) rightEdgePx else leftEdgePx
             rawOrbY = topBoundPx + (bottomBoundPx - topBoundPx) * dockCustom.orbVerticalFraction.coerceIn(0.05f, 0.95f)

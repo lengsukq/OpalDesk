@@ -377,6 +377,38 @@ public enum PasteboardFileExtractor {
         )
     }
 
+    /// Dedicated temporary directory for Finder Services materialized images/text so they can be
+    /// tracked and swept cleanly without touching unrelated files in `$TMPDIR`.
+    public static var defaultFinderServicesTempDirectory: URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("OpalDeskFinderServices", isDirectory: true)
+    }
+
+    /// Sweeps stale materialized Finder Services payloads from `directory` and legacy `$TMPDIR`
+    /// (`OpalDesk-Image-*.png`, `OpalDesk-Text-*.txt`) on startup or shutdown.
+    public static func sweepStaleMaterializedTempFiles(
+        in directory: URL = defaultFinderServicesTempDirectory,
+        legacyTempDirectory: URL = FileManager.default.temporaryDirectory
+    ) {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: directory.path) {
+            try? fm.removeItem(at: directory)
+        }
+        guard let legacyEntries = try? fm.contentsOfDirectory(
+            at: legacyTempDirectory,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: []
+        ) else { return }
+        for entry in legacyEntries {
+            let name = entry.lastPathComponent
+            if (name.hasPrefix("OpalDesk-Image-") && name.hasSuffix(".png"))
+                || (name.hasPrefix("OpalDesk-Text-") && name.hasSuffix(".txt"))
+            {
+                try? fm.removeItem(at: entry)
+            }
+        }
+    }
+
     /// Materializes an image or plain-text pasteboard payload to a temporary local file for transfer.
     public static func materializePayload(
         from inspection: PasteboardFileInspection,

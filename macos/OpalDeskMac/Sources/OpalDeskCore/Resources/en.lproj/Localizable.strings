@@ -53,6 +53,8 @@
 "menu.reload_dpi" = "Reload Current App DPI";
 "menu.screen_on" = "Wake Host Screen";
 "menu.screen_off" = "Host Screen Off";
+"menu.enter_fullscreen" = "Enter Full Screen";
+"menu.exit_fullscreen" = "Exit Full Screen";
 "menu.unmute" = "Unmute Audio";
 "menu.mute" = "Mute Audio";
 "menu.toggle_mode" = "Toggle DeX / Mirror";
@@ -305,6 +307,10 @@
 "display.cursor.single" = "Single Cursor";
 "display.cursor.local" = "Mac Cursor";
 "display.cursor.help" = "Hide Mac cursor over canvas to avoid duplicate pointers";
+"display.window_fullscreen_short" = "Full Screen";
+"display.window_exit_fullscreen_short" = "Exit Full Screen";
+"display.window_fullscreen_help" = "Enter native fullscreen and fill this display (⌃⌘F)";
+"display.window_exit_fullscreen_help" = "Exit fullscreen and restore window size (⌃⌘F)";
 "display.disconnect" = "Disconnect";
 "display.disconnect_help" = "Disconnect and return to Console (⌘⇧W)";
 "display.quit" = "Quit";

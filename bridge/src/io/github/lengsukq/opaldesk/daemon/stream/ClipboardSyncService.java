@@ -28,7 +28,10 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class ClipboardSyncService {
     public static final String DEFAULT_CLIPBOARD_IMAGE_DIR = "/sdcard/Pictures/OpalDesk";
+    static final String TEMP_PASTE_LABEL = "OpalDeskPasteTmp";
     private static final long CLIPBOARD_POLL_INTERVAL_MS = 750L;
+    private static final long PASTE_SETTLE_BEFORE_KEY_MS = 30L;
+    private static final long PASTE_SETTLE_AFTER_KEY_MS = 65L;
     private static final int MAX_CACHED_CLIP_IMAGES = 20;
 
     public interface ClipboardHost {
@@ -37,12 +40,69 @@ public final class ClipboardSyncService {
         void triggerPasteKey();
     }
 
+    static final class ClipboardSnapshot {
+        final Object rawClip;
+        final String plainText;
+        final String imageUri;
+        final boolean isTempPasteClip;
+
+        ClipboardSnapshot(Object rawClip, String plainText, String imageUri, boolean isTempPasteClip) {
+            this.rawClip = rawClip;
+            this.plainText = plainText;
+            this.imageUri = imageUri;
+            this.isTempPasteClip = isTempPasteClip;
+        }
+    }
+
+    interface ClipboardBackend {
+        ClipboardSnapshot capturePrimaryClip();
+        void setPlainText(String label, String text);
+        void restorePrimaryClip(ClipboardSnapshot snapshot);
+        void sleepMs(long millis);
+    }
+
+    private static final ClipboardBackend DEFAULT_BACKEND = new ClipboardBackend() {
+        @Override
+        public ClipboardSnapshot capturePrimaryClip() {
+            ClipData clip = AndroidServices.getPrimaryClip();
+            if (clip == null || clip.getItemCount() <= 0) return null;
+            ClipDescription desc = clip.getDescription();
+            boolean isTemp = desc != null && desc.getLabel() != null
+                    && TEMP_PASTE_LABEL.contentEquals(desc.getLabel());
+            ClipData.Item item = clip.getItemAt(0);
+            String text = (item != null && item.getText() != null) ? item.getText().toString() : null;
+            String uri = (item != null && item.getUri() != null) ? item.getUri().toString() : null;
+            return new ClipboardSnapshot(clip, text, uri, isTemp);
+        }
+
+        @Override
+        public void setPlainText(String label, String text) {
+            AndroidServices.setPrimaryClip(ClipData.newPlainText(label, text));
+        }
+
+        @Override
+        public void restorePrimaryClip(ClipboardSnapshot snapshot) {
+            if (snapshot != null && snapshot.rawClip instanceof ClipData) {
+                AndroidServices.setPrimaryClip((ClipData) snapshot.rawClip);
+            }
+        }
+
+        @Override
+        public void sleepMs(long millis) {
+            if (millis > 0L) {
+                SystemClock.sleep(millis);
+            }
+        }
+    };
+
     private final ClipboardHost host;
     private final File clipboardImageDir;
     private final boolean enablePolling;
+    private final ClipboardBackend backend;
     private final Object clipboardLock = new Object();
 
     private volatile boolean polling = false;
+    private volatile boolean pasteInProgress = false;
     private Thread pollThread;
     private String lastKnownText = "";
     private String lastKnownImageHash = "";
@@ -50,14 +110,20 @@ public final class ClipboardSyncService {
     private final AtomicLong clipboardSeq = new AtomicLong(1L);
 
     public ClipboardSyncService(ClipboardHost host) {
-        this(host, new File(DEFAULT_CLIPBOARD_IMAGE_DIR), true);
+        this(host, new File(DEFAULT_CLIPBOARD_IMAGE_DIR), true, DEFAULT_BACKEND);
     }
 
     public ClipboardSyncService(ClipboardHost host, File clipboardImageDir, boolean enablePolling) {
+        this(host, clipboardImageDir, enablePolling, DEFAULT_BACKEND);
+    }
+
+    ClipboardSyncService(
+            ClipboardHost host, File clipboardImageDir, boolean enablePolling, ClipboardBackend backend) {
         this.host = host;
         this.clipboardImageDir = (clipboardImageDir != null)
                 ? clipboardImageDir : new File(DEFAULT_CLIPBOARD_IMAGE_DIR);
         this.enablePolling = enablePolling;
+        this.backend = (backend != null) ? backend : DEFAULT_BACKEND;
     }
 
     public void onSessionStarted() {
@@ -73,16 +139,45 @@ public final class ClipboardSyncService {
     public void handleText(OpalCastProtocol.TextEventMsg msg) {
         if (msg == null) return;
         String text = (msg.text != null) ? msg.text : "";
+        boolean commitPaste = (msg.mode == OpalCastProtocol.TEXT_MODE_COMMIT_PASTE && !text.isEmpty() && host != null);
+        if (!commitPaste) {
+            synchronized (clipboardLock) {
+                lastKnownText = text;
+                if (msg.seq > clipboardSeq.get()) {
+                    clipboardSeq.set(msg.seq);
+                }
+                backend.setPlainText("OpalDesk", text);
+            }
+            return;
+        }
+
+        ClipboardSnapshot prior;
         synchronized (clipboardLock) {
+            pasteInProgress = true;
+            prior = backend.capturePrimaryClip();
             lastKnownText = text;
             if (msg.seq > clipboardSeq.get()) {
                 clipboardSeq.set(msg.seq);
             }
-            AndroidServices.setPrimaryClip(ClipData.newPlainText("OpalDesk", text));
+            backend.setPlainText(TEMP_PASTE_LABEL, text);
         }
-        if (msg.mode == OpalCastProtocol.TEXT_MODE_COMMIT_PASTE && !text.isEmpty() && host != null) {
-            SystemClock.sleep(30L);
+        try {
+            backend.sleepMs(PASTE_SETTLE_BEFORE_KEY_MS);
             host.triggerPasteKey();
+            backend.sleepMs(PASTE_SETTLE_AFTER_KEY_MS);
+        } finally {
+            synchronized (clipboardLock) {
+                if (prior != null && !prior.isTempPasteClip) {
+                    backend.restorePrimaryClip(prior);
+                    if (prior.plainText != null) {
+                        lastKnownText = prior.plainText;
+                    }
+                    if (prior.imageUri != null) {
+                        lastKnownImageUri = prior.imageUri;
+                    }
+                }
+                pasteInProgress = false;
+            }
         }
     }
 
@@ -218,8 +313,14 @@ public final class ClipboardSyncService {
     }
 
     private boolean pollAndroidClipboardOnce() {
+        if (pasteInProgress) return false;
         ClipData clip = AndroidServices.getPrimaryClip();
         if (clip == null || clip.getItemCount() <= 0) return false;
+        ClipDescription clipDesc = clip.getDescription();
+        if (clipDesc != null && clipDesc.getLabel() != null
+                && TEMP_PASTE_LABEL.contentEquals(clipDesc.getLabel())) {
+            return false;
+        }
         ClipData.Item item = clip.getItemAt(0);
         if (item == null) return false;
 

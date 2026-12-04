@@ -191,6 +191,9 @@ internal fun BridgeClient.injectWindowMotionOnewayImpl(
     xs: FloatArray,
     ys: FloatArray,
     pressures: FloatArray,
+    motionFlags: Int = 0,
+    touchMajors: FloatArray? = null,
+    touchMinors: FloatArray? = null,
 ) {
     inputExec.execute {
         val svc = getService() ?: return@execute
@@ -217,6 +220,13 @@ internal fun BridgeClient.injectWindowMotionOnewayImpl(
                     d.writeFloat(xs[i])
                     d.writeFloat(ys[i])
                     d.writeFloat(pressures[i])
+                }
+                d.writeInt(motionFlags)
+                for (i in 0 until count) {
+                    val major = if (touchMajors != null && i < touchMajors.size) touchMajors[i] else 0f
+                    val minor = if (touchMinors != null && i < touchMinors.size) touchMinors[i] else 0f
+                    d.writeFloat(major)
+                    d.writeFloat(minor)
                 }
             },
             readReply = { Unit },
@@ -280,6 +290,7 @@ internal fun BridgeClient.updateCompositorConfigAsyncImpl(
     canvasH: Int,
     canvasDpi: Int,
     dockInsetDp: Int = -1,
+    topBarInsetDp: Int = -1,
 ) {
     ioExec.execute {
         val svc = getService() ?: return@execute
@@ -294,6 +305,7 @@ internal fun BridgeClient.updateCompositorConfigAsyncImpl(
                 d.writeInt(canvasH)
                 d.writeInt(canvasDpi)
                 d.writeInt(dockInsetDp)
+                d.writeInt(topBarInsetDp)
             },
         ) { it.readInt() }
         refreshStatus()
@@ -319,9 +331,22 @@ internal fun BridgeClient.restoreSavedLayoutAsyncImpl(
     canvasW: Int,
     canvasH: Int,
     onDone: ((Int) -> Unit)?,
+) = restoreLayoutWindowsAsync(
+    windows = profile.savedLayout,
+    canvasW = canvasW,
+    canvasH = canvasH,
+    forceSyncBounds = false,
+    onDone = onDone,
+)
+
+internal fun BridgeClient.restoreLayoutWindowsAsync(
+    windows: List<io.github.lengsukq.opaldesk.prefs.SavedLayoutWindow>,
+    canvasW: Int,
+    canvasH: Int,
+    forceSyncBounds: Boolean = true,
+    onDone: ((Int) -> Unit)? = null,
 ) {
-    val layout = profile.savedLayout
-    if (layout.isEmpty()) {
+    if (windows.isEmpty()) {
         if (onDone != null) mainHandler.post { onDone(0) }
         return
     }
@@ -329,7 +354,7 @@ internal fun BridgeClient.restoreSavedLayoutAsyncImpl(
         val w = canvasW.coerceAtLeast(360).toFloat()
         val h = canvasH.coerceAtLeast(360).toFloat()
         var restored = 0
-        for (entry in layout.sortedBy { it.zOrder }) {
+        for (entry in windows.sortedBy { it.zOrder }) {
             val l = (entry.leftRatio * w).toInt()
             val t = (entry.topRatio * h).toInt()
             val r = (entry.rightRatio * w).toInt()
@@ -337,7 +362,7 @@ internal fun BridgeClient.restoreSavedLayoutAsyncImpl(
             val winId = openWindow(entry.pkg, entry.activityClass, entry.profileCode, l, t, r, b, entry.userId)
             if (winId > 0) {
                 restored++
-                if (entry.presentation != BridgeProtocol.Presentation.FLOATING) {
+                if (forceSyncBounds || entry.presentation != BridgeProtocol.Presentation.FLOATING) {
                     updateWindowFrameAsync(winId, l, t, r, b, entry.presentation)
                 }
                 if (entry.minimized) {

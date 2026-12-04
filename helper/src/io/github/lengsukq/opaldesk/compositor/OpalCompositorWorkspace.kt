@@ -219,6 +219,7 @@ private fun BoxWithConstraintsScope.WorkspaceCanvasContent(
     val extDisplay by io.github.lengsukq.opaldesk.BridgeService.externalDisplayFlow.collectAsState()
     val extSession by ExternalTrackpadBridge.sessionFlow.collectAsState()
     val dockVisible by AppPrefs.dockVisibleFlow.collectAsState()
+    val topBarVisible by AppPrefs.topBarVisibleFlow.collectAsState()
     val dockScale by AppPrefs.dockScaleFlow.collectAsState()
     val dockCustom by remember(ctx) { DockCustomizationStore.observe(ctx) }.collectAsState()
     val profileState by io.github.lengsukq.opaldesk.prefs.ProfileConfigStore.stateFlow.collectAsState()
@@ -235,7 +236,12 @@ private fun BoxWithConstraintsScope.WorkspaceCanvasContent(
     val isCompactWidth = maxWidth < 600.dp
     val densityVal = density.density
     val dpiInt = (densityVal * 160f).roundToInt().coerceIn(120, 560)
-    val effectiveDockInsetDp = DockAppearancePolicy.computeEffectiveDockInsetDp(
+    val effectiveDockPos = DockCustomizationStore.resolveEffectivePosition(
+        position = dockCustom.position,
+        orbMode = dockCustom.orbMode,
+        topBarVisible = topBarVisible,
+    )
+    val dockEdgeInsets = DockAppearancePolicy.computeEdgeInsetsDp(
         visible = dockVisible,
         scale = dockScale,
         isCompactWidth = isCompactWidth,
@@ -243,11 +249,16 @@ private fun BoxWithConstraintsScope.WorkspaceCanvasContent(
         floatingStyle = dockCustom.floatingStyle,
         autoHide = dockCustom.autoHide,
         orbMode = dockCustom.orbMode,
-        position = dockCustom.position,
+        position = effectiveDockPos,
     )
-    val usableHeightDp = (maxHeight - (CompositorGeometry.TOP_BAR_DP + effectiveDockInsetDp + 24f).dp)
+    val effectiveDockInsetDp = dockEdgeInsets.bottom
+    val effectiveTopBarDp = TopMenuBarPolicy.resolveEffectiveTopBarDp(topBarVisible)
+    val effectiveTopWorkInsetDp = effectiveTopBarDp + dockEdgeInsets.top
+    val usableHeightDp = (maxHeight - (effectiveTopWorkInsetDp + effectiveDockInsetDp + 24f).dp)
         .coerceAtLeast(180.dp)
     val shortcutRowsPerCol = (usableHeightDp.value / 88f).toInt().coerceIn(3, 8)
+    val activeSlot = profileState.activeSavedSlot
+    val activeSlotLabel = "${activeSlot.id + 1} · ${activeSlot.name}"
     val fullscreenWin = scene.visibleWindows.firstOrNull { it.isFullscreen }
     val activeDisplayMetrics = remember(isExternalMonitor, remote.connected, remote.fpsX100, extSession.refreshRateHz, extDisplay, status.targetFps, canvasW, canvasH) {
         val hostDisp = runCatching { ctx.display }.getOrNull()
@@ -272,22 +283,51 @@ private fun BoxWithConstraintsScope.WorkspaceCanvasContent(
         else -> ctx.getString(R.string.workspace_canvas_label, canvasW, canvasH, activeDisplayMetrics.first)
     }
 
-    val currentTarget = remember(isExternalMonitor, remote.connected, remote.peerName, externalMonitorSummary, canvasW, canvasH) {
+    val currentTarget = remember(
+        isExternalMonitor,
+        remote.connected,
+        remote.peerName,
+        externalMonitorSummary,
+        extDisplay?.name,
+        extDisplay?.width,
+        extDisplay?.height,
+        extDisplay?.nativeWidth,
+        extDisplay?.nativeHeight,
+        canvasW,
+        canvasH,
+    ) {
+        val extName = if (isExternalMonitor && !remote.connected) {
+            extDisplay?.name?.takeIf { it.isNotBlank() }
+                ?: externalMonitorSummary.substringBefore("·").trim()
+        } else {
+            ""
+        }
         io.github.lengsukq.opaldesk.prefs.ProfileConfigStore.resolveDisplayTarget(
             isExternalMonitor = isExternalMonitor,
             remoteConnected = remote.connected,
             remotePeerName = remote.peerName,
-            externalDisplayName = if (isExternalMonitor && !remote.connected) externalMonitorSummary.substringBefore("·").trim() else "",
-            externalWidth = if (isExternalMonitor && !remote.connected) canvasW else 0,
-            externalHeight = if (isExternalMonitor && !remote.connected) canvasH else 0,
+            externalDisplayName = extName,
+            externalWidth = if (isExternalMonitor && !remote.connected) (extDisplay?.width ?: canvasW) else 0,
+            externalHeight = if (isExternalMonitor && !remote.connected) (extDisplay?.height ?: canvasH) else 0,
+            externalNativeWidth = if (isExternalMonitor && !remote.connected) (extDisplay?.nativeWidth ?: 0) else 0,
+            externalNativeHeight = if (isExternalMonitor && !remote.connected) (extDisplay?.nativeHeight ?: 0) else 0,
         )
     }
 
     // Automatically select & sync the matching profile slot for the active display / cast receiver
     LaunchedEffect(status.connected, currentTarget.key, profileState.autoMatchTargetSlot) {
         if (status.connected && profileState.autoMatchTargetSlot) {
+            val prevNative1To1 = io.github.lengsukq.opaldesk.prefs.ProfileConfigStore.workingConfig.externalNative1To1
             val (matched, changed) = io.github.lengsukq.opaldesk.prefs.ProfileConfigStore.autoSelectSlotForTarget(ctx, currentTarget)
             if (changed) {
+                BridgeClient.applySlotResolutionForCurrentOutput(
+                    slot = matched,
+                    ext = extDisplay,
+                    remote = remote,
+                    previousNative1To1Active = prevNative1To1,
+                    restoreNativeIfUnset = false,
+                    reason = "workspace_auto_match",
+                )
                 BridgeClient.syncProfileToDaemonAsync(matched) {
                     Toast.makeText(ctx, ctx.getString(R.string.workspace_auto_slot_toast, matched.id + 1, matched.name), Toast.LENGTH_SHORT).show()
                 }
@@ -295,14 +335,15 @@ private fun BoxWithConstraintsScope.WorkspaceCanvasContent(
         }
     }
 
-    // Sync physical canvas dimensions & effective DPI with daemon compositor
-    LaunchedEffect(status.connected, canvasW, canvasH, dpiInt, effectiveDockInsetDp) {
+    // Sync physical canvas dimensions, effective DPI & dynamic top/bottom insets with daemon compositor
+    LaunchedEffect(status.connected, canvasW, canvasH, dpiInt, effectiveDockInsetDp, effectiveTopWorkInsetDp) {
         if (status.connected && canvasW >= 360 && canvasH >= 360) {
             BridgeClient.updateCompositorConfigAsync(
                 canvasW = canvasW,
                 canvasH = canvasH,
                 canvasDpi = dpiInt,
                 dockInsetDp = effectiveDockInsetDp.roundToInt(),
+                topBarInsetDp = effectiveTopWorkInsetDp.roundToInt(),
             )
             val activeSlot = io.github.lengsukq.opaldesk.prefs.ProfileConfigStore.stateFlow.value.activeSavedSlot
             if (!ui.autoRestoredOnce && activeSlot.autoRestoreLayout && scene.windows.isEmpty() && activeSlot.savedLayout.isNotEmpty()) {
@@ -312,7 +353,17 @@ private fun BoxWithConstraintsScope.WorkspaceCanvasContent(
         }
     }
 
-    DockShortcutDragHost(ui, densityVal, enabled = dockVisible && fullscreenWin == null, desktopEnabled = fullscreenWin == null) {
+    DockShortcutDragHost(
+        ui = ui,
+        density = densityVal,
+        enabled = dockVisible && fullscreenWin == null,
+        desktopEnabled = fullscreenWin == null,
+        canvasW = canvasW,
+        canvasH = canvasH,
+        dockPosition = effectiveDockPos,
+        topBarDp = effectiveTopBarDp,
+        windows = scene.windows,
+    ) {
     WorkspaceWindowLayer(
         ui = ui,
         trayInfo = trayInfo,
@@ -321,6 +372,10 @@ private fun BoxWithConstraintsScope.WorkspaceCanvasContent(
         canvasH = canvasH,
         isCompactWidth = isCompactWidth,
         effectiveDockInsetDp = effectiveDockInsetDp,
+        topBarVisible = topBarVisible,
+        effectiveTopBarDp = effectiveTopBarDp,
+        effectiveTopWorkInsetDp = effectiveTopWorkInsetDp,
+        activeSlotLabel = activeSlotLabel,
         shortcutRowsPerCol = shortcutRowsPerCol,
         fullscreenWin = fullscreenWin,
         isExternalMonitor = isExternalMonitor,
@@ -340,6 +395,7 @@ private fun BoxWithConstraintsScope.WorkspaceCanvasContent(
         canvasH = canvasH,
         densityVal = densityVal,
         effectiveDockInsetDp = effectiveDockInsetDp,
+        effectiveTopBarDp = effectiveTopBarDp,
         canControlPhoneTrackpad = canControlPhoneTrackpad,
         onPickCustomWallpaper = onPickCustomWallpaper,
         onOpenConsole = onOpenConsole,
@@ -354,6 +410,9 @@ private fun BoxWithConstraintsScope.WorkspaceCanvasContent(
         isCompactWidth = isCompactWidth,
         densityVal = densityVal,
         effectiveDockInsetDp = effectiveDockInsetDp,
+        topBarVisible = topBarVisible,
+        effectiveTopBarDp = effectiveTopBarDp,
+        effectiveTopWorkInsetDp = effectiveTopWorkInsetDp,
         displaySummary = displaySummary,
         actualRefreshHz = activeDisplayMetrics.first,
         maxSupportedRefreshHz = activeDisplayMetrics.second,
@@ -376,6 +435,8 @@ private fun BoxWithConstraintsScope.WorkspaceCanvasContent(
             canvasH = canvasH,
             densityVal = densityVal,
             effectiveDockInsetDp = effectiveDockInsetDp,
+            effectiveTopBarDp = effectiveTopBarDp,
+            effectiveTopWorkInsetDp = effectiveTopWorkInsetDp,
             isExternalMonitor = isExternalMonitor,
             canControlPhoneTrackpad = canControlPhoneTrackpad,
             onPickCustomWallpaper = onPickCustomWallpaper,
@@ -393,6 +454,8 @@ private fun WorkspaceSpotlightHost(
     canvasH: Int,
     densityVal: Float,
     effectiveDockInsetDp: Float,
+    effectiveTopBarDp: Float,
+    effectiveTopWorkInsetDp: Float,
     isExternalMonitor: Boolean,
     canControlPhoneTrackpad: Boolean,
     onPickCustomWallpaper: () -> Unit,
@@ -414,13 +477,12 @@ private fun WorkspaceSpotlightHost(
     val themeMode by AppPrefs.themeModeFlow.collectAsState()
     val externalUiScale by AppPrefs.externalUiScaleFlow.collectAsState()
     val dockVisible by AppPrefs.dockVisibleFlow.collectAsState()
+    val topBarVisible by AppPrefs.topBarVisibleFlow.collectAsState()
     val globalShortcutsEnabled by AppPrefs.globalShortcutsEnabledFlow.collectAsState()
     val disabledShortcutIds by AppPrefs.disabledShortcutIdsFlow.collectAsState()
     val dexImeDisplayMode by AppPrefs.dexImeDisplayModeFlow.collectAsState()
     val dexLockedImeId by AppPrefs.dexLockedImeIdFlow.collectAsState()
     val autoBridgeImeOnCast by AppPrefs.autoBridgeImeOnCastFlow.collectAsState()
-    val autoCustomResEnabled by AppPrefs.autoCustomResolutionEnabledFlow.collectAsState()
-    val defaultCustomRes by AppPrefs.defaultCustomResolutionFlow.collectAsState()
     val audioRouteMode by AppPrefs.audioRouteModeFlow.collectAsState()
     val usbTetherEnabled by AppPrefs.usbTetherCastEnabledFlow.collectAsState()
     val trackpadSens by AppPrefs.trackpadSensitivityFlow.collectAsState()
@@ -443,8 +505,6 @@ private fun WorkspaceSpotlightHost(
         imeState = imeState,
         themeMode = themeMode,
         externalUiScale = externalUiScale,
-        autoCustomResEnabled = autoCustomResEnabled,
-        defaultCustomRes = defaultCustomRes,
         trackpadSens = trackpadSens,
         dexImeDisplayMode = dexImeDisplayMode,
         dexLockedImeId = dexLockedImeId,
@@ -462,6 +522,7 @@ private fun WorkspaceSpotlightHost(
         isExternalMonitor = isExternalMonitor,
         isDarkTheme = isCurrentlyDark,
         dockVisible = dockVisible,
+        topBarVisible = topBarVisible,
         hostScreenOff = status.hostScreenOff,
         canControlPhoneTrackpad = canControlPhoneTrackpad,
         phoneTrackpadVisible = phoneTrackpadVisible,
@@ -503,7 +564,12 @@ private fun WorkspaceSpotlightHost(
     }
     val drag = remember { io.github.lengsukq.opaldesk.ui.SpotlightDragController() }
     val dockConfig by remember(ctx) { DockCustomizationStore.observe(ctx) }.collectAsState()
-    val dockBounds = if (dockVisible) SpotlightDropPolicy.dockBounds(canvasW.toFloat(), canvasH.toFloat(), maxOf(76f, effectiveDockInsetDp) * densityVal, dockConfig.position) else null
+    val effectiveDockPosition = DockCustomizationStore.resolveEffectivePosition(
+        position = dockConfig.position,
+        orbMode = dockConfig.orbMode,
+        topBarVisible = topBarVisible,
+    )
+    val dockBounds = if (dockVisible) SpotlightDropPolicy.dockBounds(canvasW.toFloat(), canvasH.toFloat(), maxOf(76f, effectiveDockInsetDp) * densityVal, effectiveDockPosition) else null
     val grid = ui.desktopDropGrid
     val isZh = ctx.resources.configuration.locales[0].language == "zh"
     var settling by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<io.github.lengsukq.opaldesk.ui.SpotlightDragItem?>(null) }
@@ -517,11 +583,11 @@ private fun WorkspaceSpotlightHost(
                 }
                 SpotlightDropTarget.DESKTOP -> if (grid != null) {
                     val (c,r) = grid.cellAt(item.position)
-                    io.github.lengsukq.opaldesk.widgets.DesktopPlacementStore.place(ctx,grid.slot,grid.cols,"app_\${item.appKey}",c,r)
+                    io.github.lengsukq.opaldesk.widgets.DesktopPlacementStore.place(ctx,grid.slot,grid.cols,io.github.lengsukq.opaldesk.widgets.DesktopGridShortcutItem.appPlacementKey(item.appKey),c,r)
                     if (item.appKey !in AppPrefs.getDesktopShortcuts(ctx)) AppPrefs.toggleDesktopShortcut(ctx,item.appKey)
                     settling = item
                 }
-                SpotlightDropTarget.NONE -> Unit
+                SpotlightDropTarget.TRASH, SpotlightDropTarget.NONE -> Unit
             }
         }
     }
@@ -586,9 +652,11 @@ private fun WorkspaceSpotlightHost(
                 canvasH = canvasH,
                 densityVal = densityVal,
                 effectiveDockInsetDp = effectiveDockInsetDp,
+                effectiveTopWorkInsetDp = effectiveTopWorkInsetDp,
                 isExternalMonitor = isExternalMonitor,
                 isCurrentlyDark = isCurrentlyDark,
                 dockVisible = dockVisible,
+                topBarVisible = topBarVisible,
                 phoneTrackpadVisible = phoneTrackpadVisible,
                 onPickCustomWallpaper = onPickCustomWallpaper,
                 onOpenConsole = onOpenConsole,
@@ -596,6 +664,7 @@ private fun WorkspaceSpotlightHost(
             )
         },
         onDismiss = { ui.dismissSpotlightLayer() },
+        extraTopInsetDp = effectiveTopBarDp,
         modifier = Modifier.zIndex(10_048f),
     )
     }

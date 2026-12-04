@@ -46,111 +46,117 @@ public final class SystemMediaPlayerBackend: NowPlayingBackend, @unchecked Senda
         let decodedCGImage: CGImage? = artworkData.flatMap(Self.decodeCGImage(from:))
         let artworkKey = state.artworkBase64
 
-        DispatchQueue.main.async { [mainState] in
-            MainActor.assumeIsolated {
-                let infoCenter = MPNowPlayingInfoCenter.default()
-                var info: [String: Any] = [:]
+        Self.runOnMain { [mainState] in
+            let infoCenter = MPNowPlayingInfoCenter.default()
+            var info: [String: Any] = [:]
 
-                if !state.title.isEmpty {
-                    info[MPMediaItemPropertyTitle] = state.title
-                }
-                if !state.artist.isEmpty {
-                    info[MPMediaItemPropertyArtist] = state.artist
-                } else if !state.appLabel.isEmpty {
-                    info[MPMediaItemPropertyArtist] = state.appLabel
-                }
-                if !state.album.isEmpty {
-                    info[MPMediaItemPropertyAlbumTitle] = state.album
-                }
-                if state.durationMs > 0 {
-                    info[MPMediaItemPropertyPlaybackDuration] = Double(state.durationMs) / 1000.0
-                }
-                if state.positionMs >= 0 {
-                    info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = Double(state.positionMs) / 1000.0
-                }
-                info[MPNowPlayingInfoPropertyPlaybackRate] = state.playing ? 1.0 : 0.0
-                info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
-
-                if !artworkKey.isEmpty {
-                    if mainState.cachedArtworkBase64 != artworkKey {
-                        mainState.cachedArtworkBase64 = artworkKey
-                        if let cgImage = decodedCGImage {
-                            let size = CGSize(width: cgImage.width, height: cgImage.height)
-                            mainState.cachedArtwork = MPMediaItemArtwork(boundsSize: size) { _ in
-                                NSImage(cgImage: cgImage, size: size)
-                            }
-                        } else {
-                            mainState.cachedArtwork = nil
-                        }
-                    }
-                    if let artwork = mainState.cachedArtwork {
-                        info[MPMediaItemPropertyArtwork] = artwork
-                    }
-                } else {
-                    mainState.cachedArtworkBase64 = ""
-                    mainState.cachedArtwork = nil
-                }
-
-                infoCenter.nowPlayingInfo = info
-                infoCenter.playbackState = state.playing ? .playing : .paused
+            if !state.title.isEmpty {
+                info[MPMediaItemPropertyTitle] = state.title
             }
+            if !state.artist.isEmpty {
+                info[MPMediaItemPropertyArtist] = state.artist
+            } else if !state.appLabel.isEmpty {
+                info[MPMediaItemPropertyArtist] = state.appLabel
+            }
+            if !state.album.isEmpty {
+                info[MPMediaItemPropertyAlbumTitle] = state.album
+            }
+            if state.durationMs > 0 {
+                info[MPMediaItemPropertyPlaybackDuration] = Double(state.durationMs) / 1000.0
+            }
+            if state.positionMs >= 0 {
+                info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = Double(state.positionMs) / 1000.0
+            }
+            info[MPNowPlayingInfoPropertyPlaybackRate] = state.playing ? 1.0 : 0.0
+            info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
+
+            if !artworkKey.isEmpty {
+                if mainState.cachedArtworkBase64 != artworkKey {
+                    mainState.cachedArtworkBase64 = artworkKey
+                    if let cgImage = decodedCGImage {
+                        let size = CGSize(width: cgImage.width, height: cgImage.height)
+                        mainState.cachedArtwork = MPMediaItemArtwork(boundsSize: size) { _ in
+                            NSImage(cgImage: cgImage, size: size)
+                        }
+                    } else {
+                        mainState.cachedArtwork = nil
+                    }
+                }
+                if let artwork = mainState.cachedArtwork {
+                    info[MPMediaItemPropertyArtwork] = artwork
+                }
+            } else {
+                mainState.cachedArtworkBase64 = ""
+                mainState.cachedArtwork = nil
+            }
+
+            infoCenter.nowPlayingInfo = info
+            infoCenter.playbackState = state.playing ? .playing : .paused
         }
     }
 
     public func clearNowPlaying() {
-        DispatchQueue.main.async { [mainState] in
-            MainActor.assumeIsolated {
-                mainState.cachedArtworkBase64 = ""
-                mainState.cachedArtwork = nil
-                let infoCenter = MPNowPlayingInfoCenter.default()
-                infoCenter.nowPlayingInfo = nil
-                infoCenter.playbackState = .stopped
-            }
+        Self.runOnMain { [mainState] in
+            mainState.cachedArtworkBase64 = ""
+            mainState.cachedArtwork = nil
+            let infoCenter = MPNowPlayingInfoCenter.default()
+            infoCenter.nowPlayingInfo = nil
+            infoCenter.playbackState = .stopped
         }
     }
 
     public func registerCommands(onAction: @escaping @Sendable (MediaActionPayload) -> Void) {
-        DispatchQueue.main.async { [mainState] in
-            MainActor.assumeIsolated {
-                Self.unregisterTokensLocked(mainState)
-                let center = MPRemoteCommandCenter.shared()
+        Self.runOnMain { [mainState] in
+            Self.unregisterTokensLocked(mainState)
+            let center = MPRemoteCommandCenter.shared()
 
-                @MainActor
-                func bind(_ command: MPRemoteCommand, payload: MediaActionPayload) {
-                    command.isEnabled = true
-                    let token = command.addTarget { _ in
-                        onAction(payload)
-                        return .success
-                    }
-                    mainState.commandTokens.append((command, token))
-                }
-
-                bind(center.playCommand, payload: .play())
-                bind(center.pauseCommand, payload: .pause())
-                bind(center.togglePlayPauseCommand, payload: .toggle())
-                bind(center.nextTrackCommand, payload: .next())
-                bind(center.previousTrackCommand, payload: .previous())
-                bind(center.stopCommand, payload: .stop())
-
-                let seekCommand = center.changePlaybackPositionCommand
-                seekCommand.isEnabled = true
-                let seekToken = seekCommand.addTarget { event in
-                    guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else {
-                        return .commandFailed
-                    }
-                    let ms = max(0, Int64((posEvent.positionTime * 1000.0).rounded()))
-                    onAction(.seek(positionMs: ms))
+            @MainActor
+            func bind(_ command: MPRemoteCommand, payload: MediaActionPayload) {
+                command.isEnabled = true
+                let token = command.addTarget { _ in
+                    onAction(payload)
                     return .success
                 }
-                mainState.commandTokens.append((seekCommand, seekToken))
+                mainState.commandTokens.append((command, token))
             }
+
+            bind(center.playCommand, payload: .play())
+            bind(center.pauseCommand, payload: .pause())
+            bind(center.togglePlayPauseCommand, payload: .toggle())
+            bind(center.nextTrackCommand, payload: .next())
+            bind(center.previousTrackCommand, payload: .previous())
+            bind(center.stopCommand, payload: .stop())
+
+            let seekCommand = center.changePlaybackPositionCommand
+            seekCommand.isEnabled = true
+            let seekToken = seekCommand.addTarget { event in
+                guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else {
+                    return .commandFailed
+                }
+                let ms = max(0, Int64((posEvent.positionTime * 1000.0).rounded()))
+                onAction(.seek(positionMs: ms))
+                return .success
+            }
+            mainState.commandTokens.append((seekCommand, seekToken))
         }
     }
 
     public func unregisterCommands() {
-        DispatchQueue.main.async { [mainState] in
+        Self.runOnMain { [mainState] in
+            Self.unregisterTokensLocked(mainState)
+        }
+    }
+
+    private static func runOnMain(_ work: @escaping @MainActor () -> Void) {
+        if Thread.isMainThread {
             MainActor.assumeIsolated {
-                Self.unregisterTokensLocked(mainState)
+                work()
+            }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    work()
+                }
             }
         }
     }
@@ -180,9 +186,16 @@ public final class MediaRemoteBridge: Sendable {
     private struct MutableState {
         var isEnabled: Bool = true
         var isStarted: Bool = false
+        var commandsRegistered: Bool = false
         var currentState: MediaStatePayload?
         var onMediaAction: (@Sendable (MediaActionPayload) -> Void)?
         var onStateChanged: (@Sendable (MediaStatePayload?) -> Void)?
+    }
+
+    private enum CommandTransition {
+        case none
+        case register
+        case unregister
     }
 
     private let backend: any NowPlayingBackend
@@ -207,14 +220,17 @@ public final class MediaRemoteBridge: Sendable {
     public var isEnabled: Bool {
         get { state.withLock { $0.isEnabled } }
         set {
-            let shouldClear: Bool = state.withLock { s in
+            let (transition, publishedState): (CommandTransition, MediaStatePayload?) = state.withLock { s in
                 s.isEnabled = newValue
-                return !newValue
+                let t = Self.computeCommandTransition(&s)
+                let pub: MediaStatePayload? = (newValue && s.currentState?.active == true) ? s.currentState : nil
+                return (t, pub)
             }
-            if shouldClear {
+            applyCommandTransition(transition)
+            if let publishedState {
+                backend.updateNowPlaying(state: publishedState, artworkData: publishedState.artworkData)
+            } else {
                 backend.clearNowPlaying()
-            } else if let current = currentState, current.active {
-                backend.updateNowPlaying(state: current, artworkData: current.artworkData)
             }
         }
     }
@@ -227,49 +243,46 @@ public final class MediaRemoteBridge: Sendable {
         state.withLock { $0.onStateChanged = handler }
     }
 
-    /// Registers `MPRemoteCommandCenter` handlers and routes emitted `MediaActionPayload` values to `onMediaAction`.
+    /// Arms media action routing; `MPRemoteCommandCenter` targets are only registered while
+    /// `isEnabled && currentState?.active == true` so macOS hardware media keys are never hijacked when idle or disabled.
     public func start(onMediaAction: @escaping @Sendable (MediaActionPayload) -> Void) {
-        let needsRegister: Bool = state.withLock { s in
+        let transition: CommandTransition = state.withLock { s in
             s.onMediaAction = onMediaAction
-            let wasStarted = s.isStarted
             s.isStarted = true
-            return !wasStarted
+            return Self.computeCommandTransition(&s)
         }
-        if needsRegister {
-            backend.registerCommands { [weak self] action in
-                self?.dispatchCommandAction(action)
-            }
-        }
+        applyCommandTransition(transition)
     }
 
     /// Unregisters all remote command handlers and clears macOS Now Playing metadata.
     public func stop() {
-        let (wasStarted, onChanged): (Bool, (@Sendable (MediaStatePayload?) -> Void)?) = state.withLock { s in
-            let started = s.isStarted
+        let (transition, onChanged): (CommandTransition, (@Sendable (MediaStatePayload?) -> Void)?) = state.withLock { s in
             s.isStarted = false
             s.onMediaAction = nil
             s.currentState = nil
-            return (started, s.onStateChanged)
+            let t = Self.computeCommandTransition(&s)
+            return (t, s.onStateChanged)
         }
-        if wasStarted {
-            backend.unregisterCommands()
-        }
+        applyCommandTransition(transition)
         backend.clearNowPlaying()
         onChanged?(nil)
     }
 
     /// Applies an inbound `0x1A MEDIA_STATE` update from Android.
     public func applyRemoteMediaState(_ payload: MediaStatePayload) {
-        let (enabled, publishedState, onChanged): (
+        let (enabled, publishedState, transition, onChanged): (
             Bool,
             MediaStatePayload?,
+            CommandTransition,
             (@Sendable (MediaStatePayload?) -> Void)?
         ) = state.withLock { s in
             let next: MediaStatePayload? = payload.active ? payload : nil
             s.currentState = next
-            return (s.isEnabled, next, s.onStateChanged)
+            let t = Self.computeCommandTransition(&s)
+            return (s.isEnabled, next, t, s.onStateChanged)
         }
 
+        applyCommandTransition(transition)
         if enabled, let publishedState {
             backend.updateNowPlaying(state: publishedState, artworkData: publishedState.artworkData)
         } else {
@@ -281,6 +294,32 @@ public final class MediaRemoteBridge: Sendable {
     /// Triggers a playback control action (from Mac UI buttons or unit tests).
     public func sendAction(_ action: MediaActionPayload) {
         dispatchCommandAction(action)
+    }
+
+    private static func computeCommandTransition(_ s: inout MutableState) -> CommandTransition {
+        let shouldBeRegistered = s.isStarted && s.isEnabled && (s.currentState?.active == true)
+        if shouldBeRegistered && !s.commandsRegistered {
+            s.commandsRegistered = true
+            return .register
+        }
+        if !shouldBeRegistered && s.commandsRegistered {
+            s.commandsRegistered = false
+            return .unregister
+        }
+        return .none
+    }
+
+    private func applyCommandTransition(_ transition: CommandTransition) {
+        switch transition {
+        case .none:
+            break
+        case .register:
+            backend.registerCommands { [weak self] action in
+                self?.dispatchCommandAction(action)
+            }
+        case .unregister:
+            backend.unregisterCommands()
+        }
     }
 
     private func dispatchCommandAction(_ action: MediaActionPayload) {

@@ -87,6 +87,10 @@ public final class AudioStreamCapturer {
         this.listener = listener;
     }
 
+    private static final int NOTIFY_NONE = 0;
+    private static final int NOTIFY_INACTIVE = 1;
+    private static final int NOTIFY_ACTIVE = 2;
+
     public boolean isActive() {
         return running && active;
     }
@@ -95,21 +99,30 @@ public final class AudioStreamCapturer {
         return running && active && splitPolicyActive;
     }
 
+    boolean isLockHeldByCurrentThread() {
+        return Thread.holdsLock(lock);
+    }
+
     public boolean start() {
         return start(false, null);
     }
 
     public boolean start(boolean splitByUid, Collection<Integer> initialUids) {
+        int[] notifyStateOut = new int[]{NOTIFY_NONE};
+        boolean started;
         synchronized (lock) {
             List<Integer> normUids = AudioRoutingPolicy.normalizeTargetUids(initialUids);
             if (running && active && splitModeRequested == splitByUid) {
                 if (splitByUid) {
-                    updateTargetUidsLocked(normUids);
+                    updateTargetUidsLocked(normUids, notifyStateOut);
                 }
-                return true;
+                started = true;
+            } else {
+                started = startInternalLocked(splitByUid, normUids, true, notifyStateOut);
             }
-            return startInternalLocked(splitByUid, normUids, true);
         }
+        dispatchDeferredStateNotification(notifyStateOut[0]);
+        return started;
     }
 
     /**
@@ -117,21 +130,25 @@ public final class AudioStreamCapturer {
      * parent OpalCast video session.
      */
     public boolean setSplitMode(boolean splitByUid, Collection<Integer> currentUids) {
+        int[] notifyStateOut = new int[]{NOTIFY_NONE};
+        boolean ok;
         synchronized (lock) {
             List<Integer> normUids = AudioRoutingPolicy.normalizeTargetUids(currentUids);
             if (!running || !active) {
                 this.splitModeRequested = splitByUid;
                 this.appliedSplitUids = normUids;
-                return false;
-            }
-            if (this.splitModeRequested == splitByUid) {
+                ok = false;
+            } else if (this.splitModeRequested == splitByUid) {
                 if (splitByUid) {
-                    updateTargetUidsLocked(normUids);
+                    updateTargetUidsLocked(normUids, notifyStateOut);
                 }
-                return true;
+                ok = true;
+            } else {
+                ok = startInternalLocked(splitByUid, normUids, false, notifyStateOut);
             }
-            return startInternalLocked(splitByUid, normUids, false);
         }
+        dispatchDeferredStateNotification(notifyStateOut[0]);
+        return ok;
     }
 
     /**
@@ -141,16 +158,18 @@ public final class AudioStreamCapturer {
      */
     public void updateTargetUids(Collection<Integer> uids) {
         List<Integer> normUids = AudioRoutingPolicy.normalizeTargetUids(uids);
+        int[] notifyStateOut = new int[]{NOTIFY_NONE};
         synchronized (lock) {
             if (!running || !active || !splitModeRequested) {
                 this.appliedSplitUids = normUids;
                 return;
             }
-            updateTargetUidsLocked(normUids);
+            updateTargetUidsLocked(normUids, notifyStateOut);
         }
+        dispatchDeferredStateNotification(notifyStateOut[0]);
     }
 
-    private void updateTargetUidsLocked(List<Integer> normUids) {
+    private void updateTargetUidsLocked(List<Integer> normUids, int[] notifyStateOut) {
         if (AudioRoutingPolicy.uidListsEqual(this.appliedSplitUids, normUids)) {
             return;
         }
@@ -165,11 +184,15 @@ public final class AudioStreamCapturer {
         }
         // Android 11–13 fallback (no updateMixingRules): rebuild policy + AudioRecord cleanly.
         System.out.println("OPALDESK_AUDIO_SPLIT_UIDS_UPDATED mode=rebuild uids=" + normUids);
-        startInternalLocked(true, normUids, false);
+        startInternalLocked(true, normUids, false, notifyStateOut);
     }
 
-    private boolean startInternalLocked(boolean splitByUid, List<Integer> normUids, boolean notifyOnStart) {
-        stopLocked(false);
+    private boolean startInternalLocked(
+            boolean splitByUid,
+            List<Integer> normUids,
+            boolean notifyOnStart,
+            int[] notifyStateOut) {
+        stopLocked(false, null);
         this.splitModeRequested = splitByUid;
         this.appliedSplitUids = normUids;
 
@@ -196,7 +219,7 @@ public final class AudioStreamCapturer {
                 }
                 unregisterSplitPolicyLocked();
                 System.out.println("OPALDESK_AUDIO_UNAVAILABLE AudioRecord not initialized; degrading gracefully");
-                notifyState(false);
+                if (notifyStateOut != null) notifyStateOut[0] = NOTIFY_INACTIVE;
                 return false;
             }
 
@@ -233,8 +256,8 @@ public final class AudioStreamCapturer {
 
             System.out.println("OPALDESK_AUDIO_STARTED 48kHz stereo AAC-LC mode="
                     + (usingSplitPolicy ? ("split_by_uid uids=" + normUids) : "all_to_dex"));
-            if (notifyOnStart) {
-                notifyState(true);
+            if (notifyOnStart && notifyStateOut != null) {
+                notifyStateOut[0] = NOTIFY_ACTIVE;
             }
             return true;
         } catch (Throwable t) {
@@ -255,18 +278,28 @@ public final class AudioStreamCapturer {
             this.splitPolicyActive = false;
             this.running = false;
             this.active = false;
-            notifyState(false);
+            if (notifyStateOut != null) notifyStateOut[0] = NOTIFY_INACTIVE;
             return false;
         }
     }
 
     public void stop() {
+        int[] notifyStateOut = new int[]{NOTIFY_NONE};
         synchronized (lock) {
-            stopLocked(true);
+            stopLocked(true, notifyStateOut);
+        }
+        dispatchDeferredStateNotification(notifyStateOut[0]);
+    }
+
+    private void dispatchDeferredStateNotification(int pendingNotify) {
+        if (pendingNotify == NOTIFY_ACTIVE) {
+            notifyState(true);
+        } else if (pendingNotify == NOTIFY_INACTIVE) {
+            notifyState(false);
         }
     }
 
-    private void stopLocked(boolean notifyIfWasActive) {
+    private void stopLocked(boolean notifyIfWasActive, int[] notifyStateOut) {
         boolean wasActive = this.active;
         this.running = false;
         this.active = false;
@@ -305,8 +338,8 @@ public final class AudioStreamCapturer {
         if (dt != null && dt != Thread.currentThread()) {
             try { dt.join(250L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
         }
-        if (notifyIfWasActive && wasActive) {
-            notifyState(false);
+        if (notifyIfWasActive && wasActive && notifyStateOut != null) {
+            notifyStateOut[0] = NOTIFY_INACTIVE;
         }
     }
 

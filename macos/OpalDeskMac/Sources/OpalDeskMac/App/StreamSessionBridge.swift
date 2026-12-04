@@ -20,11 +20,19 @@ func sleepCancellable(nanoseconds: UInt64) async -> Bool {
 public final class StreamSessionBridge {
     public let session: OpalCastSession
     private let logger: Logger
-    private var nextInputTextSeq: Int64 = 1
+    private let sequenceGenerator: InputTextSequenceGenerator
+    public var onCommittedText: ((String) -> Void)?
 
-    public init(session: OpalCastSession, logger: Logger) {
+    public init(
+        session: OpalCastSession,
+        logger: Logger,
+        sequenceGenerator: InputTextSequenceGenerator = .shared,
+        onCommittedText: ((String) -> Void)? = nil
+    ) {
         self.session = session
         self.logger = logger
+        self.sequenceGenerator = sequenceGenerator
+        self.onCommittedText = onCommittedText
     }
 
     public static var localClientName: String {
@@ -107,7 +115,6 @@ public final class StreamSessionBridge {
         onDragHoverChange: @escaping (Bool) -> Void,
         onResize: @escaping (CGSize, CGFloat) -> Void,
         onCanvasInteract: (() -> Void)? = nil,
-        onQuickLauncher: (() -> Void)? = nil,
         onTogglePin: (() -> Void)? = nil
     ) -> DisplayCanvasCallbacks {
         DisplayCanvasCallbacks(
@@ -124,7 +131,6 @@ public final class StreamSessionBridge {
                 toolbar?.handleCanvasInteract()
                 onCanvasInteract?()
             },
-            onQuickLauncher: onQuickLauncher,
             onTogglePin: onTogglePin,
             onThreeFingerSwipe: { [weak self] dir in self?.handleThreeFingerSwipe(dir, isAuthenticated: isAuthenticated()) }
         )
@@ -192,8 +198,8 @@ public final class StreamSessionBridge {
 
     public func sendCommittedText(_ text: String, isAuthenticated: Bool) {
         guard isAuthenticated, !text.isEmpty else { return }
-        let seq = nextInputTextSeq
-        nextInputTextSeq += 1
+        let seq = sequenceGenerator.next()
+        onCommittedText?(text)
         session.send(.inputText(InputTextPayload(mode: .commitTextPaste, seq: seq, text: text)))
     }
 

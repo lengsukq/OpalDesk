@@ -11,8 +11,6 @@ data class DexImeOption(
     val packageName: String,
     val enabledInSystem: Boolean = true,
     val isBuiltInBridge: Boolean = false,
-    val isYuyanPlugin: Boolean = false,
-    val isStockYuyan: Boolean = false,
 )
 
 /**
@@ -21,40 +19,13 @@ data class DexImeOption(
  */
 object DexImeCatalog {
     const val BUILT_IN_BRIDGE_LABEL = "OpalDesk 投屏直输通道"
-    const val YUYAN_PLUGIN_LABEL = "OpalDesk 语燕输入法插件"
-    const val YUYAN_PLUGIN_RELEASE_URL = "https://github.com/lengsukq?tab=repositories"
-
-    val YUYAN_PLUGIN_SCHEMAS: List<Pair<String, String>> = listOf(
-        "pinyin" to "全拼",
-        "double_pinyin_flypy" to "小鹤双拼",
-        "double_pinyin" to "自然码",
-        "double_pinyin_sogou" to "搜狗双拼",
-        "double_pinyin_mspy" to "微软双拼",
-        "t9" to "九宫格",
-    )
 
     fun isBuiltInBridgeIme(imeId: String): Boolean =
         imeId.trim() == BridgeProtocol.OPALDESK_BRIDGE_IME_ID
 
-    fun isYuyanPluginIme(imeId: String): Boolean =
-        imeId.trim() == BridgeProtocol.OPALDESK_IME_PLUGIN_ID
-
-    fun isYuyanPluginEnabledForDex(
-        pluginInstalled: Boolean,
-        lockedImeId: String,
-        autoBridgeOnCast: Boolean,
-        displayMode: Int,
-    ): Boolean {
-        if (!pluginInstalled) return false
-        val clean = lockedImeId.trim()
-        if (isYuyanPluginIme(clean)) return true
-        if (clean.isNotEmpty()) return false
-        return autoBridgeOnCast && displayMode != BridgeProtocol.DexImeDisplayMode.FALLBACK_HOST
-    }
-
-    fun isStockYuyanIme(imeId: String): Boolean {
+    fun isWeTypeIme(imeId: String): Boolean {
         val pkg = extractPackageName(imeId)
-        return pkg.startsWith("com.yuyan.pinyin")
+        return pkg == "com.tencent.wetype"
     }
 
     fun mergeOptions(
@@ -62,81 +33,49 @@ object DexImeCatalog {
         daemonEnabledIds: List<String>,
         lockedImeId: String,
         currentSystemImeId: String,
-        pluginImeInstalled: Boolean = false,
     ): List<DexImeOption> {
         val byId = LinkedHashMap<String, DexImeOption>()
-        if (pluginImeInstalled ||
-            isYuyanPluginIme(lockedImeId) ||
-            isYuyanPluginIme(currentSystemImeId) ||
-            daemonEnabledIds.any(::isYuyanPluginIme) ||
-            localOptions.any { isYuyanPluginIme(it.id) }
-        ) {
-            byId[BridgeProtocol.OPALDESK_IME_PLUGIN_ID] = DexImeOption(
-                id = BridgeProtocol.OPALDESK_IME_PLUGIN_ID,
-                label = YUYAN_PLUGIN_LABEL,
-                packageName = "跨屏光标跟随候选栏 · 小窗零遮挡 · 切回主屏自动还原",
-                enabledInSystem = pluginImeInstalled || daemonEnabledIds.any(::isYuyanPluginIme) ||
-                    localOptions.any { isYuyanPluginIme(it.id) },
-                isBuiltInBridge = false,
-                isYuyanPlugin = true,
-            )
-        }
-        // Surface OpalDesk's built-in 5 KB zero-UI cast channel IME so users can inspect or select it
-        byId[BridgeProtocol.OPALDESK_BRIDGE_IME_ID] = DexImeOption(
-            id = BridgeProtocol.OPALDESK_BRIDGE_IME_ID,
-            label = BUILT_IN_BRIDGE_LABEL,
-            packageName = "仅投屏零剪贴板直输 · 主包零词库体积膨胀",
-            enabledInSystem = true,
-            isBuiltInBridge = true,
-        )
         localOptions.forEach { opt ->
             val id = opt.id.trim()
-            if (id.isNotEmpty() && !isBuiltInBridgeIme(id) && !isYuyanPluginIme(id)) {
+            if (id.isNotEmpty() && !BridgeProtocol.isManagedOpalImeId(id)) {
                 byId[id] = opt.copy(
                     id = id,
                     enabledInSystem = true,
                     isBuiltInBridge = false,
-                    isYuyanPlugin = false,
-                    isStockYuyan = isStockYuyanIme(id),
                 )
             }
         }
         daemonEnabledIds.forEach { rawId ->
             val id = rawId.trim()
-            if (id.isNotEmpty() && !byId.containsKey(id)) {
+            if (id.isNotEmpty() && !BridgeProtocol.isManagedOpalImeId(id) && !byId.containsKey(id)) {
                 byId[id] = DexImeOption(
                     id = id,
                     label = fallbackLabelForImeId(id),
                     packageName = extractPackageName(id),
                     enabledInSystem = true,
-                    isYuyanPlugin = isYuyanPluginIme(id),
-                    isStockYuyan = isStockYuyanIme(id),
                 )
             }
         }
         val cleanCur = currentSystemImeId.trim()
-        if (cleanCur.isNotEmpty() && !byId.containsKey(cleanCur)) {
+        if (cleanCur.isNotEmpty() && !BridgeProtocol.isManagedOpalImeId(cleanCur) && !byId.containsKey(cleanCur)) {
             byId[cleanCur] = DexImeOption(
                 id = cleanCur,
                 label = fallbackLabelForImeId(cleanCur),
                 packageName = extractPackageName(cleanCur),
                 enabledInSystem = true,
-                isYuyanPlugin = isYuyanPluginIme(cleanCur),
-                isStockYuyan = isStockYuyanIme(cleanCur),
             )
         }
         val cleanLocked = lockedImeId.trim()
-        if (cleanLocked.isNotEmpty() && !byId.containsKey(cleanLocked)) {
+        if (cleanLocked.isNotEmpty() && !BridgeProtocol.isManagedOpalImeId(cleanLocked) && !byId.containsKey(cleanLocked)) {
             byId[cleanLocked] = DexImeOption(
                 id = cleanLocked,
                 label = fallbackLabelForImeId(cleanLocked),
                 packageName = extractPackageName(cleanLocked),
                 enabledInSystem = false,
-                isYuyanPlugin = isYuyanPluginIme(cleanLocked),
-                isStockYuyan = isStockYuyanIme(cleanLocked),
             )
         }
-        return byId.values.toList()
+        // Prioritize WeType (微信输入法) at the top of the selectable list.
+        return byId.values.sortedByDescending { isWeTypeIme(it.id) }
     }
 
     fun extractPackageName(imeId: String): String {
@@ -147,9 +86,7 @@ object DexImeCatalog {
     fun fallbackLabelForImeId(imeId: String): String {
         val clean = imeId.trim()
         if (clean.isEmpty()) return "跟随系统"
-        if (isYuyanPluginIme(clean)) return YUYAN_PLUGIN_LABEL
         if (isBuiltInBridgeIme(clean)) return BUILT_IN_BRIDGE_LABEL
-        if (isStockYuyanIme(clean)) return "语燕输入法 (${extractPackageName(clean)})"
         val pkg = extractPackageName(clean)
         val service = clean.substringAfter('/', "").substringAfterLast('.')
         return if (service.isNotEmpty()) "$service ($pkg)" else pkg
@@ -162,24 +99,24 @@ object DexImeCatalog {
     }
 
     fun displayModeTitle(mode: Int): String = when (mode) {
-        BridgeProtocol.DexImeDisplayMode.ALWAYS_LOCAL -> "始终在 DeX 内"
-        BridgeProtocol.DexImeDisplayMode.FALLBACK_HOST -> "本机屏幕"
+        BridgeProtocol.DexImeDisplayMode.ALWAYS_LOCAL -> "始终窗口内"
+        BridgeProtocol.DexImeDisplayMode.FALLBACK_HOST -> "手机屏幕"
         else -> "智能自动"
     }
 
     fun displayModeDescription(mode: Int): String = when (mode) {
         BridgeProtocol.DexImeDisplayMode.ALWAYS_LOCAL ->
-            "强制在 DeX 窗口与外接屏内唤起输入法，避免弹到本机屏；小窗建议开启输入法悬浮模式"
+            "本机 DeX 与外接屏一律在应用窗口内原生弹出系统输入法，不回退到手机主屏"
         BridgeProtocol.DexImeDisplayMode.FALLBACK_HOST ->
-            "始终回退到手机主屏（Display 0）显示软键盘，适合把手机当作独立键盘使用"
+            "强制将软键盘回退到手机主屏输入（适合手持手机触控板盲打，外屏不弹键盘）"
         else ->
-            "连接蓝牙 / USB / 磁吸键盘时自动在 DeX 内显示候选词，纯触控时回退主屏"
+            "外接屏与实体键盘自动在窗口内原生弹出输入法，本机纯触控用全宽键盘，远程投屏用对端输入法"
     }
 
     fun effectivePolicyBadge(policy: Int): String = when (policy) {
-        BridgeProtocol.DisplayImePolicy.LOCAL -> "DeX 屏内生效"
+        BridgeProtocol.DisplayImePolicy.LOCAL -> "窗口内原生"
         BridgeProtocol.DisplayImePolicy.HIDE -> "已屏蔽本机弹键盘"
-        else -> "回退本机屏"
+        else -> "回退手机屏"
     }
 
     fun formatCompactEntrySubtitle(
@@ -187,9 +124,20 @@ object DexImeCatalog {
         lockedImeId: String,
         options: List<DexImeOption>,
     ): String {
-        val modeLabel = displayModeTitle(displayMode)
-        val lockLabel = if (lockedImeId.isBlank()) "跟随系统" else "锁定 ${resolveLabel(lockedImeId, options)}"
-        return "$modeLabel · $lockLabel"
+        val modeTitle = displayModeTitle(displayMode)
+        if (lockedImeId.isBlank()) {
+            return if (displayMode == BridgeProtocol.DexImeDisplayMode.AUTO) {
+                "$modeTitle · 推荐微信输入法"
+            } else {
+                "$modeTitle · 自动输入法"
+            }
+        }
+        val lockedLabel = resolveLabel(lockedImeId, options)
+        return if (displayMode == BridgeProtocol.DexImeDisplayMode.AUTO) {
+            "锁定 $lockedLabel"
+        } else {
+            "$modeTitle · 锁定 $lockedLabel"
+        }
     }
 
     fun hardKbdModeToIndex(mode: Int): Int = when (mode) {

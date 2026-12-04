@@ -7,20 +7,18 @@ import os
 
 /// Hardware-passthrough screen recorder powered by `AVAssetWriter` + `AVAssetWriterInput(outputSettings: nil)`.
 /// Writes `VideoDisplayRenderer`'s already-encoded H.264/HEVC `CMSampleBuffer`s directly to `.mp4` or `.mov`
-/// with near-0% CPU overhead, automatic IDR keyframe alignment, timeline normalization, and optional audio track.
+/// with near-0% CPU overhead, automatic IDR keyframe alignment, and timeline normalization.
 public final class WindowScreenRecorder: @unchecked Sendable {
     private static let microsecondTimescale: CMTimeScale = 1_000_000
     private static let minPTSIncrement = CMTime(value: 1_000, timescale: 1_000_000) // 1ms monotonic floor
 
     private struct SharedState: @unchecked Sendable {
         var metrics = ScreenRecordingMetrics()
+        var generation: UInt64 = 0
+        var cancelRequestedDuringFinish: Bool = false
         var tapToken: UUID?
         weak var attachedRenderer: VideoDisplayRenderer?
         var onMetricsUpdate: (@Sendable (ScreenRecordingMetrics) -> Void)?
-    }
-
-    private struct SendableSampleBuffer: @unchecked Sendable {
-        let value: CMSampleBuffer
     }
 
     private struct WriterFinishContext: @unchecked Sendable {
@@ -30,16 +28,14 @@ public final class WindowScreenRecorder: @unchecked Sendable {
     }
 
     // Queue-confined writer state (accessed exclusively on `writerQueue`).
+    private var activeGeneration: UInt64 = 0
     private var outputURL: URL?
     private var fileFormat: RecordingFileFormat = .mp4
-    private var audioFormatHint: CMAudioFormatDescription?
     private var assetWriter: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
-    private var audioInput: AVAssetWriterInput?
     private var videoFormatDescription: CMVideoFormatDescription?
     private var sessionStartPTS: CMTime = .invalid
     private var lastVideoPTS: CMTime = .invalid
-    private var lastAudioPTS: CMTime = .invalid
     private var activeWriterError: Error?
 
     private let writerQueue = DispatchQueue(label: "io.github.lengsukq.opaldesk.mac.screen-recorder", qos: .utility)
@@ -72,7 +68,6 @@ public final class WindowScreenRecorder: @unchecked Sendable {
         directory: URL? = nil,
         prefix: String = "OpalDesk-Recording",
         format: RecordingFileFormat = .mp4,
-        audioFormatHint: CMAudioFormatDescription? = nil,
         date: Date = Date(),
         onMetricsUpdate: (@Sendable (ScreenRecordingMetrics) -> Void)? = nil
     ) throws -> URL {
@@ -92,7 +87,6 @@ public final class WindowScreenRecorder: @unchecked Sendable {
             renderer: renderer,
             outputURL: fileURL,
             format: format,
-            audioFormatHint: audioFormatHint,
             onMetricsUpdate: onMetricsUpdate
         )
         return fileURL
@@ -103,13 +97,11 @@ public final class WindowScreenRecorder: @unchecked Sendable {
         renderer: VideoDisplayRenderer,
         outputURL: URL,
         format: RecordingFileFormat = .mp4,
-        audioFormatHint: CMAudioFormatDescription? = nil,
         onMetricsUpdate: (@Sendable (ScreenRecordingMetrics) -> Void)? = nil
     ) throws {
         try start(
             outputURL: outputURL,
             format: format,
-            audioFormatHint: audioFormatHint,
             onRequestIDR: nil,
             onMetricsUpdate: onMetricsUpdate
         )
@@ -128,7 +120,6 @@ public final class WindowScreenRecorder: @unchecked Sendable {
     public func start(
         outputURL: URL,
         format: RecordingFileFormat = .mp4,
-        audioFormatHint: CMAudioFormatDescription? = nil,
         onRequestIDR: (@Sendable () -> Void)? = nil,
         onMetricsUpdate: (@Sendable (ScreenRecordingMetrics) -> Void)? = nil
     ) throws {
@@ -139,39 +130,50 @@ public final class WindowScreenRecorder: @unchecked Sendable {
             throw WindowMediaCaptureError.directoryCreationFailed(parentDir.path)
         }
 
-        let initialMetrics: ScreenRecordingMetrics? = shared.withLock { s in
+        let started: (generation: UInt64, metrics: ScreenRecordingMetrics)? = shared.withLock { s in
             guard s.metrics.state == .idle else {
                 return nil
             }
+            s.generation &+= 1
+            s.cancelRequestedDuringFinish = false
             var m = ScreenRecordingMetrics()
             m.state = .waitingForKeyframe
             m.outputURL = outputURL
             s.metrics = m
             s.onMetricsUpdate = onMetricsUpdate
-            return m
+            return (s.generation, m)
         }
-        guard let initialMetrics else {
+        guard let started else {
             throw WindowMediaCaptureError.alreadyRecording
         }
 
-        writerQueue.sync {
-            self.resetWriterObjectsLocked()
+        let generation = started.generation
+        writerQueue.async { [weak self] in
+            guard let self else { return }
+            let stillActive: Bool = self.shared.withLock { s in
+                s.generation == generation && (s.metrics.state == .waitingForKeyframe || s.metrics.state == .recording)
+            }
+            guard stillActive else { return }
+            self.resetWriterObjectsOnQueue()
+            self.activeGeneration = generation
             self.outputURL = outputURL
             self.fileFormat = format
-            self.audioFormatHint = audioFormatHint
         }
 
-        emitMetrics(initialMetrics)
+        emitMetrics(started.metrics)
         onRequestIDR?()
     }
 
     /// Feeds an encoded video sample from `VideoDisplayRenderer`'s frame tap into the passthrough writer.
     public func appendVideoSample(_ sample: VideoEncodedFrameSample) {
-        let currentState = shared.withLock { $0.metrics.state }
-        guard currentState == .waitingForKeyframe || currentState == .recording else { return }
+        let activeGen: UInt64? = shared.withLock { s in
+            guard s.metrics.state == .waitingForKeyframe || s.metrics.state == .recording else { return nil }
+            return s.generation
+        }
+        guard let activeGen else { return }
 
         writerQueue.async { [weak self] in
-            self?.handleVideoSampleOnQueue(sample)
+            self?.handleVideoSampleOnQueue(sample, generation: activeGen)
         }
     }
 
@@ -203,36 +205,30 @@ public final class WindowScreenRecorder: @unchecked Sendable {
         appendVideoSample(sample)
     }
 
-    /// Optionally feeds an audio `CMSampleBuffer` into the recording's audio track (requires `audioFormatHint` at `start`).
-    public func appendAudioSampleBuffer(_ sampleBuffer: CMSampleBuffer) {
-        let currentState = shared.withLock { $0.metrics.state }
-        guard currentState == .recording else { return }
-
-        let boxed = SendableSampleBuffer(value: sampleBuffer)
-        writerQueue.async { [weak self] in
-            self?.handleAudioSampleOnQueue(boxed.value)
-        }
-    }
-
     /// Safely stops recording, flushes and finalizes the container file on disk, and returns recording metadata.
+    /// Never blocks the calling thread or cooperative pool with `writerQueue.sync`.
     public func stop() async throws -> ScreenRecordingResult {
         detachTapFromRenderer()
 
-        let canFinish: Bool = shared.withLock { s in
+        let stoppingGeneration: UInt64? = shared.withLock { s in
             guard s.metrics.state == .waitingForKeyframe || s.metrics.state == .recording else {
-                return false
+                return nil
             }
             s.metrics.state = .finishing
-            return true
+            s.cancelRequestedDuringFinish = false
+            return s.generation
         }
-        guard canFinish else {
+        guard let generation = stoppingGeneration else {
             throw WindowMediaCaptureError.notRecording
         }
 
         let finishContext: WriterFinishContext = await withCheckedContinuation { continuation in
             writerQueue.async {
+                guard self.activeGeneration == generation else {
+                    continuation.resume(returning: WriterFinishContext(writer: nil, outputURL: nil, writerError: nil))
+                    return
+                }
                 self.videoInput?.markAsFinished()
-                self.audioInput?.markAsFinished()
                 let ctx = WriterFinishContext(
                     writer: self.assetWriter,
                     outputURL: self.outputURL,
@@ -242,74 +238,117 @@ public final class WindowScreenRecorder: @unchecked Sendable {
             }
         }
 
-        defer {
-            writerQueue.sync {
-                self.resetWriterObjectsLocked()
+        let result: Result<ScreenRecordingResult, Error>
+        if let writer = finishContext.writer, let finalURL = finishContext.outputURL {
+            await writer.finishWriting()
+
+            let cancelledDuringFinish = shared.withLock { $0.cancelRequestedDuringFinish }
+            if cancelledDuringFinish {
+                try? FileManager.default.removeItem(at: finalURL)
+                result = .failure(WindowMediaCaptureError.recordingCancelled)
+            } else if writer.status != .completed {
+                let reason = writer.error?.localizedDescription ?? "AVAssetWriter ended with status \(writer.status.rawValue)"
+                try? FileManager.default.removeItem(at: finalURL)
+                result = .failure(WindowMediaCaptureError.assetWriterFailed(reason))
+            } else {
+                let fileSize: Int64
+                if let attrs = try? FileManager.default.attributesOfItem(atPath: finalURL.path),
+                   let sizeNumber = attrs[.size] as? NSNumber {
+                    fileSize = sizeNumber.int64Value
+                } else {
+                    fileSize = 0
+                }
+                let snapshot = shared.withLock { $0.metrics }
+                result = .success(ScreenRecordingResult(
+                    url: finalURL,
+                    durationSeconds: snapshot.durationSeconds,
+                    videoFrameCount: snapshot.videoFrameCount,
+                    fileSizeBytes: fileSize
+                ))
             }
-            let idleMetrics: ScreenRecordingMetrics = shared.withLock { s in
-                s.metrics.state = .idle
-                s.onMetricsUpdate = nil
-                return s.metrics
-            }
-            emitMetrics(idleMetrics)
-        }
-
-        guard let writer = finishContext.writer, let finalURL = finishContext.outputURL else {
-            if let error = finishContext.writerError {
-                throw error
-            }
-            throw WindowMediaCaptureError.noKeyframeReceived
-        }
-
-        await writer.finishWriting()
-
-        if writer.status != .completed {
-            let reason = writer.error?.localizedDescription ?? "AVAssetWriter ended with status \(writer.status.rawValue)"
-            try? FileManager.default.removeItem(at: finalURL)
-            throw WindowMediaCaptureError.assetWriterFailed(reason)
-        }
-
-        let fileSize: Int64
-        if let attrs = try? FileManager.default.attributesOfItem(atPath: finalURL.path),
-           let sizeNumber = attrs[.size] as? NSNumber {
-            fileSize = sizeNumber.int64Value
+        } else if shared.withLock({ $0.cancelRequestedDuringFinish }) {
+            result = .failure(WindowMediaCaptureError.recordingCancelled)
+        } else if let error = finishContext.writerError {
+            result = .failure(error)
         } else {
-            fileSize = 0
+            result = .failure(WindowMediaCaptureError.noKeyframeReceived)
         }
 
-        let snapshot = shared.withLock { $0.metrics }
-        return ScreenRecordingResult(
-            url: finalURL,
-            durationSeconds: snapshot.durationSeconds,
-            videoFrameCount: snapshot.videoFrameCount,
-            audioSampleCount: snapshot.audioSampleCount,
-            fileSizeBytes: fileSize
-        )
+        await finalizeResetAfterStop(generation: generation)
+        return try result.get()
     }
 
     /// Immediately aborts any active recording and deletes the partial output file.
+    /// If `stop()` is already finalizing `AVAssetWriter.finishWriting()`, defers cleanup cleanly
+    /// to `stop()` so `cancelWriting()` never races `finishWriting()`.
     public func cancel() {
         detachTapFromRenderer()
-        shared.withLock { s in
-            s.metrics.state = .idle
-            s.onMetricsUpdate = nil
+
+        enum CancelAction {
+            case none
+            case deferToStop
+            case abortImmediately(generation: UInt64)
         }
-        writerQueue.async { [weak self] in
-            guard let self else { return }
-            let partialURL = self.outputURL
-            self.assetWriter?.cancelWriting()
-            self.resetWriterObjectsLocked()
-            if let partialURL {
-                try? FileManager.default.removeItem(at: partialURL)
+
+        let action: CancelAction = shared.withLock { s in
+            switch s.metrics.state {
+            case .idle:
+                return .none
+            case .finishing:
+                s.cancelRequestedDuringFinish = true
+                return .deferToStop
+            case .waitingForKeyframe, .recording:
+                let abortedGen = s.generation
+                s.generation &+= 1
+                s.metrics.state = .idle
+                s.onMetricsUpdate = nil
+                return .abortImmediately(generation: abortedGen)
+            }
+        }
+
+        if case .abortImmediately(let abortedGen) = action {
+            writerQueue.async { [weak self] in
+                guard let self, self.activeGeneration == abortedGen else { return }
+                let partialURL = self.outputURL
+                self.assetWriter?.cancelWriting()
+                self.resetWriterObjectsOnQueue()
+                if let partialURL {
+                    try? FileManager.default.removeItem(at: partialURL)
+                }
             }
         }
     }
 
     // MARK: - Queue-Confined Writer Implementation
 
-    private func handleVideoSampleOnQueue(_ sample: VideoEncodedFrameSample) {
-        let state = shared.withLock { $0.metrics.state }
-        guard state == .waitingForKeyframe || state == .recording else { return }
+    private func finalizeResetAfterStop(generation: UInt64) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            writerQueue.async {
+                if self.activeGeneration == generation {
+                    self.resetWriterObjectsOnQueue()
+                }
+                continuation.resume()
+            }
+        }
+        let (idleMetrics, callback): (ScreenRecordingMetrics, (@Sendable (ScreenRecordingMetrics) -> Void)?) = shared.withLock { s in
+            guard s.generation == generation else {
+                return (s.metrics, nil)
+            }
+            s.metrics.state = .idle
+            s.cancelRequestedDuringFinish = false
+            let cb = s.onMetricsUpdate
+            s.onMetricsUpdate = nil
+            return (s.metrics, cb)
+        }
+        callback?(idleMetrics)
+    }
+
+    private func handleVideoSampleOnQueue(_ sample: VideoEncodedFrameSample, generation: UInt64) {
+        guard activeGeneration == generation else { return }
+        let isStillActive: Bool = shared.withLock { s in
+            s.generation == generation && (s.metrics.state == .waitingForKeyframe || s.metrics.state == .recording)
+        }
+        guard isStillActive else { return }
         guard activeWriterError == nil else { return }
 
         if assetWriter == nil {
@@ -390,55 +429,6 @@ public final class WindowScreenRecorder: @unchecked Sendable {
         emitMetrics(updated)
     }
 
-    private func handleAudioSampleOnQueue(_ sampleBuffer: CMSampleBuffer) {
-        guard let writer = assetWriter,
-              let aInput = audioInput,
-              writer.status == .writing,
-              sessionStartPTS.isValid,
-              aInput.isReadyForMoreMediaData
-        else {
-            return
-        }
-
-        let rawPTS = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        let targetPTS: CMTime
-        if rawPTS.isValid && rawPTS.isNumeric && CMTimeCompare(rawPTS, sessionStartPTS) >= 0 {
-            targetPTS = rawPTS
-        } else if lastAudioPTS.isValid {
-            let duration = CMSampleBufferGetDuration(sampleBuffer)
-            let step = (duration.isValid && duration.isNumeric && CMTimeGetSeconds(duration) > 0)
-                ? duration
-                : Self.minPTSIncrement
-            targetPTS = CMTimeAdd(lastAudioPTS, step)
-        } else {
-            targetPTS = lastVideoPTS.isValid ? lastVideoPTS : sessionStartPTS
-        }
-
-        let bufferToAppend: CMSampleBuffer
-        if rawPTS.isValid && CMTimeCompare(rawPTS, targetPTS) == 0 {
-            bufferToAppend = sampleBuffer
-        } else if let retimed = try? Self.makeTimedSampleBuffer(
-            from: sampleBuffer,
-            presentationTimeStamp: targetPTS,
-            isKeyframe: nil
-        ) {
-            bufferToAppend = retimed
-        } else {
-            return
-        }
-
-        guard aInput.append(bufferToAppend) else {
-            return
-        }
-
-        lastAudioPTS = targetPTS
-        let updated: ScreenRecordingMetrics = shared.withLock { s in
-            s.metrics.audioSampleCount += 1
-            return s.metrics
-        }
-        emitMetrics(updated)
-    }
-
     private func startAssetWriterOnQueue(firstSample: VideoEncodedFrameSample) throws {
         guard let url = outputURL else {
             throw WindowMediaCaptureError.assetWriterFailed("Missing output URL")
@@ -467,21 +457,6 @@ public final class WindowScreenRecorder: @unchecked Sendable {
         }
         writer.add(vInput)
 
-        var aInput: AVAssetWriterInput?
-        if let audioHint = audioFormatHint {
-            let audioSettings = Self.resolvedAudioOutputSettings(for: audioHint, fileFormat: fileFormat)
-            let candidateAudio = AVAssetWriterInput(
-                mediaType: .audio,
-                outputSettings: audioSettings,
-                sourceFormatHint: audioHint
-            )
-            candidateAudio.expectsMediaDataInRealTime = true
-            if writer.canAdd(candidateAudio) {
-                writer.add(candidateAudio)
-                aInput = candidateAudio
-            }
-        }
-
         guard writer.startWriting() else {
             let reason = writer.error?.localizedDescription ?? "startWriting() returned false"
             throw WindowMediaCaptureError.assetWriterFailed(reason)
@@ -492,11 +467,9 @@ public final class WindowScreenRecorder: @unchecked Sendable {
 
         self.assetWriter = writer
         self.videoInput = vInput
-        self.audioInput = aInput
         self.videoFormatDescription = firstSample.formatDescription
         self.sessionStartPTS = firstPTS
         self.lastVideoPTS = .invalid
-        self.lastAudioPTS = .invalid
     }
 
     private func resolveVideoPTS(sample: VideoEncodedFrameSample) -> CMTime {
@@ -511,16 +484,14 @@ public final class WindowScreenRecorder: @unchecked Sendable {
         return CMTime(value: uptimeUs, timescale: Self.microsecondTimescale)
     }
 
-    private func resetWriterObjectsLocked() {
+    private func resetWriterObjectsOnQueue() {
+        activeGeneration = 0
         assetWriter = nil
         videoInput = nil
-        audioInput = nil
         videoFormatDescription = nil
         outputURL = nil
-        audioFormatHint = nil
         sessionStartPTS = .invalid
         lastVideoPTS = .invalid
-        lastAudioPTS = .invalid
         activeWriterError = nil
     }
 
@@ -620,26 +591,5 @@ public final class WindowScreenRecorder: @unchecked Sendable {
         let lDims = CMVideoFormatDescriptionGetDimensions(lhs)
         let rDims = CMVideoFormatDescriptionGetDimensions(rhs)
         return lDims.width == rDims.width && lDims.height == rDims.height
-    }
-
-    static func resolvedAudioOutputSettings(
-        for audioHint: CMAudioFormatDescription,
-        fileFormat: RecordingFileFormat
-    ) -> [String: Any]? {
-        let subType = CMFormatDescriptionGetMediaSubType(audioHint)
-        // Use pure passthrough (`nil`) for compressed AAC/MP4-native streams and for `.mov` containers.
-        if fileFormat == .mov || subType != kAudioFormatLinearPCM {
-            return nil
-        }
-        // `.mp4` containers require compressed audio (AAC) rather than raw LPCM.
-        let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(audioHint)?.pointee
-        let sampleRate = (asbd?.mSampleRate ?? 48_000) > 0 ? (asbd?.mSampleRate ?? 48_000) : 48_000
-        let channels = max(Int(asbd?.mChannelsPerFrame ?? 2), 1)
-        return [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: sampleRate,
-            AVNumberOfChannelsKey: channels,
-            AVEncoderBitRateKey: 128_000
-        ]
     }
 }

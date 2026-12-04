@@ -13,6 +13,8 @@ import android.view.Surface
 import io.github.lengsukq.opaldesk.diagnostics.OpalLogStore
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -20,6 +22,10 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * Hardware-accelerated video (`MediaCodec` HEVC/AVC → `Surface`) and low-latency audio
  * (`MediaCodec` AAC-LC → `AudioTrack`) decoding pipeline extracted from [OpalCastPeerClient].
+ *
+ * <p>All blocking `MediaCodec` creation, configuration, stop, and release operations execute off
+ * the UI Main Thread; video frame input/teardown serialize cleanly with [videoDrainThread] join
+ * before `codec.release()`; and [AudioTrack.WRITE_BLOCKING] executes strictly outside [audioLock].
  */
 internal class OpalCastPeerMediaDecoder(
     initialWidth: Int,
@@ -36,6 +42,7 @@ internal class OpalCastPeerMediaDecoder(
         private const val CODEC_HEVC = 2
         private const val FLAG_VIDEO_KEYFRAME = 0x01
         private const val DECODER_RETRY_COOLDOWN_MS = 1_000L
+        private const val DRAIN_JOIN_TIMEOUT_MS = 250L
     }
 
     private data class PreferredDecoder(
@@ -57,7 +64,10 @@ internal class OpalCastPeerMediaDecoder(
         private set
 
     private val videoLock = Any()
-    private val videoInputLock = Any()
+    private val surfaceGen = AtomicLong(0L)
+    private val videoLifecycleExec: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "OpalPeerVideoLife").apply { isDaemon = true }
+    }
     @Volatile
     private var outputSurface: Surface? = null
     @Volatile
@@ -76,6 +86,8 @@ internal class OpalCastPeerMediaDecoder(
     private val lastVideoDecodeErrLogMs = AtomicLong(0L)
 
     private val audioLock = Any()
+    private val audioWriteLock = Any()
+    private val audioGen = AtomicLong(0L)
     private val audioQueue = LinkedBlockingQueue<Pair<ByteArray, Long>>(OpalCastPeerClient.AUDIO_QUEUE_CAPACITY)
     private val audioOutBufInfo = MediaCodec.BufferInfo()
     private var audioCodec: MediaCodec? = null
@@ -84,23 +96,45 @@ internal class OpalCastPeerMediaDecoder(
     private var audioPrefillFrames = 0
 
     fun attachSurface(surface: Surface?) {
+        val gen = surfaceGen.incrementAndGet()
+        if (surface == null || !surface.isValid) {
+            // Immediately stop new video input/render targeting the destroyed surface without blocking UI thread.
+            outputSurface = null
+        }
+        try {
+            videoLifecycleExec.execute {
+                if (surfaceGen.get() != gen) return@execute
+                applyAttachSurfaceOnWorker(surface)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun applyAttachSurfaceOnWorker(surface: Surface?) {
         var needsIdr = false
+        var detachedVideo: Pair<MediaCodec?, Thread?>? = null
         synchronized(videoLock) {
             val previous = outputSurface
             val surfaceChanged = previous !== surface
             outputSurface = surface
             lastDecoderConfigureFailMs = 0L
             if (surface == null || !surface.isValid) {
-                releaseVideoDecoderLocked()
-                return
+                detachedVideo = detachVideoDecoderLocked()
+            } else {
+                if (surfaceChanged && videoConfigured) {
+                    detachedVideo = detachVideoDecoderLocked()
+                }
             }
-            if (surfaceChanged && videoConfigured) {
-                releaseVideoDecoderLocked()
-            }
+        }
+        detachedVideo?.let { (c, t) -> stopAndReleaseVideoResources(c, t) }
+        if (surface == null || !surface.isValid) return
+
+        synchronized(videoLock) {
+            if (outputSurface !== surface || !surface.isValid) return
             if (pendingCsd != null && !videoConfigured) {
                 configureVideoDecoderLocked(videoMime, remoteWidth, remoteHeight, pendingCsd!!)
                 needsIdr = true
-            } else if (surfaceChanged || !videoConfigured) {
+            } else if (!videoConfigured || detachedVideo != null) {
                 needsIdr = true
             }
         }
@@ -166,7 +200,7 @@ internal class OpalCastPeerMediaDecoder(
     }
 
     fun onFrameGapDetected() {
-        synchronized(videoInputLock) {
+        synchronized(videoLock) {
             awaitingInitialKeyFrame = true
         }
         onRequestKeyFrameThrottled()
@@ -174,66 +208,75 @@ internal class OpalCastPeerMediaDecoder(
 
     fun handleVideoFrame(payload: ByteArray, length: Int, flags: Int, tsUs: Long) {
         if (length <= 0 || length > payload.size) return
-        synchronized(videoInputLock) {
-            val codec = synchronized(videoLock) {
-                if (!videoConfigured && pendingCsd != null) {
-                    val now = SystemClock.uptimeMillis()
-                    if (lastDecoderConfigureFailMs == 0L || now - lastDecoderConfigureFailMs >= DECODER_RETRY_COOLDOWN_MS) {
-                        configureVideoDecoderLocked(videoMime, remoteWidth, remoteHeight, pendingCsd!!)
-                    }
+        var requestKeyNow = false
+        var requestKeyThrottled = false
+        var failedResources: Pair<MediaCodec?, Thread?>? = null
+        synchronized(videoLock) {
+            if (outputSurface == null) return
+            if (!videoConfigured && pendingCsd != null) {
+                val now = SystemClock.uptimeMillis()
+                if (lastDecoderConfigureFailMs == 0L || now - lastDecoderConfigureFailMs >= DECODER_RETRY_COOLDOWN_MS) {
+                    configureVideoDecoderLocked(videoMime, remoteWidth, remoteHeight, pendingCsd!!)
                 }
-                videoCodec
-            } ?: return
+            }
+            val codec = videoCodec ?: return
 
             val isKey = (flags and FLAG_VIDEO_KEYFRAME) != 0
             if (awaitingInitialKeyFrame) {
                 if (!isKey) {
-                    onRequestKeyFrameThrottled()
-                    return
+                    requestKeyThrottled = true
+                    // exit lock before notifying
+                } else {
+                    awaitingInitialKeyFrame = false
+                    lastQueuedVideoTsUs = Long.MIN_VALUE
                 }
-                awaitingInitialKeyFrame = false
-                lastQueuedVideoTsUs = Long.MIN_VALUE
             } else if (!isKey && lastQueuedVideoTsUs != Long.MIN_VALUE && tsUs < lastQueuedVideoTsUs) {
                 // Drop stale out-of-order P-frame so MediaCodec DPB never corrupts.
                 return
             }
 
-            try {
-                val inIdx = codec.dequeueInputBuffer(12_000L)
-                if (inIdx >= 0) {
-                    val buf = codec.getInputBuffer(inIdx)
-                    if (buf != null && buf.capacity() >= length) {
-                        buf.clear()
-                        buf.put(payload, 0, length)
-                        val mcFlags = if (isKey) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
-                        codec.queueInputBuffer(inIdx, 0, length, tsUs, mcFlags)
-                        lastQueuedVideoTsUs = tsUs
+            if (!requestKeyThrottled) {
+                try {
+                    val inIdx = codec.dequeueInputBuffer(6_000L)
+                    if (inIdx >= 0) {
+                        val buf = codec.getInputBuffer(inIdx)
+                        if (buf != null && buf.capacity() >= length) {
+                            buf.clear()
+                            buf.put(payload, 0, length)
+                            val mcFlags = if (isKey) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                            codec.queueInputBuffer(inIdx, 0, length, tsUs, mcFlags)
+                            lastQueuedVideoTsUs = tsUs
+                        } else {
+                            codec.queueInputBuffer(inIdx, 0, 0, tsUs, 0)
+                            awaitingInitialKeyFrame = true
+                            requestKeyThrottled = true
+                        }
                     } else {
-                        codec.queueInputBuffer(inIdx, 0, 0, tsUs, 0)
                         awaitingInitialKeyFrame = true
-                        onRequestKeyFrameThrottled()
+                        requestKeyThrottled = true
                     }
-                } else {
-                    awaitingInitialKeyFrame = true
-                    onRequestKeyFrameThrottled()
-                }
-            } catch (t: Throwable) {
-                val nowMs = SystemClock.uptimeMillis()
-                val prevMs = lastVideoDecodeErrLogMs.get()
-                if (prevMs == 0L || nowMs - prevMs >= 5_000L) {
-                    if (lastVideoDecodeErrLogMs.compareAndSet(prevMs, nowMs)) {
-                        OpalLogStore.w(TAG, "Video decode frame error", t)
+                } catch (t: Throwable) {
+                    val nowMs = SystemClock.uptimeMillis()
+                    val prevMs = lastVideoDecodeErrLogMs.get()
+                    if (prevMs == 0L || nowMs - prevMs >= 5_000L) {
+                        if (lastVideoDecodeErrLogMs.compareAndSet(prevMs, nowMs)) {
+                            OpalLogStore.w(TAG, "Video decode frame error", t)
+                        }
                     }
-                }
-                synchronized(videoLock) {
                     if (videoCodec === codec) {
-                        releaseVideoDecoderLocked()
+                        failedResources = detachVideoDecoderLocked()
                     }
+                    awaitingInitialKeyFrame = true
+                    lastQueuedVideoTsUs = Long.MIN_VALUE
+                    requestKeyNow = true
                 }
-                awaitingInitialKeyFrame = true
-                lastQueuedVideoTsUs = Long.MIN_VALUE
-                onRequestKeyFrame()
             }
+        }
+        failedResources?.let { (c, t) -> stopAndReleaseVideoResources(c, t) }
+        if (requestKeyNow) {
+            onRequestKeyFrame()
+        } else if (requestKeyThrottled) {
+            onRequestKeyFrameThrottled()
         }
     }
 
@@ -245,53 +288,63 @@ internal class OpalCastPeerMediaDecoder(
         val channels = (bb.get().toInt() and 0xFF).coerceIn(1, 2)
         val asc = if (payload.size > 6) payload.copyOfRange(6, payload.size) else ByteArray(0)
 
-        synchronized(audioLock) {
-            releaseAudioDecoderLocked()
-            try {
-                val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
-                val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channels)
-                fmt.setInteger(MediaFormat.KEY_IS_ADTS, 0)
-                if (asc.isNotEmpty()) {
-                    fmt.setByteBuffer("csd-0", ByteBuffer.wrap(asc))
-                }
-                codec.configure(fmt, null, null, 0)
-                codec.start()
+        releaseAudioDecoder()
+        var codec: MediaCodec? = null
+        var track: AudioTrack? = null
+        try {
+            codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+            val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channels)
+            fmt.setInteger(MediaFormat.KEY_IS_ADTS, 0)
+            if (asc.isNotEmpty()) {
+                fmt.setByteBuffer("csd-0", ByteBuffer.wrap(asc))
+            }
+            codec.configure(fmt, null, null, 0)
+            codec.start()
 
-                val chMask = if (channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
-                val minBuf = AudioTrack.getMinBufferSize(sampleRate, chMask, AudioFormat.ENCODING_PCM_16BIT)
-                    .coerceAtLeast(4096)
-                val trackBufBytes = OpalCastPeerClient.computeAudioTrackBufferBytes(minBuf, sampleRate, channels)
-                val attrs = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build()
-                val af = AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(sampleRate)
-                    .setChannelMask(chMask)
-                    .build()
-                // Use standard media playback mode instead of PERFORMANCE_MODE_LOW_LATENCY so
-                // tablets and car head-units keep their native EQ/Dolby DSP and avoid FastMixer resampling distortion.
-                val track = AudioTrack.Builder()
-                    .setAudioAttributes(attrs)
-                    .setAudioFormat(af)
-                    .setBufferSizeInBytes(trackBufBytes)
-                    .setTransferMode(AudioTrack.MODE_STREAM)
-                    .build()
+            val chMask = if (channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
+            val minBuf = AudioTrack.getMinBufferSize(sampleRate, chMask, AudioFormat.ENCODING_PCM_16BIT)
+                .coerceAtLeast(4096)
+            val trackBufBytes = OpalCastPeerClient.computeAudioTrackBufferBytes(minBuf, sampleRate, channels)
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build()
+            val af = AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(sampleRate)
+                .setChannelMask(chMask)
+                .build()
+            // Use standard media playback mode instead of PERFORMANCE_MODE_LOW_LATENCY so
+            // tablets and car head-units keep their native EQ/Dolby DSP and avoid FastMixer resampling distortion.
+            track = AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(af)
+                .setBufferSizeInBytes(trackBufBytes)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+            synchronized(audioLock) {
+                audioGen.incrementAndGet()
                 audioCodec = codec
                 audioTrack = track
                 audioTrackPlaying = false
                 audioPrefillFrames = 0
-            } catch (t: Throwable) {
-                OpalLogStore.w(TAG, "Audio decoder init failed", t)
-                releaseAudioDecoderLocked()
             }
+        } catch (t: Throwable) {
+            OpalLogStore.w(TAG, "Audio decoder init failed", t)
+            try { track?.stop() } catch (_: Throwable) {}
+            try { track?.release() } catch (_: Throwable) {}
+            try { codec?.stop() } catch (_: Throwable) {}
+            try { codec?.release() } catch (_: Throwable) {}
         }
     }
 
     fun releaseAll() {
-        synchronized(videoLock) { releaseVideoDecoderLocked() }
-        synchronized(audioLock) { releaseAudioDecoderLocked() }
+        surfaceGen.incrementAndGet()
+        outputSurface = null
+        val detachedVideo = synchronized(videoLock) { detachVideoDecoderLocked() }
+        stopAndReleaseVideoResources(detachedVideo.first, detachedVideo.second)
+        releaseAudioDecoder()
+        videoLifecycleExec.shutdownNow()
     }
 
     private fun configureVideoDecoderLocked(mime: String, width: Int, height: Int, csd: ByteArray) {
@@ -300,7 +353,8 @@ internal class OpalCastPeerMediaDecoder(
             videoConfigured = false
             return
         }
-        releaseVideoDecoderLocked()
+        val prev = detachVideoDecoderLocked()
+        stopAndReleaseVideoResources(prev.first, prev.second)
         if (Build.VERSION.SDK_INT >= 30) {
             try {
                 surf.setFrameRate(remoteFps.toFloat(), Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
@@ -366,7 +420,8 @@ internal class OpalCastPeerMediaDecoder(
             lastErr?.message ?: ""
         }
         OpalLogStore.w(TAG, "Video decoder configure failed ($mime ${width}x${height} $detail)", lastErr)
-        releaseVideoDecoderLocked()
+        val failed = detachVideoDecoderLocked()
+        stopAndReleaseVideoResources(failed.first, failed.second)
     }
 
     private fun selectPreferredDecoder(mime: String): PreferredDecoder {
@@ -461,25 +516,37 @@ internal class OpalCastPeerMediaDecoder(
     }
 
     private fun pauseAudioTrackOnIdle() {
+        val trackToPause: AudioTrack?
+        val gen: Long
         synchronized(audioLock) {
-            val track = audioTrack ?: return
-            if (audioTrackPlaying) {
-                try {
-                    track.pause()
-                    track.flush()
-                } catch (_: Throwable) {
+            if (!audioTrackPlaying) return
+            trackToPause = audioTrack
+            gen = audioGen.get()
+            audioTrackPlaying = false
+            audioPrefillFrames = 0
+        }
+        if (trackToPause != null) {
+            synchronized(audioWriteLock) {
+                if (audioGen.get() == gen) {
+                    try {
+                        trackToPause.pause()
+                        trackToPause.flush()
+                    } catch (_: Throwable) {
+                    }
                 }
-                audioTrackPlaying = false
-                audioPrefillFrames = 0
             }
         }
     }
 
     private fun handleAudioFrame(payload: ByteArray, tsUs: Long) {
         if (payload.isEmpty()) return
+        val pcmChunks = ArrayList<ByteArray>(2)
+        val track: AudioTrack?
+        val gen: Long
         synchronized(audioLock) {
             val codec = audioCodec ?: return
-            val track = audioTrack ?: return
+            track = audioTrack ?: return
+            gen = audioGen.get()
             try {
                 val inIdx = codec.dequeueInputBuffer(8_000L)
                 if (inIdx >= 0) {
@@ -498,16 +565,9 @@ internal class OpalCastPeerMediaDecoder(
                         if (outBuf != null && info.size > 0) {
                             outBuf.position(info.offset)
                             outBuf.limit(info.offset + info.size)
-                            if (!audioTrackPlaying) {
-                                writePcmBlocking(track, outBuf, info.size)
-                                audioPrefillFrames++
-                                if (audioPrefillFrames >= OpalCastPeerClient.AUDIO_PREFILL_FRAMES) {
-                                    track.play()
-                                    audioTrackPlaying = true
-                                }
-                            } else {
-                                writePcmBlocking(track, outBuf, info.size)
-                            }
+                            val chunk = ByteArray(info.size)
+                            outBuf.get(chunk)
+                            pcmChunks.add(chunk)
                         }
                         codec.releaseOutputBuffer(outIdx, false)
                     } else {
@@ -515,44 +575,104 @@ internal class OpalCastPeerMediaDecoder(
                     }
                 }
             } catch (_: Throwable) {
+                return
+            }
+        }
+        if (pcmChunks.isEmpty() || track == null) return
+        // Write blocking PCM strictly OUTSIDE audioLock so releaseAudioDecoder() can pause/flush/stop
+        // the track immediately without ever deadlocking behind WRITE_BLOCKING.
+        synchronized(audioWriteLock) {
+            if (audioGen.get() != gen || !isActive()) return
+            for (chunk in pcmChunks) {
+                if (audioGen.get() != gen || !isActive()) return
+                val shouldStartPlay: Boolean
+                synchronized(audioLock) {
+                    if (audioGen.get() != gen) return
+                    shouldStartPlay = !audioTrackPlaying
+                }
+                writePcmBlocking(track, chunk, gen)
+                if (shouldStartPlay) {
+                    var startNow = false
+                    synchronized(audioLock) {
+                        if (audioGen.get() == gen && !audioTrackPlaying) {
+                            audioPrefillFrames++
+                            if (audioPrefillFrames >= OpalCastPeerClient.AUDIO_PREFILL_FRAMES) {
+                                audioTrackPlaying = true
+                                startNow = true
+                            }
+                        }
+                    }
+                    if (startNow) {
+                        try { track.play() } catch (_: Throwable) {}
+                    }
+                }
             }
         }
     }
 
-    private fun writePcmBlocking(track: AudioTrack, src: ByteBuffer, totalBytes: Int) {
-        var remaining = totalBytes
-        while (remaining > 0 && isActive()) {
-            val written = track.write(src, remaining, AudioTrack.WRITE_BLOCKING)
+    private fun writePcmBlocking(track: AudioTrack, pcm: ByteArray, expectedGen: Long) {
+        var offset = 0
+        var remaining = pcm.size
+        while (remaining > 0 && isActive() && audioGen.get() == expectedGen) {
+            val written = try {
+                track.write(pcm, offset, remaining, AudioTrack.WRITE_BLOCKING)
+            } catch (_: Throwable) {
+                break
+            }
             if (written <= 0) break
+            offset += written
             remaining -= written
         }
     }
 
-    private fun releaseVideoDecoderLocked() {
+    private fun detachVideoDecoderLocked(): Pair<MediaCodec?, Thread?> {
         videoConfigured = false
         val c = videoCodec
         videoCodec = null
         val t = videoDrainThread
         videoDrainThread = null
-        t?.interrupt()
-        if (c != null) {
-            try { c.stop() } catch (_: Throwable) {}
-            try { c.release() } catch (_: Throwable) {}
+        return c to t
+    }
+
+    private fun stopAndReleaseVideoResources(codec: MediaCodec?, drainThread: Thread?) {
+        if (drainThread != null) {
+            drainThread.interrupt()
+            if (drainThread !== Thread.currentThread()) {
+                try {
+                    drainThread.join(DRAIN_JOIN_TIMEOUT_MS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            }
+        }
+        if (codec != null) {
+            try { codec.stop() } catch (_: Throwable) {}
+            try { codec.release() } catch (_: Throwable) {}
         }
     }
 
-    private fun releaseAudioDecoderLocked() {
-        audioQueue.clear()
-        audioTrackPlaying = false
-        audioPrefillFrames = 0
-        val t = audioTrack
-        audioTrack = null
-        if (t != null) {
-            try { t.stop() } catch (_: Throwable) {}
-            try { t.release() } catch (_: Throwable) {}
+    private fun releaseAudioDecoder() {
+        val t: AudioTrack?
+        val c: MediaCodec?
+        synchronized(audioLock) {
+            audioGen.incrementAndGet()
+            audioQueue.clear()
+            audioTrackPlaying = false
+            audioPrefillFrames = 0
+            t = audioTrack
+            audioTrack = null
+            c = audioCodec
+            audioCodec = null
         }
-        val c = audioCodec
-        audioCodec = null
+        if (t != null) {
+            // Unblock any active WRITE_BLOCKING call BEFORE acquiring audioWriteLock for release().
+            try { t.pause() } catch (_: Throwable) {}
+            try { t.flush() } catch (_: Throwable) {}
+            try { t.stop() } catch (_: Throwable) {}
+            synchronized(audioWriteLock) {
+                try { t.release() } catch (_: Throwable) {}
+            }
+        }
         if (c != null) {
             try { c.stop() } catch (_: Throwable) {}
             try { c.release() } catch (_: Throwable) {}

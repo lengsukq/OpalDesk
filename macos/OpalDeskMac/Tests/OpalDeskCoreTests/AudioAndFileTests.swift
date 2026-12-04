@@ -205,10 +205,12 @@ struct AudioAndFileTests {
         try await Task.sleep(nanoseconds: 20_000_000)
     }
 
-    @Test("AdbDaemonBootstrapper script mirrors start_opaldesk.sh security & MIUI invariants")
+    @Test("AdbDaemonBootstrapper script mirrors start_opaldesk.sh security invariants with zero OEM/overlay hacks")
     func adbBootstrapScriptInvariants() {
         let withHelper = AdbDaemonBootstrapper.buildRemoteBootstrapScript(expectHelperInstalled: true)
-        #expect(withHelper.contains("appops set io.github.lengsukq.opaldesk 10021 allow"))
+        #expect(!withHelper.contains("10021"))
+        #expect(!withHelper.contains("SYSTEM_ALERT_WINDOW"))
+        #expect(!withHelper.contains("opaldesk_healed_v2"))
         #expect(withHelper.contains("runcon u:r:shell:s0"))
         #expect(withHelper.contains("set -C; : > /data/local/tmp/opaldesk.log"))
         #expect(withHelper.contains("chown -h 2000:2000"))
@@ -435,5 +437,119 @@ struct AudioAndFileTests {
                 onProgress: { _ in }
             )
         }
+    }
+
+    @Test("FileSender.cancelAll cancels every in-flight streaming task and empties tracked state")
+    func fileSenderCancelAllDrainsActiveTasks() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("opaldesk-cancelall-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let fileA = tempDir.appendingPathComponent("a.bin")
+        let fileB = tempDir.appendingPathComponent("b.bin")
+        try Data(repeating: 0x11, count: 16_384).write(to: fileA)
+        try Data(repeating: 0x22, count: 16_384).write(to: fileB)
+
+        let sender = FileSender(chunkSize: 4096)
+        _ = try sender.sendFile(
+            at: fileA,
+            sendFrame: { _ in try? await Task.sleep(nanoseconds: 5_000_000_000) },
+            onProgress: { _ in }
+        )
+        _ = try sender.sendFile(
+            at: fileB,
+            sendFrame: { _ in try? await Task.sleep(nanoseconds: 5_000_000_000) },
+            onProgress: { _ in }
+        )
+        #expect(sender.trackedTransferCount == 2)
+        #expect(sender.trackedTaskCount == 2)
+
+        let abortedIds = OSAllocatedUnfairLock<[UInt32]>(initialState: [])
+        let cancelledStatuses = OSAllocatedUnfairLock<[FileTransferStatus]>(initialState: [])
+        sender.cancelAll(
+            sendFrame: { frame in
+                if let chunk = try? FileTransferChunkPayload.decode(from: frame.payload),
+                   chunk.chunkFlags.contains(.abort)
+                {
+                    abortedIds.withLock { $0.append(chunk.transferId) }
+                }
+            },
+            onProgress: { progress in
+                cancelledStatuses.withLock { $0.append(progress.status) }
+            }
+        )
+
+        #expect(sender.trackedTransferCount == 0)
+        #expect(sender.trackedTaskCount == 0)
+        #expect(abortedIds.withLock { $0.count } == 2)
+        #expect(cancelledStatuses.withLock { $0 } == [.cancelled, .cancelled])
+    }
+
+    @Test("AdbManager coalesces concurrent ensureForward per serial and recovers dead-PID journal entries")
+    func adbManagerCoalescingAndOrphanJournalRecovery() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("opaldesk-adb-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let fakeAdb = tempDir.appendingPathComponent("adb")
+        try "#!/bin/sh\nexit 0\n".write(to: fakeAdb, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeAdb.path)
+        let journalURL = tempDir.appendingPathComponent("adb-forwards.json")
+
+        let bootstrapCount = OSAllocatedUnfairLock<Int>(initialState: 0)
+        let forwardCommands = OSAllocatedUnfairLock<[[String]]>(initialState: [])
+
+        let manager = AdbManager(
+            customAdbPath: fakeAdb.path,
+            journalURL: journalURL,
+            commandExecutor: { _, args, _ in
+                forwardCommands.withLock { $0.append(args) }
+                if args.contains("forward") && args.contains("tcp:0") {
+                    return (0, "19988\n", "")
+                }
+                return (0, "", "")
+            },
+            daemonBootstrapper: { _, _ in
+                bootstrapCount.withLock { $0 += 1 }
+                try? await Task.sleep(nanoseconds: 40_000_000)
+            }
+        )
+
+        // Two concurrent ensureForward calls for the same serial coalesce into a single bootstrap & forward.
+        async let first = manager.ensureForward(serial: "SER123")
+        async let second = manager.ensureForward(serial: "SER123")
+        let (h1, h2) = try await (first, second)
+        #expect(h1 == h2)
+        #expect(h1.localPort == 19988)
+        #expect(bootstrapCount.withLock { $0 } == 1)
+        #expect(manager.snapshotActiveForwards() == [h1])
+
+        // Reusing an active forward performs zero additional adb calls.
+        let h3 = try await manager.ensureForward(serial: "SER123")
+        #expect(h3 == h1)
+        #expect(bootstrapCount.withLock { $0 } == 1)
+
+        // Removing the forward cleans both memory and persisted journal.
+        await manager.removeForward(h1)
+        #expect(manager.snapshotActiveForwards().isEmpty)
+
+        // Seed journal with one dead PID (999999) and one live OTHER process PID (parent PID) and verify startup recovery.
+        let entries = [
+            AdbManager.JournaledForward(serial: "DEAD_DEV", localPort: 23456, ownerPid: 999_999),
+            AdbManager.JournaledForward(serial: "LIVE_DEV", localPort: 23457, ownerPid: getppid())
+        ]
+        try JSONEncoder().encode(entries).write(to: journalURL, options: .atomic)
+        forwardCommands.withLock { $0.removeAll() }
+
+        await manager.recoverOrphanedForwardsOnStartup()
+        let recorded = forwardCommands.withLock { $0 }
+        #expect(recorded.contains(["-s", "DEAD_DEV", "forward", "--remove", "tcp:23456"]))
+        #expect(!recorded.contains(["-s", "LIVE_DEV", "forward", "--remove", "tcp:23457"]))
+
+        let remainingData = try Data(contentsOf: journalURL)
+        let remaining = try JSONDecoder().decode([AdbManager.JournaledForward].self, from: remainingData)
+        #expect(remaining.map(\.serial) == ["LIVE_DEV"])
     }
 }

@@ -150,6 +150,7 @@ fun DexMacTaskbar(
     dexSettingsRunning: Boolean = false,
     dexSettingsActive: Boolean = false,
     onToggleDexSettings: () -> Unit = {},
+    topBarVisible: Boolean = false,
 ) {
     val ctx = LocalContext.current
     val dockDrag = LocalDockShortcutDrag.current
@@ -194,7 +195,11 @@ fun DexMacTaskbar(
     val rimBoost = DockAppearancePolicy.glassRimBoost(dockCustom.glassStyle)
     val effectScale = (baseEffectScale * rimBoost).coerceIn(0f, 1.35f)
     val isFloating = dockCustom.floatingStyle
-    val dockPos = if (onCollapseToOrb != null) DockPosition.BOTTOM else dockCustom.position
+    val dockPos = DockCustomizationStore.resolveEffectivePosition(
+        position = dockCustom.position,
+        orbMode = onCollapseToOrb != null,
+        topBarVisible = topBarVisible,
+    )
     val isVertical = dockPos.isVertical
     val activeDockWidgets = remember(dockCustom.dockWidgetIds) {
         DockWidgetType.resolveActive(dockCustom.dockWidgetIds)

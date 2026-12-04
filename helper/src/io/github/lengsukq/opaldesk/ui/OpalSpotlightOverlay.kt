@@ -183,6 +183,7 @@ fun OpalSpotlightOverlay(
     onSelectItem: (SpotlightItem) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    extraTopInsetDp: Float = 0f,
     onContextItem: ((SpotlightItem, Offset) -> Unit)? = null,
 ) {
     val drag = LocalSpotlightDrag.current
@@ -274,7 +275,10 @@ fun OpalSpotlightOverlay(
             hostView.rootWindowInsets?.displayCutout?.safeInsetTop ?: 0,
         )
         val statusInsetPx = WindowInsets.statusBars.getTop(density)
-        val safeTopInsetDp = with(density) { maxOf(cutoutInsetPx, statusInsetPx).toDp() }
+        val safeTopInsetDp = maxOf(
+            with(density) { maxOf(cutoutInsetPx, statusInsetPx).toDp() },
+            extraTopInsetDp.coerceAtLeast(0f).dp,
+        )
         val topOffset = SpotlightLayoutPolicy.computeTopOffsetDp(
             maxHeightDp = maxHeight.value,
             isCompact = isCompact,

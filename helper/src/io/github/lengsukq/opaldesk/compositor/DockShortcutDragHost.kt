@@ -5,9 +5,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalContext
 import android.widget.Toast
+import io.github.lengsukq.opaldesk.BridgeClient
 import io.github.lengsukq.opaldesk.R
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
+import io.github.lengsukq.opaldesk.prefs.DockPosition
+import io.github.lengsukq.opaldesk.protocol.BridgeProtocol
+import io.github.lengsukq.opaldesk.protocol.CompositorWindow
 import io.github.lengsukq.opaldesk.ui.*
+import io.github.lengsukq.opaldesk.widgets.DesktopGridShortcutItem
 import io.github.lengsukq.opaldesk.widgets.DesktopPlacementStore
 import kotlinx.coroutines.delay
 
@@ -15,10 +20,47 @@ internal data class DockDesktopDropPlan(val addShortcut: Boolean, val removePin:
 
 internal object DockDesktopDropPolicy {
     fun plan(position: Offset, start: Offset, desktop: Rect?, dock: Rect?, minimumDistance: Float,
-             installed: Boolean, alreadyOnDesktop: Boolean, pinned: Boolean): DockDesktopDropPlan? {
+             installed: Boolean, alreadyOnDesktop: Boolean, pinned: Boolean, trash: Rect? = null): DockDesktopDropPlan? {
         if (!installed || (position - start).getDistance() < minimumDistance ||
-            SpotlightDropPolicy.target(position, desktop, dock) != SpotlightDropTarget.DESKTOP) return null
+            SpotlightDropPolicy.target(position, desktop, dock, trash) != SpotlightDropTarget.DESKTOP) return null
         return DockDesktopDropPlan(!alreadyOnDesktop, pinned)
+    }
+}
+
+internal enum class DockTrashAction { UNPIN_FROM_DOCK, CLOSE_RUNNING_WINDOWS, NONE }
+
+internal object DockTrashDropPolicy {
+    fun action(
+        target: SpotlightDropTarget,
+        distance: Float,
+        minimumDistance: Float,
+        pinned: Boolean,
+        hasRunningWindows: Boolean,
+    ): DockTrashAction = when {
+        target != SpotlightDropTarget.TRASH || distance < minimumDistance -> DockTrashAction.NONE
+        pinned -> DockTrashAction.UNPIN_FROM_DOCK
+        hasRunningWindows -> DockTrashAction.CLOSE_RUNNING_WINDOWS
+        else -> DockTrashAction.NONE
+    }
+}
+
+internal enum class DesktopTrashAction { REMOVE_APP_SHORTCUT, HIDE_GUIDE_ICON, NONE }
+
+internal object DesktopTrashDropPolicy {
+    fun action(
+        target: SpotlightDropTarget,
+        distance: Float,
+        minimumDistance: Float,
+        builtin: BuiltinDesktopShortcut?,
+        guideVisible: Boolean,
+        onDesktop: Boolean,
+    ): DesktopTrashAction = when {
+        target != SpotlightDropTarget.TRASH || distance < minimumDistance -> DesktopTrashAction.NONE
+        builtin == BuiltinDesktopShortcut.DEX_SETTINGS -> DesktopTrashAction.NONE
+        builtin == BuiltinDesktopShortcut.GUIDE ->
+            if (guideVisible) DesktopTrashAction.HIDE_GUIDE_ICON else DesktopTrashAction.NONE
+        onDesktop -> DesktopTrashAction.REMOVE_APP_SHORTCUT
+        else -> DesktopTrashAction.NONE
     }
 }
 
@@ -36,13 +78,18 @@ internal object DesktopDockDropPolicy {
     }
 }
 
-/** Dock and desktop gestures share lift/landing feedback; transfers move shortcuts, never apps. */
+/** Dock and desktop gestures share lift/landing feedback; transfers move or remove shortcuts, never apps. */
 @Composable
 internal fun DockShortcutDragHost(
     ui: WorkspaceUiState,
     density: Float,
     enabled: Boolean,
     desktopEnabled: Boolean = enabled,
+    canvasW: Int = 0,
+    canvasH: Int = 0,
+    dockPosition: DockPosition = DockPosition.BOTTOM,
+    topBarDp: Float = io.github.lengsukq.opaldesk.protocol.CompositorGeometry.TOP_BAR_DP,
+    windows: List<CompositorWindow> = emptyList(),
     content: @Composable () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -53,31 +100,86 @@ internal fun DockShortcutDragHost(
     var desktopLandingTarget by remember { mutableStateOf(SpotlightDropTarget.NONE) }
     var landing by remember { mutableStateOf<SpotlightDragItem?>(null) }
     var landingCenter by remember { mutableStateOf<Offset?>(null) }
-    var accepted by remember { mutableStateOf(false) }
+    var landingTarget by remember { mutableStateOf(SpotlightDropTarget.NONE) }
     val isZh = ctx.resources.configuration.locales[0].language == "zh"
     val grid = ui.desktopDropGrid
+    val latestWindows by rememberUpdatedState(windows)
+    val latestDockPosition by rememberUpdatedState(dockPosition)
+    val latestTopBarDp by rememberUpdatedState(topBarDp)
+    val latestCanvasW by rememberUpdatedState(canvasW)
+    val latestCanvasH by rememberUpdatedState(canvasH)
+    val dockPinnedPkgs by AppPrefs.dockPinnedFlow.collectAsState()
+    fun resolveTrashBounds(dockBounds: Rect?): Rect? =
+        if (latestCanvasW > 0 && latestCanvasH > 0) {
+            SpotlightDropPolicy.trashBounds(
+                canvasW = latestCanvasW.toFloat(),
+                canvasH = latestCanvasH.toFloat(),
+                density = density,
+                dockPosition = latestDockPosition,
+                dockBounds = dockBounds,
+                topBarDp = latestTopBarDp,
+            )
+        } else {
+            null
+        }
+    val trashBounds = resolveTrashBounds(drag.sourceBounds.takeIf { enabled })
 
     SideEffect {
         drag.onDrop = { item ->
             val latestGrid = ui.desktopDropGrid
-            val plan = if (enabled) DockDesktopDropPolicy.plan(
-                item.position, item.start, latestGrid?.bounds, drag.sourceBounds, 12f * density,
-                ui.allApps.any { it.appKey == item.appKey },
-                item.appKey in AppPrefs.getDesktopShortcuts(ctx),
-                item.appKey in AppPrefs.getDockPinnedPackages(ctx),
-            ) else null
-            accepted = plan != null
-            landingCenter = if (plan == null) item.start else if (plan.addShortcut) latestGrid?.cellCenter(item.position) else item.position
-            drag.settling = true
-            landing = item
-            // Commit only after a valid release. Existing desktop shortcuts keep their positions.
-            if (plan != null && latestGrid != null) {
-                if (plan.addShortcut) {
-                    val (col, row) = latestGrid.cellAt(item.position)
-                    DesktopPlacementStore.place(ctx, latestGrid.slot, latestGrid.cols, "app_${item.appKey}", col, row)
-                    AppPrefs.toggleDesktopShortcut(ctx, item.appKey)
+            val latestTrash = resolveTrashBounds(drag.sourceBounds.takeIf { enabled })
+            val minDist = 12f * density
+            val distance = (item.position - item.start).getDistance()
+            val pinned = item.appKey in AppPrefs.getDockPinnedPackages(ctx)
+            val matchingWindows = latestWindows.filter { it.appKey == item.appKey }
+            val rawTarget = SpotlightDropPolicy.target(item.position, latestGrid?.bounds, drag.sourceBounds, latestTrash)
+            val trashAction = if (enabled) {
+                DockTrashDropPolicy.action(rawTarget, distance, minDist, pinned, matchingWindows.isNotEmpty())
+            } else {
+                DockTrashAction.NONE
+            }
+            when (trashAction) {
+                DockTrashAction.UNPIN_FROM_DOCK -> {
+                    landingTarget = SpotlightDropTarget.TRASH
+                    landingCenter = latestTrash?.center ?: item.position
+                    drag.settling = true
+                    landing = item
+                    if (AppPrefs.removeDockPin(ctx, item.appKey)) {
+                        Toast.makeText(ctx, ctx.getString(R.string.workspace_dock_unpinned), Toast.LENGTH_SHORT).show()
+                    }
                 }
-                if (plan.removePin) AppPrefs.toggleDockPin(ctx, item.appKey)
+                DockTrashAction.CLOSE_RUNNING_WINDOWS -> {
+                    landingTarget = SpotlightDropTarget.TRASH
+                    landingCenter = latestTrash?.center ?: item.position
+                    drag.settling = true
+                    landing = item
+                    matchingWindows.forEach { win ->
+                        BridgeClient.sendWindowActionAsync(win.windowId, BridgeProtocol.WinAction.CLOSE)
+                    }
+                    Toast.makeText(ctx, ctx.getString(R.string.workspace_window_closed_toast, item.title), Toast.LENGTH_SHORT).show()
+                }
+                DockTrashAction.NONE -> {
+                    val plan = if (enabled) DockDesktopDropPolicy.plan(
+                        item.position, item.start, latestGrid?.bounds, drag.sourceBounds, minDist,
+                        ui.allApps.any { it.appKey == item.appKey },
+                        item.appKey in AppPrefs.getDesktopShortcuts(ctx),
+                        pinned,
+                        trash = latestTrash,
+                    ) else null
+                    landingTarget = if (plan != null) SpotlightDropTarget.DESKTOP else SpotlightDropTarget.NONE
+                    landingCenter = if (plan == null) item.start else if (plan.addShortcut) latestGrid?.cellCenter(item.position) else item.position
+                    drag.settling = true
+                    landing = item
+                    // Commit only after a valid release. Existing desktop shortcuts keep their positions.
+                    if (plan != null && latestGrid != null) {
+                        if (plan.addShortcut) {
+                            val (col, row) = latestGrid.cellAt(item.position)
+                            DesktopPlacementStore.place(ctx, latestGrid.slot, latestGrid.cols, DesktopGridShortcutItem.appPlacementKey(item.appKey), col, row)
+                            AppPrefs.toggleDesktopShortcut(ctx, item.appKey)
+                        }
+                        if (plan.removePin) AppPrefs.removeDockPin(ctx, item.appKey)
+                    }
+                }
             }
         }
     }
@@ -85,17 +187,47 @@ internal fun DockShortcutDragHost(
         desktopDrag.onDrop = { item ->
             val latestGrid = ui.desktopDropGrid
             val dock = drag.sourceBounds.takeIf { enabled }
-            val target = SpotlightDropPolicy.target(item.position, latestGrid?.bounds, dock)
+            val canTrash = desktopEnabled && item.builtin != BuiltinDesktopShortcut.DEX_SETTINGS
+            val latestTrash = if (canTrash) resolveTrashBounds(dock) else null
+            val target = SpotlightDropPolicy.target(item.position, latestGrid?.bounds, dock, latestTrash)
             val distance = (item.position - item.start).getDistance()
+            val minDist = 12f * density
             val builtin = item.builtin
-            if (builtin != null) {
-                val key = DesktopDockDropPolicy.builtinPlacementKey(builtin, target, distance, 12f * density, desktopEnabled &&
-                    (builtin != BuiltinDesktopShortcut.GUIDE || AppPrefs.isDesktopGuideIconVisible(ctx)))
+            val guideVisible = AppPrefs.isDesktopGuideIconVisible(ctx)
+            val exists = item.appKey in AppPrefs.getDesktopShortcuts(ctx)
+            val trashAction = if (canTrash) {
+                DesktopTrashDropPolicy.action(target, distance, minDist, builtin, guideVisible, exists)
+            } else {
+                DesktopTrashAction.NONE
+            }
+            if (trashAction != DesktopTrashAction.NONE) {
+                when (trashAction) {
+                    DesktopTrashAction.HIDE_GUIDE_ICON -> {
+                        AppPrefs.setDesktopGuideIconVisible(ctx, false)
+                        latestGrid?.let { DesktopPlacementStore.remove(ctx, it.slot, BuiltinDesktopShortcut.GUIDE.placementKey) }
+                        Toast.makeText(ctx, ctx.getString(R.string.workspace_guide_hidden_toast), Toast.LENGTH_SHORT).show()
+                    }
+                    DesktopTrashAction.REMOVE_APP_SHORTCUT -> {
+                        if (AppPrefs.removeDesktopShortcut(ctx, item.appKey)) {
+                            latestGrid?.let { DesktopPlacementStore.remove(ctx, it.slot, DesktopGridShortcutItem.appPlacementKey(item.appKey)) }
+                            Toast.makeText(ctx, ctx.getString(R.string.workspace_desktop_unpinned), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    DesktopTrashAction.NONE -> Unit
+                }
+                desktopLandingTarget = SpotlightDropTarget.TRASH
+                desktopLandingCenter = latestTrash?.center ?: item.position
+                desktopDrag.settlingBuiltin = builtin != null
+                desktopDrag.settling = true
+                desktopLanding = item
+            } else if (builtin != null) {
+                val key = DesktopDockDropPolicy.builtinPlacementKey(builtin, target, distance, minDist, desktopEnabled &&
+                    (builtin != BuiltinDesktopShortcut.GUIDE || guideVisible))
                 desktopLandingTarget = SpotlightDropTarget.NONE
                 desktopLandingCenter = item.start
                 if (key != null && latestGrid != null) {
-                    val (c,r) = latestGrid.cellAt(item.position)
-                    DesktopPlacementStore.place(ctx,latestGrid.slot,latestGrid.cols,key,c,r)
+                    val (c, r) = latestGrid.cellAt(item.position)
+                    DesktopPlacementStore.place(ctx, latestGrid.slot, latestGrid.cols, key, c, r)
                     desktopLandingTarget = SpotlightDropTarget.DESKTOP
                     desktopLandingCenter = latestGrid.cellCenter(item.position)
                 }
@@ -104,8 +236,7 @@ internal fun DockShortcutDragHost(
                 desktopLanding = item
             } else {
                 val pins = AppPrefs.getDockPinnedPackages(ctx)
-                val exists = item.appKey in AppPrefs.getDesktopShortcuts(ctx)
-                val action = DesktopDockDropPolicy.action(target, distance, 12f * density, enabled && exists, item.appKey in pins, pins.size, AppPrefs.MAX_DOCK_PINNED)
+                val action = DesktopDockDropPolicy.action(target, distance, minDist, enabled && exists, item.appKey in pins, pins.size, AppPrefs.MAX_DOCK_PINNED)
                 val moved = when (action) {
                     DesktopDockDropAction.PIN_AND_REMOVE -> AppPrefs.toggleDockPin(ctx, item.appKey) == AppPrefs.DockPinResult.ADDED
                     DesktopDockDropAction.REMOVE_DUPLICATE -> true
@@ -116,12 +247,13 @@ internal fun DockShortcutDragHost(
                 desktopLandingCenter = item.start
                 if (moved) {
                     // Never delete the desktop shortcut before confirming the Dock pin exists.
-                    if (item.appKey in AppPrefs.getDesktopShortcuts(ctx)) AppPrefs.toggleDesktopShortcut(ctx, item.appKey)
+                    AppPrefs.removeDesktopShortcut(ctx, item.appKey)
+                    latestGrid?.let { DesktopPlacementStore.remove(ctx, it.slot, DesktopGridShortcutItem.appPlacementKey(item.appKey)) }
                     desktopLandingTarget = SpotlightDropTarget.DOCK
                     desktopLandingCenter = item.position
-                } else if (desktopEnabled && exists && distance >= 12f * density && target == SpotlightDropTarget.DESKTOP && latestGrid != null) {
-                    val (c,r) = latestGrid.cellAt(item.position)
-                    DesktopPlacementStore.place(ctx,latestGrid.slot,latestGrid.cols,"app_\${item.appKey}",c,r)
+                } else if (desktopEnabled && exists && distance >= minDist && target == SpotlightDropTarget.DESKTOP && latestGrid != null) {
+                    val (c, r) = latestGrid.cellAt(item.position)
+                    DesktopPlacementStore.place(ctx, latestGrid.slot, latestGrid.cols, DesktopGridShortcutItem.appPlacementKey(item.appKey), c, r)
                     desktopLandingTarget = SpotlightDropTarget.DESKTOP
                     desktopLandingCenter = latestGrid.cellCenter(item.position)
                 }
@@ -138,11 +270,12 @@ internal fun DockShortcutDragHost(
         if (landing != null) {
             delay(190L)
             landing = null
+            landingTarget = SpotlightDropTarget.NONE
             drag.settling = false
         }
     }
     LaunchedEffect(enabled) {
-        if (!enabled) { drag.cancel(); landing = null; drag.settling = false; drag.sourceBounds = null }
+        if (!enabled) { drag.cancel(); landing = null; landingTarget = SpotlightDropTarget.NONE; drag.settling = false; drag.sourceBounds = null }
     }
     LaunchedEffect(desktopEnabled) {
         if (!desktopEnabled) { desktopDrag.cancel(); desktopLanding = null; desktopDrag.settling = false; desktopDrag.settlingBuiltin = false }
@@ -152,17 +285,53 @@ internal fun DockShortcutDragHost(
         LocalDesktopShortcutDrag provides if (desktopEnabled) desktopDrag else null) { content() }
     (desktopLanding ?: desktopDrag.item)?.let { item ->
         val dockBounds = drag.sourceBounds.takeIf { enabled }
-        val target = if (desktopLanding != null) desktopLandingTarget else SpotlightDropPolicy.target(item.position, grid?.bounds, dockBounds)
+        val itemTrash = trashBounds.takeIf {
+            item.builtin != BuiltinDesktopShortcut.DEX_SETTINGS &&
+                (desktopLanding == null || desktopLandingTarget == SpotlightDropTarget.TRASH)
+        }
+        val target = if (desktopLanding != null) {
+            desktopLandingTarget
+        } else {
+            SpotlightDropPolicy.target(item.position, grid?.bounds, dockBounds, itemTrash)
+        }
         val effectiveTarget = if (item.builtin != null && target == SpotlightDropTarget.DOCK) SpotlightDropTarget.NONE else target
-        SpotlightDropFeedback(item, dockBounds.takeIf { item.builtin == null }, grid, effectiveTarget, isZh, desktopLanding != null,
-            settleCenter = desktopLandingCenter.takeIf { desktopLanding != null })
+        SpotlightDropFeedback(
+            item = item,
+            dock = dockBounds.takeIf { item.builtin == null },
+            grid = grid,
+            target = effectiveTarget,
+            isZh = isZh,
+            settling = desktopLanding != null,
+            settleCenter = desktopLandingCenter.takeIf { desktopLanding != null },
+            trash = itemTrash,
+            trashLabel = ctx.getString(R.string.workspace_desktop_drag_remove),
+        )
     }
     (landing ?: drag.item)?.let { item ->
+        val isPinned = item.appKey in dockPinnedPkgs
+        val isRunning = windows.any { it.appKey == item.appKey }
+        val itemTrash = trashBounds.takeIf {
+            (isPinned || isRunning) && (landing == null || landingTarget == SpotlightDropTarget.TRASH)
+        }
         val target = if (landing != null) {
-            if (accepted) SpotlightDropTarget.DESKTOP else SpotlightDropTarget.NONE
-        } else SpotlightDropPolicy.target(item.position, grid?.bounds, drag.sourceBounds)
-        SpotlightDropFeedback(item, null, grid, target, isZh, landing != null,
+            landingTarget
+        } else {
+            SpotlightDropPolicy.target(item.position, grid?.bounds, drag.sourceBounds, itemTrash)
+        }
+        val dockTrashLabel = ctx.getString(
+            if (isPinned) R.string.workspace_dock_drag_unpin else R.string.workspace_dock_drag_close_window,
+        )
+        SpotlightDropFeedback(
+            item = item,
+            dock = null,
+            grid = grid,
+            target = target,
+            isZh = isZh,
+            settling = landing != null,
             settleCenter = landingCenter.takeIf { landing != null },
-            showGridTarget = landing == null || (accepted && landingCenter != item.position))
+            showGridTarget = landing == null || (landingTarget == SpotlightDropTarget.DESKTOP && landingCenter != item.position),
+            trash = itemTrash,
+            trashLabel = dockTrashLabel,
+        )
     }
 }

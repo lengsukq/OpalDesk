@@ -43,6 +43,7 @@ pub struct LogStore {
     file_path: PathBuf,
     max_entries: usize,
     inner: Mutex<RingState>,
+    file_lock: Mutex<()>,
 }
 
 impl LogStore {
@@ -58,6 +59,7 @@ impl LogStore {
                 entries: VecDeque::with_capacity(max_entries.max(16)),
                 next_seq: 1,
             }),
+            file_lock: Mutex::new(()),
         };
         store.load_tail_from_disk(&file_path);
         store
@@ -93,6 +95,7 @@ impl LogStore {
             entry
         };
 
+        let _disk_guard = self.file_lock.lock().unwrap_or_else(|e| e.into_inner());
         append_line_to_disk(&self.file_path, &format!("{}\n", entry.format_line()));
         entry
     }
@@ -120,12 +123,14 @@ impl LogStore {
         if let Ok(mut guard) = self.inner.lock() {
             guard.entries.clear();
         }
+        let _disk_guard = self.file_lock.lock().unwrap_or_else(|e| e.into_inner());
         if self.file_path.exists() {
             let _ = fs::write(&self.file_path, b"");
         }
     }
 
     fn load_tail_from_disk(&self, path: &Path) {
+        let _disk_guard = self.file_lock.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(content) = fs::read_to_string(path) else {
             return;
         };

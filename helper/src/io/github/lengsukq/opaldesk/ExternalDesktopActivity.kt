@@ -524,18 +524,29 @@ class ExternalDesktopActivity : ComponentActivity() {
                     val scene by BridgeClient.sceneFlow.collectAsState()
                     val imeRequest by BridgeClient.imeBridgeRequestFlow.collectAsState()
                     val localTextFieldFocused by OpalImeFocusTracker.localComposeTextFieldFocusedFlow.collectAsState()
-                    val pluginState by io.github.lengsukq.opaldesk.ime.OpalDeskImeChannel.pluginStateFlow.collectAsState()
-                    val pluginSoftKbdVisible by io.github.lengsukq.opaldesk.ime.OpalDeskImeChannel.softKeyboardVisibleFlow.collectAsState()
                     val imeController = rememberNativeImeHostController()
                     directImeController = imeController
+                    val directImePendingShow by imeController.pendingShowFlow.collectAsState()
+                    val focusedLiveDisplayId = scene.focusedWindow
+                        ?.takeIf { !it.isMinimized && it.isLive }
+                        ?.displayId ?: -1
+                    val directFocusFlags = WorkstationKeyDispatcher.resolveCompositorWindowFocusFlags(
+                        focusedWindowDisplayId = focusedLiveDisplayId,
+                        windowLocalImeActive = imeState.bridgeImeActive ||
+                            imeState.effectiveWindowImePolicy == io.github.lengsukq.opaldesk.protocol.BridgeProtocol.DisplayImePolicy.LOCAL,
+                        localOverlayNeedsFocus = directLocalOverlayNeedsFocus,
+                        localTextFieldFocused = localTextFieldFocused,
+                        hostSoftImeVisible = directImeVisible || directImePendingShow,
+                        isForegroundActivityWindow = true,
+                    )
+                    LaunchedEffect(directFocusFlags) {
+                        WorkstationKeyDispatcher.applyCompositorWindowFocusFlags(window, directFocusFlags)
+                    }
                     DirectExtendedImeAndFocusEffects(
                         activity = this@ExternalDesktopActivity,
                         runningInPresentationMode = runningInPresentationMode,
-                        directLocalOverlayNeedsFocus = directLocalOverlayNeedsFocus,
-                        localTextFieldFocused = localTextFieldFocused,
                         directImeVisible = directImeVisible,
                         status = status,
-                        imeState = imeState,
                         scene = scene,
                         imeRequest = imeRequest,
                         overscanPct = overscanPct,
@@ -586,15 +597,8 @@ class ExternalDesktopActivity : ComponentActivity() {
                                 isExternalMonitor = true,
                                 externalMonitorSummary = directDisplaySummary,
                                 suppressFullscreenExitOverlay = curExtSession.isRemoteCastDisplay,
-                                imeActive = directImeVisible || (pluginState.pluginConnected && pluginSoftKbdVisible),
-                                onToggleSoftKeyboard = {
-                                    if (io.github.lengsukq.opaldesk.ime.OpalDeskImeChannel.isPluginSessionConnected) {
-                                        io.github.lengsukq.opaldesk.ime.OpalDeskImeChannel.toggleSoftKeyboard()
-                                    } else {
-                                        if (!directImeVisible) setDirectWindowNotFocusable(window, false)
-                                        imeController.toggleKeyboard(directImeVisible)
-                                    }
-                                },
+                                imeActive = directImeVisible,
+                                onToggleSoftKeyboard = { imeController.toggleKeyboard(directImeVisible) },
                                 onLocalOverlayNeedsFocusChanged = { directLocalOverlayNeedsFocus = it },
                                 virtualCursorPx = directCursor ?: remoteCursor,
                                 onPickCustomWallpaper = { wallpaperPicker.launch("image/*") },
@@ -720,6 +724,7 @@ class ExternalDesktopActivity : ComponentActivity() {
         Thread({
             BridgeClient.refreshStatus()
             BridgeClient.refreshSceneSnapshot()
+            BridgeClient.refreshDexImeState()
             BridgeClient.fetchInputBindingsAsync()
         }, "OpalExtDesktopSync").start()
     }

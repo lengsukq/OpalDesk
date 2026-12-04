@@ -273,7 +273,7 @@
     <string name="display_proj_mode_auto">Auto (Rec.)</string>
     <string name="display_proj_mode_pres">Force Presentation</string>
     <string name="display_overscan_title">TV Safe Margin (Overscan)</string>
-    <string name="display_overscan_hint">Add black margin if your TV crops the top bar or dock</string>
+    <string name="display_overscan_hint">Add black margin if your TV crops screen edges or the dock</string>
     <string name="display_overscan_off">0% Off</string>
     <string name="display_open_miracast_btn">Open System Wireless Display (Miracast)</string>
     <string name="display_project_btn">Cast</string>
@@ -287,7 +287,7 @@
     <string name="display_dpi_section_sub">Configure global window density or manage per-app DPI overrides</string>
     <string name="display_dpi_global_label">Global Window DPI</string>
     <string name="display_dpi_custom_global">Custom Global DPI</string>
-    <string name="display_dpi_empty_hint">No per-app DPI overrides yet. Inside DeX, tap the top-bar DPI button or long-press any app icon to tune live.</string>
+    <string name="display_dpi_empty_hint">No per-app DPI overrides yet. Inside DeX, right-click or long-press any app icon (or use the window/fullscreen DPI menu) to tune live.</string>
     <string name="display_dpi_configured_list">Configured Per-App DPI (%1$d)</string>
     <string name="display_dpi_reset_toast">Restored \"%1$s\" to follow global DPI</string>
     <string name="display_mouse_ext_short">Prefer Cast</string>
@@ -326,9 +326,8 @@
     <string name="display_shortcuts_active_count">%1$d Active</string>
     <string name="display_shortcuts_title">Keyboard Shortcuts</string>
     <string name="display_shortcuts_sub">Spotlight, Alt+Tab switcher, window tiling &amp; IME passthrough</string>
-    <string name="display_ime_yuyan_badge">Yuyan IME</string>
     <string name="display_ime_title">DeX Input Method</string>
-    <string name="display_ime_sub">In-display IME placement, Yuyan plugin &amp; locked keyboard</string>
+    <string name="display_ime_sub">In-display IME placement, cast text pipe &amp; locked keyboard</string>
     <string name="display_adaptive">Adaptive</string>
 
     <!-- Custom Resolution Panel -->
@@ -339,6 +338,11 @@
     <string name="res_switched_cast_toast">Switched cast resolution to %1$s</string>
     <string name="res_switch_cast_failed">Failed to switch cast resolution</string>
     <string name="res_set_default_toast">Set default target %1$s (applies on next connect)</string>
+    <string name="res_set_default_slot_toast">Bound %3$s to Slot %1$d \"%2$s\" (auto-applies on match)</string>
+    <string name="res_binding_slot_header">Editing Resolution for Slot</string>
+    <string name="res_local_slot_notice">Slot 1 (Local Desktop) always matches your device screen and never overrides display resolution. Switch to Slots 2–5 to configure external or cast resolutions.</string>
+    <string name="res_local_slot_immutable_toast">Slot 1 uses device native screen; select Slots 2–5 to bind resolution</string>
+    <string name="res_jump_to_slot_btn">Switch to %1$d·%2$s</string>
     <string name="res_restored_native_ext">Restored native external resolution</string>
     <string name="res_restore_native_failed">Failed to restore native resolution</string>
     <string name="res_restored_cast_negotiated">Restored negotiated cast resolution</string>
@@ -347,6 +351,8 @@
     <string name="res_prefix_wired_ext">External Display</string>
     <string name="res_idle_auto_apply">No display/cast connected · Auto-apply: %1$s</string>
     <string name="res_idle_hint">No display/cast connected · Pre-configure resolution or save presets</string>
+    <string name="res_idle_slot_auto_apply">Slot %1$d (%2$s) · Auto-applies %3$s on connect</string>
+    <string name="res_idle_slot_hint">Slot %1$d (%2$s) · Adaptive EDID / peer-negotiated on connect</string>
     <string name="res_override_active">Custom override active (native %1$d×%2$d)</string>
     <string name="res_restore_native_btn">Restore Native</string>
     <string name="res_revert_prompt">Applied custom %1$d×%2$d. Does the external display look okay? (Reverts in %3$ds)</string>
@@ -373,6 +379,7 @@
     <string name="res_save_preset">Save Preset</string>
     <string name="res_saved_preset_toast">Saved preset %1$s</string>
     <string name="res_auto_apply_title">Auto-Apply Default Resolution</string>
+    <string name="res_auto_apply_slot_title">Auto-Apply Resolution for Slot %1$d (%2$s)</string>
     <string name="res_auto_apply_sub">Auto-apply %1$s when external display or cast connects</string>
     <string name="res_mode_badge_native">Native</string>
     <string name="res_mode_badge_anisotropy">Scaled</string>
@@ -496,7 +503,10 @@
     <string name="slot_switched_toast">Switched to Slot %1$d \"%2$s\"</string>
     <string name="slot_saved_toast">Saved to Slot %1$d \"%2$s\"</string>
     <string name="slot_auto_dpi">Auto DPI</string>
-    <string name="slot_meta_line">%1$s · %2$d apps · %3$d win</string>
+    <string name="slot_res_local_native">Device Native</string>
+    <string name="slot_res_native_1to1">1:1 Native</string>
+    <string name="slot_res_adaptive_saved">Adaptive (Saved %1$s)</string>
+    <string name="slot_meta_line">%1$s · %2$s · %3$d apps · %4$d win</string>
     <string name="slot_auto_match_title">Auto-Match Slot by Display</string>
     <string name="slot_auto_match_sub">Loads matching slot automatically for phone, external monitor, or cast</string>
     <string name="slot_current_summary">Current: %1$s (%2$d bound · %3$d remembered bounds)</string>
@@ -515,7 +525,7 @@
     <string name="slot_quick_restore">Restore (%1$d)</string>
     <string name="slot_exit_no_changes">No unsaved config changes or open windows. Exit directly or save to a slot.</string>
     <string name="slot_exit_save_to">Save to: Slot %1$d · %2$s</string>
-    <string name="slot_exit_saved_meta">Saved: %1$s · %2$d apps · %3$d win</string>
+    <string name="slot_exit_saved_meta">Saved: %1$s · %2$s · %3$d apps · %4$d win</string>
     <string name="slot_exit_switch_slot">Switch Slot ▾</string>
     <string name="slot_exit_slot_label">Slot %1$d · %2$s</string>
     <string name="slot_exit_current_badge">Current</string>
@@ -812,7 +822,8 @@
     <string name="taskbar_cc_dock_custom">Dock Appearance</string>
     <string name="taskbar_cc_dock_visible">Show Bottom Dock</string>
     <string name="taskbar_cc_dock_visible_on">Preview dock appearance below</string>
-    <string name="taskbar_cc_dock_visible_off">Hidden · Use top bar for Apps &amp; Overview</string>
+    <string name="taskbar_cc_dock_visible_off">Hidden · Tap floating pill or right-click desktop for Apps</string>
+    <string name="taskbar_hidden_dock_apps">All Apps</string>
     <string name="taskbar_cc_dock_opacity">Background Opacity</string>
     <string name="taskbar_cc_dock_scale">Dock Size</string>
     <string name="taskbar_cc_ui_scale">UI Scale</string>
@@ -869,7 +880,7 @@
     <string name="workspace_trackpad_closed">Phone trackpad closed</string>
     <string name="workspace_trackpad_opened">Phone trackpad opened</string>
     <string name="workspace_trackpad_no_target">No external display trackpad target detected</string>
-    <string name="workspace_auto_blackout_toast">Host screen turned off (tap top bar or power key to wake)</string>
+    <string name="workspace_auto_blackout_toast">Host screen turned off (double-tap, double-press Vol+, or press Power to wake)</string>
     <string name="workspace_canvas_label">Desktop Canvas · %1$d×%2$d @ %3$dHz</string>
     <string name="workspace_auto_slot_toast">Auto-loaded Slot %1$d \"%2$s\"</string>
     <string name="workspace_dock_reset_toast">Restored default Dock appearance</string>
@@ -880,6 +891,10 @@
     <string name="workspace_dock_pinned">Pinned to Dock</string>
     <string name="workspace_dock_unpinned">Removed from Dock</string>
     <string name="workspace_dock_limit">Dock supports up to %1$d pinned apps; remove one first</string>
+    <string name="workspace_dock_drag_unpin">Remove from Dock</string>
+    <string name="workspace_dock_drag_close_window">Close Window</string>
+    <string name="workspace_desktop_drag_remove">Remove from Desktop</string>
+    <string name="workspace_window_closed_toast">Closed %1$s</string>
     <string name="workspace_win_active">Active</string>
     <string name="workspace_win_minimized">Minimized</string>
     <string name="workspace_win_hibernated">Hibernated</string>
@@ -892,7 +907,19 @@
     <string name="workspace_exit_dex_sub">Save your adjusted DPI, window bounds &amp; layout to any slot (1–5), or exit directly.</string>
     <string name="workspace_expose_title">Mission Control</string>
     <string name="workspace_expose_sub">%1$d window(s) · Tap a card to focus or wake</string>
+    <string name="workspace_expose_tools_open">Layout &amp; Tools</string>
+    <string name="workspace_expose_tools_close">Hide Tools</string>
     <string name="workspace_expose_close_all">Close All</string>
+    <string name="workspace_task_layout_title">Task Layouts</string>
+    <string name="workspace_task_layout_save">Pin Current Task</string>
+    <string name="workspace_task_layout_save_sub">Save %1$d app(s) &amp; bounds</string>
+    <string name="workspace_task_layout_name_hint">Task name (e.g. Coding Split)</string>
+    <string name="workspace_task_layout_confirm_save">Save</string>
+    <string name="workspace_task_layout_empty_hint">Arrange open apps, then tap \"Pin Current Task\" to restore them together anytime</string>
+    <string name="workspace_task_layout_apps_count">%1$d app(s) · Tap to open</string>
+    <string name="workspace_task_layout_saved_toast">Pinned task layout \"%1$s\" (%2$d window(s))</string>
+    <string name="workspace_task_layout_restoring_toast">Opening \"%1$s\" (%2$d window(s))</string>
+    <string name="workspace_task_layout_deleted_toast">Removed \"%1$s\"</string>
     <string name="workspace_expose_empty">No open windows</string>
     <string name="workspace_expose_live_vd">Live VirtualDisplay #%1$d</string>
     <string name="workspace_expose_tap_wake">Tap to wake window</string>
@@ -1053,4 +1080,44 @@
     <string name="display_wired_rotation_hint">Only affects the wired external display. Some devices may not support rotation.</string>
     <string name="display_wired_rotation_off">0°</string>
     <string name="display_wired_rotation_failed">The external display could not apply the selected rotation.</string>
+
+    <!-- Top Menu Bar & 4-Tab Control Center -->
+    <string name="topbar_migrated_top_dock_toast">Top Bar enabled — Dock moved to Bottom automatically</string>
+    <string name="topbar_tile_short">Tile</string>
+    <string name="topbar_menu_dex_settings">DeX Settings…</string>
+    <string name="topbar_menu_widget_store">Widget Store</string>
+    <string name="topbar_menu_edit_desktop">Edit Desktop</string>
+    <string name="topbar_menu_exit_edit_desktop">Done Editing Desktop</string>
+    <string name="topbar_menu_window_tiling">Window Tiling Layouts</string>
+    <string name="topbar_menu_hide_top_bar">Hide Top Menu Bar</string>
+    <string name="topbar_menu_show_top_bar">Show Top Menu Bar</string>
+    <string name="topbar_menu_faq">FAQ &amp; Troubleshooting</string>
+    <string name="taskbar_cc_tab_desktop">Desktop</string>
+    <string name="taskbar_cc_dex_settings">DeX Settings</string>
+    <string name="taskbar_cc_phone_speaker">Phone Speaker</string>
+    <string name="taskbar_cc_clarity">Window Clarity</string>
+    <string name="taskbar_cc_clarity_compat">Compat</string>
+    <string name="taskbar_cc_clarity_balanced">Balanced</string>
+    <string name="taskbar_cc_clarity_native">Native 1x</string>
+    <string name="taskbar_cc_bars_title">Top Bar &amp; Dock</string>
+    <string name="topbar_switch_title">Show Top Menu Bar</string>
+    <string name="topbar_switch_sub">Global across all 5 slots · Off by default</string>
+    <string name="dock_edge_label">Dock Edge</string>
+    <string name="dock_edge_orb_locked">Orb active</string>
+    <string name="topbar_blocks_top_dock_badge">Top disabled with Top Bar</string>
+    <string name="topbar_blocks_top_dock_toast">Top Bar is active — turn it off to place Dock at Top</string>
+    <string name="dock_edge_bottom">Bottom</string>
+    <string name="dock_edge_top">Top</string>
+    <string name="dock_edge_left">Left</string>
+    <string name="dock_edge_right">Right</string>
+    <string name="dock_orb_mode_title">Floating Orb Mode</string>
+    <string name="dock_auto_hide_title">Auto-hide Dock</string>
+    <string name="dock_glass_style_label">Glass Finish</string>
+    <string name="dock_glass_clear">Clear</string>
+    <string name="dock_glass_balanced">Balanced</string>
+    <string name="dock_glass_frosted">Frosted</string>
+    <string name="dock_size_compact">Compact</string>
+    <string name="dock_size_standard">Standard</string>
+    <string name="dock_size_large">Large</string>
+    <string name="desktop_editing_badge">Editing</string>
 </resources>

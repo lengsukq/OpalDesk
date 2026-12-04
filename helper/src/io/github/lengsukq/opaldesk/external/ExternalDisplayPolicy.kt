@@ -105,6 +105,7 @@ internal class ExternalAutoLaunchTracker {
 
 internal object ExternalAutoLaunchState {
     val tracker = ExternalAutoLaunchTracker()
+    val stabilityTracker = ExternalDisplayStabilityTracker()
 }
 
 object ExternalDisplayPolicy {

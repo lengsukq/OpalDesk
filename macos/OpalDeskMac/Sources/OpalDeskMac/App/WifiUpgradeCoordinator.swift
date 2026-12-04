@@ -21,20 +21,23 @@ public final class WifiUpgradeCoordinator {
     private var fallbackAdbForward: AdbForwardHandle?
     @ObservationIgnored
     private var fallbackAdbTransport: ActiveTransportKind?
-    @ObservationIgnored
-    private var deferredForwards: [AdbForwardHandle] = []
 
     public init() {}
 
-    /// Resets upgrade state and returns any fallback or deferred ADB forwards that still need removal.
+    /// Returns `true` when this coordinator is retaining `port` as a live fallback during a Wi-Fi upgrade.
+    public func isRetainingForwardPort(_ port: UInt16) -> Bool {
+        fallbackAdbForward?.localPort == port
+    }
+
+    /// Resets upgrade state and returns any fallback ADB forward that still needs removal.
+    @discardableResult
     public func reset() -> [AdbForwardHandle] {
         upgradeProbeTask?.cancel()
         upgradeProbeTask = nil
         isUpgradingToWifiTls = false
         hasRequestedWifiUpgrade = false
 
-        var remaining = deferredForwards
-        deferredForwards.removeAll()
+        var remaining: [AdbForwardHandle] = []
         if let fallback = fallbackAdbForward {
             remaining.append(fallback)
             fallbackAdbForward = nil
@@ -152,9 +155,13 @@ public final class WifiUpgradeCoordinator {
         }
     }
 
-    /// Finalizes a verified Wi-Fi TLS upgrade and removes the obsolete ADB forward tunnel.
+    /// Finalizes a verified Wi-Fi TLS upgrade and removes the obsolete ADB forward tunnel unless
+    /// an active popout window is still bound to that local port.
     /// Returns `true` when an in-progress Wi-Fi TLS upgrade was finalized.
-    public func finalizeUpgradeIfInProgress(adbManager: AdbManager) -> Bool {
+    public func finalizeUpgradeIfInProgress(
+        adbManager: AdbManager,
+        isPortStillInUse: (UInt16) -> Bool = { _ in false }
+    ) -> Bool {
         guard isUpgradingToWifiTls else { return false }
         isUpgradingToWifiTls = false
 
@@ -162,7 +169,7 @@ public final class WifiUpgradeCoordinator {
         fallbackAdbForward = nil
         fallbackAdbTransport = nil
 
-        if let oldForward {
+        if let oldForward, !isPortStillInUse(oldForward.localPort) {
             Task { [adbManager] in
                 await adbManager.removeForward(oldForward)
             }

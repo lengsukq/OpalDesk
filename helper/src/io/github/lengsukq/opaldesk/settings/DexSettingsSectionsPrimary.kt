@@ -9,13 +9,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -32,8 +28,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.lengsukq.opaldesk.BridgeClient
 import io.github.lengsukq.opaldesk.compositor.WorkspaceUiState
+import io.github.lengsukq.opaldesk.external.SlotResolutionPolicy
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
-import io.github.lengsukq.opaldesk.prefs.DockCustomizationConfig
 import io.github.lengsukq.opaldesk.prefs.DockCustomizationStore
 import io.github.lengsukq.opaldesk.prefs.DockGlassStyle
 import io.github.lengsukq.opaldesk.prefs.DockPosition
@@ -41,10 +37,8 @@ import io.github.lengsukq.opaldesk.prefs.DockSizePreset
 import io.github.lengsukq.opaldesk.prefs.OpalLocalePolicy
 import io.github.lengsukq.opaldesk.prefs.ProfileConfigStore
 import io.github.lengsukq.opaldesk.protocol.BridgeProtocol
-import io.github.lengsukq.opaldesk.ui.ChromeGlyph
 import io.github.lengsukq.opaldesk.ui.OpalButton
 import io.github.lengsukq.opaldesk.ui.OpalGlassSlider
-import io.github.lengsukq.opaldesk.ui.OpalGlyphIcon
 import io.github.lengsukq.opaldesk.ui.OpalPalette
 import io.github.lengsukq.opaldesk.ui.OpalSegmentedRow
 import io.github.lengsukq.opaldesk.ui.OpalStatusBadge
@@ -157,19 +151,20 @@ internal fun DexAppearanceSettingsSection(
                     label = "${slot.id + 1}",
                     selected = active,
                     onClick = {
-                        val loaded = ProfileConfigStore.loadSlot(ctx, slot.id)
-                        bridge.syncProfileToDaemonAsync(loaded)
-                        Toast.makeText(
-                            ctx,
-                            if (isZh) "已切换到插槽 ${slot.id + 1} · ${slot.name}" else "Switched to Slot ${slot.id + 1} · ${slot.name}",
-                            Toast.LENGTH_SHORT,
-                        ).show()
+                        bridge.switchProfileSlotAndApplyDisplayAsync(ctx, slot.id) { loaded ->
+                            Toast.makeText(
+                                ctx,
+                                if (isZh) "已切换到插槽 ${loaded.id + 1} · ${loaded.name}" else "Switched to Slot ${loaded.id + 1} · ${loaded.name}",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
                     },
                     modifier = Modifier.weight(1f),
                 )
             }
         }
         val activeSlot = profileState.activeSavedSlot
+        val slotResBadge = SlotResolutionPolicy.formatSlotResolutionBadge(activeSlot, isZh, compact = true)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -183,9 +178,9 @@ internal fun DexAppearanceSettingsSection(
                 )
                 OpalText(
                     text = if (profileState.hasUnsavedChanges) {
-                        if (isZh) "有未保存的实时调整" else "Unsaved live tweaks pending"
+                        if (isZh) "$slotResBadge · 有未保存的实时调整" else "$slotResBadge · Unsaved live tweaks"
                     } else {
-                        if (isZh) "已保存 ${activeSlot.savedLayout.size} 个窗口布局" else "${activeSlot.savedLayout.size} saved windows"
+                        if (isZh) "$slotResBadge · 已保存 ${activeSlot.savedLayout.size} 个窗口布局" else "$slotResBadge · ${activeSlot.savedLayout.size} saved windows"
                     },
                     fontSize = 11.5.sp,
                     color = if (profileState.hasUnsavedChanges) OpalPalette.AccentAmber else OpalPalette.TextSecondary,
@@ -234,7 +229,7 @@ internal fun DexAppearanceSettingsSection(
         )
         DexSettingsDivider()
         DexSettingsActionRow(
-            title = if (isZh) "编辑桌面组件" else "Edit Desktop Widgets",
+            title = if (isZh) "编辑桌面" else "Edit Desktop",
             subtitle = "",
             actionLabel = if (uiState.isWidgetEditMode) {
                 if (isZh) "退出编辑" else "Done"
@@ -273,10 +268,20 @@ internal fun DexDockSettingsSection(isZh: Boolean) {
     val ctx = LocalContext.current
     val config by DockCustomizationStore.observe(ctx).collectAsState()
     val dockVisible by AppPrefs.dockVisibleFlow.collectAsState()
+    val topBarVisible by AppPrefs.topBarVisibleFlow.collectAsState()
     val canChangePosition = DockCustomizationStore.canChangePosition(dockVisible, config.orbMode)
+    val effectivePos = DockCustomizationStore.resolveEffectivePosition(config.position, config.orbMode, topBarVisible)
+    val disabledPositionIndices = if (canChangePosition && topBarVisible) {
+        setOf(DockPosition.entries.indexOf(DockPosition.TOP))
+    } else {
+        emptySet()
+    }
 
-    // 1. Live Miniature Preview Bar / Orb Preview
-    DexDockLivePreviewCard(config = config, isZh = isZh)
+    // 1. Live Miniature Preview (Top Bar + Dock / Orb)
+    DexDockLivePreviewCard(config = config, topBarVisible = topBarVisible, isZh = isZh)
+
+    // 1.2 Global Top Menu Bar Card (default OFF, applies to all 5 slots)
+    DexTopBarSettingsCard(topBarVisible = topBarVisible, isZh = isZh)
 
     // 1.5 Dock Enable & 4-Edge Position
     DexSettingsGroupCard(
@@ -309,16 +314,37 @@ internal fun DexDockSettingsSection(isZh: Boolean) {
                     },
                     color = OpalPalette.AccentAmber,
                 )
+            } else if (topBarVisible) {
+                OpalStatusBadge(
+                    label = if (isZh) "顶栏开启时不可置顶" else "Top disabled with Top Bar",
+                    color = OpalPalette.AccentAmber,
+                )
             }
         }
         Box(modifier = Modifier.fillMaxWidth().alpha(if (canChangePosition) 1f else 0.42f)) {
             OpalSegmentedRow(
                 options = if (isZh) listOf("底部", "顶部", "左侧", "右侧") else listOf("Bottom", "Top", "Left", "Right"),
-                selectedIndex = DockPosition.entries.indexOf(config.position).coerceAtLeast(0),
+                selectedIndex = DockPosition.entries.indexOf(effectivePos).coerceAtLeast(0),
+                disabledIndices = disabledPositionIndices,
+                onDisabledSelect = {
+                    Toast.makeText(
+                        ctx,
+                        if (isZh) "已开启顶部菜单栏，Dock 不可置顶（关闭顶栏后可选择）"
+                        else "Top Bar is active — turn it off to place Dock at Top",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                },
                 onSelect = { idx ->
                     if (!canChangePosition) return@OpalSegmentedRow
                     val pos = DockPosition.entries.getOrElse(idx) { DockPosition.BOTTOM }
-                    DockCustomizationStore.update(ctx) { it.copy(position = pos) }
+                    if (!DockCustomizationStore.setPositionIfAllowed(ctx, pos, topBarVisible)) {
+                        Toast.makeText(
+                            ctx,
+                            if (isZh) "已开启顶部菜单栏，Dock 不可置顶（关闭顶栏后可选择）"
+                            else "Top Bar is active — turn it off to place Dock at Top",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
                 },
             )
         }
@@ -477,7 +503,12 @@ internal fun DexDockSettingsSection(isZh: Boolean) {
         )
         OpalSwitchRow(
             title = if (isZh) "显示设置图标" else "Show Settings Button",
-            subtitle = "",
+            subtitle = if (!topBarVisible && !config.showSettingsButton) {
+                if (isZh) "提示：可通过桌面右键、Spotlight 搜索或桌面设置图标随时打开控制中心"
+                else "Tip: Open Control Center anytime via desktop right-click, Spotlight, or DeX Settings icon"
+            } else {
+                ""
+            },
             checked = config.showSettingsButton,
             onCheckedChange = { enabled ->
                 DockCustomizationStore.update(ctx) { it.copy(showSettingsButton = enabled) }
@@ -515,143 +546,18 @@ internal fun DexDockSettingsSection(isZh: Boolean) {
 }
 
 @Composable
-private fun DexDockLivePreviewCard(config: DockCustomizationConfig, isZh: Boolean) {
-    val isDark = OpalPalette.isDark
-    val previewBg = Brush.linearGradient(
-        if (isDark) listOf(Color(0xFF0E1B31), Color(0xFF1F3558), Color(0xFF282047))
-        else listOf(Color(0xFFCDE2FC), Color(0xFFDAD7FA), Color(0xFFF6D9EB)),
-    )
-    val glassAlpha = when (config.glassStyle) {
-        DockGlassStyle.CLEAR -> if (isDark) 0.28f else 0.34f
-        DockGlassStyle.BALANCED -> if (isDark) 0.54f else 0.62f
-        DockGlassStyle.FROSTED -> if (isDark) 0.80f else 0.86f
-    }
-    val iconSize = when (config.sizePreset) {
-        DockSizePreset.COMPACT -> 22.dp
-        DockSizePreset.STANDARD -> 27.dp
-        DockSizePreset.LARGE -> 32.dp
-    }
-
-    DexSettingsGroupCard(
-        title = if (isZh) "实时效果预览" else "Live Preview",
-        subtitle = if (config.orbMode) {
-            val pct = (config.clampedOrbOpacity() * 100f).roundToInt()
-            if (isZh) "小白点悬浮球模式 · 透明度 $pct%" else "Floating Orb Mode · Opacity $pct%"
-        } else {
-            val styleTag = if (config.floatingStyle) (if (isZh) "悬浮" else "Floating") else (if (isZh) "贴边" else "Edge")
-            val hideTag = if (config.autoHide) {
-                val sec = config.clampedAutoHideDelaySec()
-                if (isZh) " · 自动隐藏 ${sec}s" else " · Auto-hide ${sec}s"
-            } else ""
-            if (isZh) "实时微缩 Dock（$styleTag$hideTag）" else "Live Mini Dock ($styleTag$hideTag)"
-        },
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth().height(104.dp).clip(RoundedCornerShape(16.dp))
-                .background(previewBg).border(0.8.dp, OpalPalette.BorderSubtle, RoundedCornerShape(16.dp)),
-        ) {
-            if (config.orbMode) {
-                val orbAlpha = config.clampedOrbOpacity()
-                val effectiveAlpha = if (config.orbIdleDim) (orbAlpha * 0.86f).coerceIn(0.22f, 1f) else orbAlpha
-                val orbDiameter = when (config.sizePreset) {
-                    DockSizePreset.COMPACT -> 36.dp
-                    DockSizePreset.STANDARD -> 42.dp
-                    DockSizePreset.LARGE -> 48.dp
-                }
-                val orbAlign = if (config.orbDockedRight) Alignment.CenterEnd else Alignment.CenterStart
-                val orbPadding = if (config.orbSnapToEdge) 8.dp else 24.dp
-
-                Row(
-                    modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    OpalStatusBadge(if (config.orbSnapToEdge) (if (isZh) "靠边吸附" else "Edge Snap") else (if (isZh) "自由悬浮" else "Free Float"), OpalPalette.AccentBlue)
-                    if (config.orbHoverExpand) {
-                        OpalStatusBadge(if (isZh) "悬停展开" else "Hover Expand", OpalPalette.AccentEmerald)
-                    }
-                }
-
-                val orbBrush = Brush.radialGradient(
-                    listOf(
-                        Color.White.copy(alpha = (effectiveAlpha * 0.92f).coerceIn(0.20f, 0.98f)),
-                        (if (isDark) Color(0xFF28344B) else Color(0xFFDCE8FC)).copy(alpha = effectiveAlpha),
-                    ),
-                )
-                val orbRim = Brush.verticalGradient(
-                    listOf(
-                        Color.White.copy(alpha = (effectiveAlpha * 0.95f).coerceIn(0.25f, 1f)),
-                        Color.White.copy(alpha = (effectiveAlpha * 0.30f).coerceIn(0.10f, 0.50f)),
-                    ),
-                )
-                Box(
-                    modifier = Modifier
-                        .align(orbAlign).padding(horizontal = orbPadding).size(orbDiameter)
-                        .clip(CircleShape).background(orbBrush).border(1.4.dp, orbRim, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier.size(orbDiameter * 0.44f).clip(CircleShape)
-                            .background(Color.White.copy(alpha = (effectiveAlpha * 0.88f).coerceIn(0.22f, 0.96f)))
-                            .border(1.dp, OpalPalette.AccentBlue.copy(alpha = 0.45f), CircleShape),
-                    )
-                }
-            } else {
-                val dockShape = if (config.floatingStyle) RoundedCornerShape(16.dp) else RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)
-                val dockFill = (if (isDark) Color(0xFF192132) else Color.White).copy(alpha = glassAlpha)
-                val dockModifier = if (config.floatingStyle) {
-                    Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp, start = 14.dp, end = 14.dp)
-                } else {
-                    Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                }
-                Row(
-                    modifier = dockModifier.clip(dockShape).background(dockFill)
-                        .border(0.9.dp, Color.White.copy(alpha = if (isDark) 0.28f else 0.72f), dockShape)
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
-                ) {
-                    if (config.showSearchButton) {
-                        MiniDockTile(iconSize, Color(0xFF0A84FF), ChromeGlyph.SEARCH, showDot = false)
-                    }
-                    if (config.showSettingsButton) {
-                        MiniDockTile(iconSize, Color(0xFF64748B), ChromeGlyph.CONTROL_CENTER, showDot = false)
-                    }
-                    if (config.showRunningApps) {
-                        MiniDockTile(iconSize, Color(0xFF30D158), ChromeGlyph.HOME_DESKTOP, showDot = config.showRunningDots)
-                        MiniDockTile(iconSize, Color(0xFFFF9F0A), ChromeGlyph.EXPOSE, showDot = config.showRunningDots)
-                        MiniDockTile(iconSize, Color(0xFFFF375F), ChromeGlyph.MIC, showDot = false)
-                    }
-                    MiniDockTile(iconSize, Color(0xFF0284C7), ChromeGlyph.NOTIFICATIONS, showDot = false)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MiniDockTile(size: androidx.compose.ui.unit.Dp, accent: Color, glyph: ChromeGlyph, showDot: Boolean) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Box(
-            modifier = Modifier.size(size).clip(RoundedCornerShape(size * 0.30f)).background(accent.copy(alpha = 0.88f)),
-            contentAlignment = Alignment.Center,
-        ) { OpalGlyphIcon(glyph = glyph, tint = Color.White, size = size * 0.50f) }
-        if (showDot) {
-            Box(modifier = Modifier.size(3.5.dp).clip(CircleShape).background(OpalPalette.TextPrimary.copy(alpha = 0.75f)))
-        }
-    }
-}
-
-@Composable
 internal fun DexDisplayCastSettingsSection(bridge: BridgeClient, isZh: Boolean) {
     val ctx = LocalContext.current
     val status by bridge.statusFlow.collectAsState()
     val remoteStatus by bridge.remoteStatusFlow.collectAsState()
     val profileState by ProfileConfigStore.stateFlow.collectAsState()
+    val activeSlot = profileState.activeSavedSlot
+    val isLocalSlot = activeSlot.isLocalOnlySlot
     val externalUiScale by AppPrefs.externalUiScaleFlow.collectAsState()
     val projectionMode by AppPrefs.externalProjectionModeFlow.collectAsState()
-    val native1To1 by AppPrefs.externalNative1To1Flow.collectAsState()
-    val autoCustomRes by AppPrefs.autoCustomResolutionEnabledFlow.collectAsState()
+    val native1To1 = !isLocalSlot && activeSlot.externalNative1To1
+    val autoCustomRes = !isLocalSlot && activeSlot.autoCustomResolutionEnabled
+    val slotCustomRes = activeSlot.effectiveCustomResolution
     val autoBlackout by AppPrefs.autoBlackoutOnCastFlow.collectAsState()
     val autoTrackpad by AppPrefs.autoShowPhoneTrackpadFlow.collectAsState()
     val autoEnterDex by AppPrefs.autoEnterDexFlow.collectAsState()
@@ -723,15 +629,49 @@ internal fun DexDisplayCastSettingsSection(bridge: BridgeClient, isZh: Boolean) 
         io.github.lengsukq.opaldesk.ui.WiredDisplayRotationOptions()
         OpalSwitchRow(
             title = if (isZh) "外接屏原生 1:1 输出" else "External Native 1:1",
-            subtitle = "",
+            subtitle = if (isZh) "随槽位 ${activeSlot.id + 1} (${activeSlot.name}) 保存" else "Bound to Slot ${activeSlot.id + 1} (${activeSlot.name})",
             checked = native1To1,
-            onCheckedChange = { AppPrefs.setExternalNative1To1Enabled(ctx, it) },
+            onCheckedChange = { enabled ->
+                if (isLocalSlot) {
+                    Toast.makeText(
+                        ctx,
+                        if (isZh) "槽位 1 固定跟随本机主屏，请先切换至槽位 2–5" else "Slot 1 keeps device native; select Slots 2–5",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    ProfileConfigStore.persistSlotResolutionConfig(
+                        ctx = ctx,
+                        slotId = activeSlot.id,
+                        externalNative1To1 = enabled,
+                    )
+                }
+            },
         )
         OpalSwitchRow(
             title = if (isZh) "自动应用自定义分辨率" else "Auto-apply Custom Resolution",
-            subtitle = "",
+            subtitle = if (isLocalSlot) {
+                if (isZh) "本机桌面槽位不可覆写主屏" else "Local slot keeps device native"
+            } else {
+                if (isZh) "槽位 ${activeSlot.id + 1} · ${slotCustomRes.displayText}" else "Slot ${activeSlot.id + 1} · ${slotCustomRes.displayText}"
+            },
             checked = autoCustomRes,
-            onCheckedChange = { AppPrefs.setAutoCustomResolutionEnabled(ctx, it) },
+            onCheckedChange = { enabled ->
+                if (isLocalSlot) {
+                    Toast.makeText(
+                        ctx,
+                        if (isZh) "槽位 1 固定跟随本机主屏，请先切换至槽位 2–5" else "Slot 1 keeps device native; select Slots 2–5",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    val initSpec = if (enabled && activeSlot.customResolution == null) slotCustomRes else null
+                    ProfileConfigStore.persistSlotResolutionConfig(
+                        ctx = ctx,
+                        slotId = activeSlot.id,
+                        customResolution = initSpec,
+                        autoCustomResolutionEnabled = enabled,
+                    )
+                }
+            },
         )
     }
 

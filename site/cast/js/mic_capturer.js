@@ -77,6 +77,7 @@ export class OpalMicCapturer {
     this.silentGain = null;
     this.workletUrl = null;
     this.pendingBytes = new Uint8Array(0);
+    this.generation = 0;
   }
 
   async start() {
@@ -86,8 +87,35 @@ export class OpalMicCapturer {
       return false;
     }
 
+    const gen = ++this.generation;
+    let stream = null;
+    let ctx = null;
+    let source = null;
+    let node = null;
+    let silentGain = null;
+    let workletUrl = null;
+
+    const disposeLocal = () => {
+      try { node?.disconnect(); } catch {}
+      try { source?.disconnect(); } catch {}
+      try { silentGain?.disconnect(); } catch {}
+      if (node && node.port) node.port.onmessage = null;
+      if (node && 'onaudioprocess' in node) node.onaudioprocess = null;
+      if (stream) {
+        for (const track of stream.getTracks()) {
+          try { track.stop(); } catch {}
+        }
+      }
+      if (ctx) {
+        try { ctx.close(); } catch {}
+      }
+      if (workletUrl) {
+        try { URL.revokeObjectURL(workletUrl); } catch {}
+      }
+    };
+
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: 1,
           echoCancellation: true,
@@ -96,22 +124,34 @@ export class OpalMicCapturer {
         },
         video: false,
       });
+      if (gen !== this.generation) {
+        disposeLocal();
+        return false;
+      }
 
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      const ctx = new AudioCtx();
+      ctx = new AudioCtx();
       if (ctx.state === 'suspended') {
         await ctx.resume();
       }
-      const source = ctx.createMediaStreamSource(stream);
-      const silentGain = ctx.createGain();
+      if (gen !== this.generation) {
+        disposeLocal();
+        return false;
+      }
+
+      source = ctx.createMediaStreamSource(stream);
+      silentGain = ctx.createGain();
       silentGain.gain.value = 0;
 
-      let node = null;
       if (ctx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
         try {
           const blob = new Blob([WORKLET_SOURCE], { type: 'application/javascript' });
-          this.workletUrl = URL.createObjectURL(blob);
-          await ctx.audioWorklet.addModule(this.workletUrl);
+          workletUrl = URL.createObjectURL(blob);
+          await ctx.audioWorklet.addModule(workletUrl);
+          if (gen !== this.generation) {
+            disposeLocal();
+            return false;
+          }
           const workletNode = new AudioWorkletNode(ctx, 'opal-mic-processor');
           workletNode.port.onmessage = (ev) => {
             if (!this.running || !(ev.data instanceof Float32Array)) return;
@@ -119,8 +159,17 @@ export class OpalMicCapturer {
           };
           node = workletNode;
         } catch {
+          if (workletUrl) {
+            try { URL.revokeObjectURL(workletUrl); } catch {}
+            workletUrl = null;
+          }
           node = null;
         }
+      }
+
+      if (gen !== this.generation) {
+        disposeLocal();
+        return false;
       }
 
       if (!node) {
@@ -144,15 +193,19 @@ export class OpalMicCapturer {
       this.source = source;
       this.node = node;
       this.silentGain = silentGain;
+      this.workletUrl = workletUrl;
       this.pendingBytes = new Uint8Array(0);
       this.running = true;
       return true;
     } catch (err) {
-      this.stop();
-      const msg = err?.name === 'NotAllowedError'
-        ? '麦克风权限被拒绝，请在浏览器地址栏允许麦克风访问'
-        : `无法启动麦克风：${err?.message || err}`;
-      this.onError?.(msg);
+      disposeLocal();
+      if (gen === this.generation) {
+        this.stop();
+        const msg = err?.name === 'NotAllowedError'
+          ? '麦克风权限被拒绝，请在浏览器地址栏允许麦克风访问'
+          : `无法启动麦克风：${err?.message || err}`;
+        this.onError?.(msg);
+      }
       return false;
     }
   }
@@ -178,6 +231,7 @@ export class OpalMicCapturer {
   }
 
   stop() {
+    this.generation += 1;
     this.running = false;
     this.pendingBytes = new Uint8Array(0);
     try { this.node?.disconnect(); } catch {}

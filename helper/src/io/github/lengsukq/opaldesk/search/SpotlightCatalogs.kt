@@ -44,6 +44,7 @@ data class DexSpotlightState(
     val isExternalMonitor: Boolean = false,
     val isDarkTheme: Boolean = false,
     val dockVisible: Boolean = true,
+    val topBarVisible: Boolean = false,
     val hostScreenOff: Boolean = false,
     val canControlPhoneTrackpad: Boolean = false,
     val phoneTrackpadVisible: Boolean = false,
@@ -86,6 +87,7 @@ object DexCommandIds {
     const val PICK_WALLPAPER = "dex_cmd_pick_wallpaper"
     const val TOGGLE_THEME = "dex_cmd_toggle_theme"
     const val TOGGLE_DOCK = "dex_cmd_toggle_dock"
+    const val TOGGLE_TOP_BAR = "dex_cmd_toggle_top_bar"
     const val OPEN_GUIDE = "dex_cmd_open_guide"
     const val OPEN_NOTIFICATIONS = "dex_cmd_open_notifications"
     const val OPEN_CONTROL_CENTER = "dex_cmd_open_control_center"
@@ -374,11 +376,11 @@ object ConsoleSearchCatalog {
         SpotlightItem(
             id = "section_${ConsoleSectionKeys.DEX_IME}",
             category = SpotlightCategory.CONSOLE_SECTION,
-            title = "DeX 输入法与语燕插件锁定",
-            subtitle = "设置输入法在 DeX 屏内显示、语燕跨屏候选框与实体键盘软键盘策略",
+            title = "DeX 输入法与键盘锁定",
+            subtitle = "设置 DeX 输入法锁定、投屏静默直通与实体键盘软键盘策略",
             badge = liveState.imeSummary,
-            keywords = listOf("ime", "input", "keyboard", "yuyan", "sogou", "gboard", "baidu", "输入法", "打字", "候选框", "语燕", "搜狗", "百度", "软键盘", "拼音", "双拼", "中文"),
-            pinyinInitials = "dexsrfyyycj,srf,dz,yy,hxk,ime",
+            keywords = listOf("ime", "input", "keyboard", "sogou", "gboard", "baidu", "输入法", "打字", "候选框", "搜狗", "百度", "软键盘", "拼音", "双拼", "中文"),
+            pinyinInitials = "dexsrfyjpsd,srf,dz,hxk,ime",
             tabIndex = 1,
             sectionKey = ConsoleSectionKeys.DEX_IME,
             pinned = true,
@@ -673,11 +675,11 @@ object DexCommandCatalog {
         SpotlightItem(
             id = DexCommandIds.OPEN_IME,
             category = SpotlightCategory.DEX_ACTION,
-            title = "DeX 输入法与语燕插件设置",
-            subtitle = "调整输入法显示位置、语燕跨屏候选栏与锁定输入法",
+            title = "DeX 输入法与键盘设置",
+            subtitle = "调整投屏静默输入、实体键盘策略与锁定输入法",
             badge = "输入法",
-            keywords = listOf("ime", "input", "yuyan", "sogou", "keyboard", "输入法", "打字", "语燕", "候选框", "键盘"),
-            pinyinInitials = "dexsrfyyycjsz,srf,dz,yy,ime",
+            keywords = listOf("ime", "input", "sogou", "keyboard", "输入法", "打字", "候选框", "键盘"),
+            pinyinInitials = "dexsrfyjpsz,srf,dz,ime",
         ),
         SpotlightItem(
             id = DexCommandIds.OPEN_SHORTCUTS,
@@ -714,6 +716,15 @@ object DexCommandCatalog {
             badge = if (liveState.dockVisible) "显示中" else "已隐藏",
             keywords = listOf("dock", "taskbar", "bar", "程序坞", "任务栏", "底栏", "隐藏", "显示"),
             pinyinInitials = "ycdbcxw,xsdbcxw,dock,cxw,rwl",
+        ),
+        SpotlightItem(
+            id = DexCommandIds.TOGGLE_TOP_BAR,
+            category = SpotlightCategory.DEX_ACTION,
+            title = if (liveState.topBarVisible) "隐藏顶部菜单栏" else "开启顶部菜单栏",
+            subtitle = "全局应用于全部 5 个插槽 · 含品牌菜单、分屏快捷入口与右上角状态栏",
+            badge = if (liveState.topBarVisible) "显示中" else "已关闭",
+            keywords = listOf("topbar", "top bar", "menubar", "menu bar", "status bar", "顶栏", "顶部栏", "菜单栏", "状态栏"),
+            pinyinInitials = "ycdbcdl,kqdbcdl,dl,dbl,cdl,ztl",
         ),
         SpotlightItem(
             id = DexCommandIds.OPEN_GUIDE,

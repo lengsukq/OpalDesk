@@ -246,7 +246,7 @@ public final class InputBindingEngineTest {
     }
 
     @Test
-    public void testHasEnabledKeyBindingAndYuyanImeCoexistenceRoutingPolicy() {
+    public void testHasEnabledKeyBindingAndPhysicalKeyboardRoutingPolicy() {
         assertFalse(InputBindingEngine.hasEnabledKeyBinding(InputBindingRule.defaultRules()));
         List<InputBindingRule> disabledKey = Collections.singletonList(
                 new InputBindingRule("k_off", false, InputBindingRule.TRIGGER_KEY, 131, 0,
@@ -260,17 +260,10 @@ public final class InputBindingEngineTest {
         assertTrue(InputBindingEngine.hasEnabledKeyBinding(enabledKey));
         assertTrue(InputBindingEngine.hasEnabledKeyBindingJson(InputBindingRule.toJsonList(enabledKey)));
 
-        // Without custom key bindings, Yuyan/bridge IME keeps direct window keyboard routing
-        assertTrue(MouseRoutingPolicy.shouldRoutePhysicalKeyboardToFocusedWindow(
-                true, false, false, 0, 42, true, true, false));
-        assertFalse(MouseRoutingPolicy.shouldAssociateDeviceToOuterDisplay(
-                false, true, true, MouseRoutingPolicy.KEYBOARD_TYPE_ALPHABETIC, true, false));
-
-        // With enabled custom key bindings, keyboard routes through outer compositor display first
-        // so custom bindings work alongside Yuyan IME without opening Control Center
-        assertFalse(MouseRoutingPolicy.shouldRoutePhysicalKeyboardToFocusedWindow(
-                true, false, false, 0, 42, true, true, true));
-        assertTrue(MouseRoutingPolicy.shouldAssociateDeviceToOuterDisplay(
-                false, true, true, MouseRoutingPolicy.KEYBOARD_TYPE_ALPHABETIC, true, true));
+        // Real physical keyboards never bind to OpalWin-* OR outer displays (strictly mice-only
+        // UniqueIdAssociation prevents stranded keyboards on crash/exit and dropped Presentation keys).
+        assertFalse(MouseRoutingPolicy.shouldAssociateDeviceToOuterDisplay(false, true));
+        assertFalse(MouseRoutingPolicy.shouldAssociateDeviceToOuterDisplay(true, true));
+        assertTrue(MouseRoutingPolicy.shouldAssociateDeviceToOuterDisplay(true, false));
     }
 }

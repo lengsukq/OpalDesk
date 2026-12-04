@@ -174,6 +174,7 @@ internal fun buildFloatingContentBody(
     bannerBg: Int,
     titleInk: Int,
     getClient: () -> OpalCastPeerClient?,
+    onPointerDown: (isMouse: Boolean) -> Unit = {},
     onSurfaceReady: (Surface) -> Unit,
     onSurfaceDestroyed: () -> Unit,
     onFirstFrameUpdated: () -> Unit,
@@ -217,7 +218,11 @@ internal fun buildFloatingContentBody(
         }
         setOnTouchListener { v, ev ->
             val c = getClient() ?: return@setOnTouchListener true
-            if (c.isMouseMotion(ev)) c.sendMouseEvent(ev, v.width, v.height)
+            val isMouse = c.isMouseMotion(ev)
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                onPointerDown(isMouse)
+            }
+            if (isMouse) c.sendMouseEvent(ev, v.width, v.height)
             else c.sendTouchEvent(ev, v.width, v.height)
             true
         }

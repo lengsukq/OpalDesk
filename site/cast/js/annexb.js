@@ -88,6 +88,8 @@ function hex2(n) {
 
 /**
  * Builds ISO/IEC 14496-15 AVCDecoderConfigurationRecord (`avcC`) and RFC 6381 codec string (`avc1.PPCCLL`).
+ * Includes the 4-byte High-Profile extension (chroma_format_idc, bit_depth, spsExtCount) for
+ * profile_idc 100/110/122/144 per ISO/IEC 14496-15 §5.3.3.1.2.
  */
 export function buildAvcDecoderConfig(spsList, ppsList) {
   if (!spsList.length || !ppsList.length || spsList[0].byteLength < 4) {
@@ -98,8 +100,9 @@ export function buildAvcDecoderConfig(spsList, ppsList) {
   const profileCompat = sps0[2];
   const levelIdc = sps0[3];
   const codecString = `avc1.${hex2(profileIdc)}${hex2(profileCompat)}${hex2(levelIdc)}`;
+  const needsHighExt = profileIdc === 100 || profileIdc === 110 || profileIdc === 122 || profileIdc === 144;
 
-  let totalLen = 7;
+  let totalLen = 7 + (needsHighExt ? 4 : 0);
   for (const s of spsList) totalLen += 2 + s.byteLength;
   for (const p of ppsList) totalLen += 2 + p.byteLength;
 
@@ -123,6 +126,12 @@ export function buildAvcDecoderConfig(spsList, ppsList) {
     avcC[o++] = p.byteLength & 0xff;
     avcC.set(p, o);
     o += p.byteLength;
+  }
+  if (needsHighExt) {
+    avcC[o++] = 0xfd; // reserved(6='111111') | chroma_format = 1 (4:2:0)
+    avcC[o++] = 0xf8; // reserved(5='11111') | bit_depth_luma_minus8 = 0
+    avcC[o++] = 0xf8; // reserved(5='11111') | bit_depth_chroma_minus8 = 0
+    avcC[o++] = 0x00; // numOfSequenceParameterSetExt = 0
   }
   return { codecString, description: avcC };
 }
@@ -150,6 +159,8 @@ function parseHevcPtlFromSps(sps) {
   const rbsp = removeEmulationPreventionBytes(sps.subarray(2));
   if (rbsp.byteLength < 13) return null;
   // rbsp[0]: sps_video_parameter_set_id (4b), sps_max_sub_layers_minus1 (3b), sps_temporal_id_nesting_flag (1b)
+  const maxSubLayersMinus1 = (rbsp[0] >> 1) & 0x07;
+  const temporalIdNested = rbsp[0] & 0x01;
   const ptl = rbsp.subarray(1, 13);
   const profileSpace = (ptl[0] >> 6) & 0x03;
   const tierFlag = (ptl[0] >> 5) & 0x01;
@@ -173,7 +184,7 @@ function parseHevcPtlFromSps(sps) {
     constraintParts.push(constraintBytes[i].toString(16).toUpperCase());
   }
   const codecString = `hvc1.${spacePrefix}${profileIdc}.${compatHex}.${tierChar}${levelIdc}.${constraintParts.join('.')}`;
-  return { ptl, codecString };
+  return { ptl, codecString, maxSubLayersMinus1, temporalIdNested };
 }
 
 /**
@@ -184,6 +195,8 @@ export function buildHevcDecoderConfig(vpsList, spsList, ppsList) {
   const parsed = parseHevcPtlFromSps(spsList[0]);
   const ptl = parsed ? parsed.ptl : new Uint8Array([0x01, 0x60, 0x00, 0x00, 0x00, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00, 0x78]);
   const codecString = parsed ? parsed.codecString : 'hvc1.1.6.L120.90';
+  const numTemporalLayers = parsed ? Math.min(7, parsed.maxSubLayersMinus1 + 1) : 1;
+  const temporalIdNested = parsed ? parsed.temporalIdNested : 1;
 
   const arrays = [
     { nalType: HEVC_NAL_VPS, list: vpsList },
@@ -209,7 +222,7 @@ export function buildHevcDecoderConfig(vpsList, spsList, ppsList) {
   hvcC[o++] = 0xf8; // bitDepthChromaMinus8 = 0
   hvcC[o++] = 0x00; // avgFrameRate hi
   hvcC[o++] = 0x00; // lo
-  hvcC[o++] = 0x0f; // constantFrameRate=0, numTemporalLayers=1, temporalIdNested=1, lengthSizeMinusOne=3
+  hvcC[o++] = ((numTemporalLayers & 0x07) << 3) | ((temporalIdNested & 0x01) << 2) | 0x03; // lengthSizeMinusOne=3
   hvcC[o++] = arrays.length;
 
   for (const a of arrays) {
@@ -226,28 +239,78 @@ export function buildHevcDecoderConfig(vpsList, spsList, ppsList) {
   return { codecString, description: hvcC };
 }
 
+export function buildAnnexBFromParameterSets(ps, codecId) {
+  const ordered = codecId === VIDEO_CODEC_HEVC
+    ? [...(ps.vps || []), ...(ps.sps || []), ...(ps.pps || [])]
+    : [...(ps.sps || []), ...(ps.pps || [])];
+  let total = 0;
+  for (const nal of ordered) total += 4 + nal.byteLength;
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const nal of ordered) {
+    out[off] = 0;
+    out[off + 1] = 0;
+    out[off + 2] = 0;
+    out[off + 3] = 1;
+    out.set(nal, off + 4);
+    off += 4 + nal.byteLength;
+  }
+  return out;
+}
+
+export function concatUint8Arrays(a, b) {
+  const ua = a instanceof Uint8Array ? a : new Uint8Array(a || 0);
+  const ub = b instanceof Uint8Array ? b : new Uint8Array(b || 0);
+  if (ua.byteLength === 0) return ub;
+  if (ub.byteLength === 0) return ua;
+  const out = new Uint8Array(ua.byteLength + ub.byteLength);
+  out.set(ua, 0);
+  out.set(ub, ua.byteLength);
+  return out;
+}
+
+export function parameterSetsEqual(a, b) {
+  if (!a || !b) return false;
+  const listEq = (la, lb) => {
+    if (la.length !== lb.length) return false;
+    for (let i = 0; i < la.length; i++) {
+      if (la[i].byteLength !== lb[i].byteLength) return false;
+      for (let j = 0; j < la[i].byteLength; j++) {
+        if (la[i][j] !== lb[i][j]) return false;
+      }
+    }
+    return true;
+  };
+  return listEq(a.vps || [], b.vps || []) && listEq(a.sps || [], b.sps || []) && listEq(a.pps || [], b.pps || []);
+}
+
 /**
  * Converts an Annex-B video access unit into 4-byte Big-Endian length-prefixed AVCC/HVCC sample data,
  * skipping AUD & parameter-set NAL units that belong in `description`.
  */
-export function annexBToLengthPrefixed(u8, codecId) {
-  const units = splitNalUnits(u8, codecId);
+export function annexBToLengthPrefixed(u8, codecId, preSplitUnits = null) {
+  const units = preSplitUnits || splitNalUnits(u8, codecId);
   const kept = [];
   let totalBytes = 0;
   let hasKeySlice = false;
+  let hasInlineParamSets = false;
 
   for (const u of units) {
     if (codecId === VIDEO_CODEC_HEVC) {
-      if (u.nalType === HEVC_NAL_VPS || u.nalType === HEVC_NAL_SPS || u.nalType === HEVC_NAL_PPS || u.nalType === HEVC_NAL_AUD) {
+      if (u.nalType === HEVC_NAL_VPS || u.nalType === HEVC_NAL_SPS || u.nalType === HEVC_NAL_PPS) {
+        hasInlineParamSets = true;
         continue;
       }
+      if (u.nalType === HEVC_NAL_AUD) continue;
       if (u.nalType === HEVC_NAL_IDR_W || u.nalType === HEVC_NAL_IDR_N || u.nalType === HEVC_NAL_CRA) {
         hasKeySlice = true;
       }
     } else {
-      if (u.nalType === H264_NAL_SPS || u.nalType === H264_NAL_PPS || u.nalType === H264_NAL_AUD) {
+      if (u.nalType === H264_NAL_SPS || u.nalType === H264_NAL_PPS) {
+        hasInlineParamSets = true;
         continue;
       }
+      if (u.nalType === H264_NAL_AUD) continue;
       if (u.nalType === H264_NAL_IDR) {
         hasKeySlice = true;
       }
@@ -264,5 +327,5 @@ export function annexBToLengthPrefixed(u8, codecId) {
     sample.set(nal, off + 4);
     off += 4 + nal.byteLength;
   }
-  return { sample, hasKeySlice, units };
+  return { sample, hasKeySlice, hasInlineParamSets, units };
 }

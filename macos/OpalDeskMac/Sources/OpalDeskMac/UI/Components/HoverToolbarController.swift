@@ -1,3 +1,4 @@
+import AppKit
 import Observation
 
 /// Shared `@MainActor @Observable` auto-hide hover timer controller used by both
@@ -9,6 +10,7 @@ public final class HoverToolbarController {
     public var isPinned: Bool = false
     public var isHovering: Bool = false
     public var isLockedOpen: Bool = false
+    public private(set) var isMenuTracking: Bool = false
 
     private let initialRevealSeconds: Double
     private let topHoverRevealSeconds: Double
@@ -17,6 +19,8 @@ public final class HoverToolbarController {
 
     @ObservationIgnored
     private var autoHideTask: Task<Void, Never>?
+    @ObservationIgnored
+    nonisolated(unsafe) private var menuObservers: [NSObjectProtocol] = []
 
     public init(
         initialRevealSeconds: Double = 2.0,
@@ -30,17 +34,28 @@ public final class HoverToolbarController {
         self.clearZoneHideDelaySeconds = clearZoneHideDelaySeconds
     }
 
-    private var isKeptOpen: Bool { isPinned || isLockedOpen }
+    deinit {
+        for observer in menuObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    private var isKeptOpen: Bool { isPinned || isLockedOpen || isMenuTracking }
 
     public func isVisible(forceVisible: Bool) -> Bool {
         isKeptOpen || isRevealed || isHovering || forceVisible
     }
 
-    public func onAppear() { revealTemporarily(hideAfter: initialRevealSeconds) }
+    public func onAppear() {
+        installMenuObserversIfNeeded()
+        revealTemporarily(hideAfter: initialRevealSeconds)
+    }
 
     public func onDisappear() {
+        removeMenuObservers()
         autoHideTask?.cancel()
         autoHideTask = nil
+        isMenuTracking = false
     }
 
     public func togglePinned() {
@@ -51,6 +66,21 @@ public final class HoverToolbarController {
     public func setLockedOpen(_ locked: Bool) {
         isLockedOpen = locked
         syncRetentionState()
+    }
+
+    /// Keeps the floating bar open while a toolbar `Menu` (bitrate, aspect preset, DPI) is tracking,
+    /// without revealing an already-collapsed bar when external macOS menu bar items open.
+    public func handleMenuTrackingChanged(_ isTracking: Bool) {
+        if isTracking {
+            guard isKeptOpen || isRevealed || isHovering else { return }
+            isMenuTracking = true
+            autoHideTask?.cancel()
+            isRevealed = true
+        } else {
+            guard isMenuTracking else { return }
+            isMenuTracking = false
+            syncRetentionState()
+        }
     }
 
     public func revealTemporarily(hideAfter seconds: Double? = nil) {
@@ -77,8 +107,7 @@ public final class HoverToolbarController {
     }
 
     public func handleCursorClearedTopZone() {
-        guard !isKeptOpen && (isRevealed || isHovering) else { return }
-        isHovering = false
+        guard !isKeptOpen && !isHovering && isRevealed else { return }
         scheduleHide(after: clearZoneHideDelaySeconds)
     }
 
@@ -87,6 +116,26 @@ public final class HoverToolbarController {
         autoHideTask?.cancel()
         isHovering = false
         isRevealed = false
+    }
+
+    private func installMenuObserversIfNeeded() {
+        guard menuObservers.isEmpty else { return }
+        let center = NotificationCenter.default
+        menuObservers = [
+            center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.handleMenuTrackingChanged(true) }
+            },
+            center.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.handleMenuTrackingChanged(false) }
+            },
+        ]
+    }
+
+    private func removeMenuObservers() {
+        for observer in menuObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        menuObservers.removeAll()
     }
 
     private func syncRetentionState() {

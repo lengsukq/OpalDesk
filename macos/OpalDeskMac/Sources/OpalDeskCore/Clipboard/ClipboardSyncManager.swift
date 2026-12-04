@@ -2,12 +2,59 @@ import AppKit
 import CoreGraphics
 import CryptoKit
 import Foundation
+import os
+
+/// Process-wide monotonic sequence generator shared across all `0x26 INPUT_TEXT` and
+/// `0x29 INPUT_IMAGE` senders (clipboard sync, Finder Services plain-text push, and IME text commits)
+/// so independent senders never emit colliding sequence numbers to Android.
+public final class InputTextSequenceGenerator: Sendable {
+    public static let shared = InputTextSequenceGenerator()
+
+    private let nextSeq: OSAllocatedUnfairLock<Int64>
+
+    public init(startingAt initial: Int64 = 1) {
+        self.nextSeq = OSAllocatedUnfairLock(initialState: max(1, initial))
+    }
+
+    public func next() -> Int64 {
+        nextSeq.withLock { current in
+            let assigned = current
+            current &+= 1
+            if current <= 0 { current = 1 }
+            return assigned
+        }
+    }
+}
+
+/// `ClipboardWriterProtocol` adapter that routes internal writes (such as auto-copied Android OTPs)
+/// through `ClipboardSyncManager.writeLocalTextSuppressingSync(_:)` so they are never echoed back to Android.
+public final class SuppressingClipboardWriter: ClipboardWriterProtocol, Sendable {
+    private let clipboardSync: ClipboardSyncManager
+
+    public init(clipboardSync: ClipboardSyncManager) {
+        self.clipboardSync = clipboardSync
+    }
+
+    public func writeString(_ text: String) {
+        guard !text.isEmpty else { return }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                clipboardSync.writeLocalTextSuppressingSync(text)
+            }
+        } else {
+            DispatchQueue.main.async { [clipboardSync] in
+                clipboardSync.writeLocalTextSuppressingSync(text)
+            }
+        }
+    }
+}
 
 /// Bidirectional macOS <-> Android text & PNG image clipboard synchronizer with SHA-256 loop prevention.
 @MainActor
 public final class ClipboardSyncManager {
     private static let maxSyncedUTF8Bytes = 256 * 1024 // 256 KiB
     private static let pollIntervalNs: UInt64 = 450_000_000 // 0.45s
+    private static let maxSuppressedCommittedDigests = 16
     nonisolated private static let maxDownscaleAttempts = 6
     nonisolated private static let initialDownscaleFactor = 0.75
     nonisolated private static let subsequentDownscaleStep = 0.7
@@ -19,20 +66,36 @@ public final class ClipboardSyncManager {
     }
 
     private let pasteboard: NSPasteboard
+    private let sequenceGenerator: InputTextSequenceGenerator
     private var pollTask: Task<Void, Never>?
     private var imageWorkTask: Task<Void, Never>?
     private var lastObservedChangeCount: Int
     private var lastSyncedDigest: String = ""
     private var lastRemoteSeq: Int64 = 0
-    private var nextLocalSeq: Int64 = 1
+    private var suppressedCommittedDigests: [String] = []
     private var onLocalClipboardChange: (@MainActor (Int64, String) -> Void)?
     private var onLocalImageClipboardChange: (@MainActor (Int64, Data) -> Void)?
 
     public var isEnabled: Bool = true
 
-    public init(pasteboard: NSPasteboard = .general) {
+    public init(
+        pasteboard: NSPasteboard = .general,
+        sequenceGenerator: InputTextSequenceGenerator = .shared
+    ) {
         self.pasteboard = pasteboard
+        self.sequenceGenerator = sequenceGenerator
         self.lastObservedChangeCount = pasteboard.changeCount
+    }
+
+    /// Allocates the next monotonic `INPUT_TEXT` / `INPUT_IMAGE` sequence number from the shared generator.
+    public func nextSequence() -> Int64 {
+        sequenceGenerator.next()
+    }
+
+    /// Resets the inbound remote sequence watermark when switching channels (Main <-> Companion)
+    /// or reconnecting after an Android daemon restart where remote `seq` restarts at 1.
+    public func resetRemoteSequence() {
+        lastRemoteSeq = 0
     }
 
     public func start(
@@ -76,6 +139,49 @@ public final class ClipboardSyncManager {
         imageWorkTask = nil
         onLocalClipboardChange = nil
         onLocalImageClipboardChange = nil
+        lastRemoteSeq = 0
+        suppressedCommittedDigests.removeAll()
+    }
+
+    /// Writes `text` to the local macOS pasteboard while updating loop-prevention state so the
+    /// clipboard poller never echoes internal writes (e.g. auto-copied Android OTPs) back to Android.
+    public func writeLocalTextSuppressingSync(_ text: String) {
+        guard !text.isEmpty else { return }
+        imageWorkTask?.cancel()
+        imageWorkTask = nil
+        lastSyncedDigest = Self.textDigest(text)
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        lastObservedChangeCount = pasteboard.changeCount
+    }
+
+    /// Writes `pngData` to the local macOS pasteboard while updating loop-prevention state so
+    /// captured Mac screenshots are never pushed back to Android as clipboard images.
+    @discardableResult
+    public func writeLocalPNGSuppressingSync(_ pngData: Data) -> Bool {
+        guard !pngData.isEmpty else { return false }
+        imageWorkTask?.cancel()
+        imageWorkTask = nil
+        pasteboard.clearContents()
+        guard pasteboard.setData(pngData, forType: .png) else {
+            return false
+        }
+        lastSyncedDigest = Self.imageDigest(pngData)
+        lastObservedChangeCount = pasteboard.changeCount
+        return true
+    }
+
+    /// Records text sent to Android via `commitTextPaste` or explicit plain-text push so if Android's
+    /// clipboard fallback echoes that text back via `0x11 CLIPBOARD_PUSH`, we suppress it without
+    /// clobbering the user's existing macOS clipboard.
+    public func recordCommittedText(_ text: String) {
+        guard !text.isEmpty else { return }
+        let digest = Self.textDigest(text)
+        suppressedCommittedDigests.removeAll { $0 == digest }
+        suppressedCommittedDigests.append(digest)
+        if suppressedCommittedDigests.count > Self.maxSuppressedCommittedDigests {
+            suppressedCommittedDigests.removeFirst(suppressedCommittedDigests.count - Self.maxSuppressedCommittedDigests)
+        }
     }
 
     /// Applies clipboard text pushed from Android (`0x11 CLIPBOARD_PUSH`, `flags = 0`) without triggering a send-back loop.
@@ -88,6 +194,10 @@ public final class ClipboardSyncManager {
 
         let incomingDigest = Self.textDigest(text)
         if incomingDigest == lastSyncedDigest {
+            return
+        }
+        if let idx = suppressedCommittedDigests.firstIndex(of: incomingDigest) {
+            suppressedCommittedDigests.remove(at: idx)
             return
         }
 
@@ -190,7 +300,7 @@ public final class ClipboardSyncManager {
 
     // MARK: - Private Polling & Off-MainActor Encoding Helpers
 
-    private func pollLocalPasteboard() {
+    func pollLocalPasteboard() {
         guard isEnabled else { return }
         let currentCount = pasteboard.changeCount
         guard currentCount != lastObservedChangeCount else { return }
@@ -206,8 +316,7 @@ public final class ClipboardSyncManager {
                 }
                 guard normalized.digest != self.lastSyncedDigest else { return }
                 self.lastSyncedDigest = normalized.digest
-                let seq = self.nextLocalSeq
-                self.nextLocalSeq += 1
+                let seq = self.sequenceGenerator.next()
                 self.onLocalImageClipboardChange?(seq, normalized.pngData)
             }
             return
@@ -230,8 +339,7 @@ public final class ClipboardSyncManager {
         }
 
         lastSyncedDigest = currentDigest
-        let seq = nextLocalSeq
-        nextLocalSeq += 1
+        let seq = sequenceGenerator.next()
         onLocalClipboardChange?(seq, text)
     }
 

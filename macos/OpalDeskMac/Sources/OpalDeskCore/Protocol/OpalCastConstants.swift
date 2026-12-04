@@ -32,7 +32,6 @@ public enum OpalCastFrameType: UInt8, Sendable, CaseIterable {
     case fileTransferAck = 0x13
     case wifiUpgradeReady = 0x14
     case appList = 0x15
-    case imeRequest = 0x16
     case micState = 0x17
     case cameraState = 0x18
     case notificationEvent = 0x19
@@ -171,38 +170,6 @@ public enum OpalCastLaunchMode: String, Codable, Sendable, CaseIterable {
     case fullscreen = "fullscreen"
     case freeform = "freeform"
     case split = "split"
-}
-
-public enum OpalCastTilingTopology: String, Codable, Sendable, CaseIterable, Identifiable {
-    case split2H = "SPLIT_2_H"
-    case split2V = "SPLIT_2_V"
-    case split3Master = "SPLIT_3_MASTER"
-    case split3Cols = "SPLIT_3_COLS"
-    case grid2x2 = "GRID_2X2"
-    case exit = "EXIT"
-
-    public var id: String { rawValue }
-
-    public var displayName: String {
-        switch self {
-        case .split2H: return "左右 2 分屏"
-        case .split2V: return "上下 2 分屏"
-        case .split3Master: return "1+2 主从三分屏"
-        case .split3Cols: return "三列分屏"
-        case .grid2x2: return "2×2 四宫格"
-        case .exit: return "退出分屏"
-        }
-    }
-
-    public var defaultRatios: [Int] {
-        switch self {
-        case .split2H, .split2V: return [50, 50]
-        case .split3Master: return [55, 45]
-        case .split3Cols: return [33, 34, 33]
-        case .grid2x2: return [50, 50]
-        case .exit: return []
-        }
-    }
 }
 
 public enum OpalCastMouseAction: UInt8, Sendable, CaseIterable {

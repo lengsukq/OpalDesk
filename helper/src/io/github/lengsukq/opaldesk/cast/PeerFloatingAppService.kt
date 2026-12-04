@@ -166,6 +166,9 @@ class PeerFloatingAppService : Service() {
     private var isLandscape = false
     private var isCollapsed = false
     private var isImeBarVisible = false
+    private var lastInputModality: io.github.lengsukq.opaldesk.ime.InputModality =
+        io.github.lengsukq.opaldesk.ime.InputModality.UNKNOWN
+    private var lastTouchDownUptimeMs: Long = 0L
 
     private var expandedW = 0
     private var expandedH = 0
@@ -281,6 +284,7 @@ class PeerFloatingAppService : Service() {
     }
 
     private fun tearDownSessionOnly() {
+        if (isImeBarVisible) hideImeBar()
         client?.stop()
         client = null
         wifiLowLatencyLock?.release()
@@ -341,7 +345,24 @@ class PeerFloatingAppService : Service() {
                     overlayBanner?.visibility = View.GONE
                 },
                 onRemoteImeRequest = { show, _ ->
-                    if (show && !isCollapsed) showImeBar() else if (!show && isImeBarVisible) hideImeBar()
+                    if (show && !isCollapsed) {
+                        val physKbd = hasConnectedPhysicalKeyboard(this)
+                        val elapsedTouch = if (lastTouchDownUptimeMs > 0L) {
+                            (android.os.SystemClock.uptimeMillis() - lastTouchDownUptimeMs).coerceAtLeast(0L)
+                        } else {
+                            Long.MAX_VALUE
+                        }
+                        val shouldShowSoft = io.github.lengsukq.opaldesk.ime.OpalDeskImeChannelCore
+                            .shouldAutoShowSoftKeyboardForModality(
+                                physicalKeyboardDetected = physKbd,
+                                showImeWithHardKeyboardMode = AppPrefs.hardKbdSoftImeModeFlow.value,
+                                lastModality = lastInputModality,
+                                msSinceLastPointerDown = elapsedTouch,
+                            )
+                        showImeBar(showSoftKeyboard = shouldShowSoft)
+                    } else if (!show && isImeBarVisible) {
+                        hideImeBar()
+                    }
                 },
                 onError = { message ->
                     OpalLogStore.w(TAG, "Remote floating session error (mirror=$isMirrorMode pkg=$appPackage): $message")
@@ -349,6 +370,7 @@ class PeerFloatingAppService : Service() {
                 },
                 onDisconnected = { reason ->
                     OpalLogStore.i(TAG, "Remote floating session disconnected (mirror=$isMirrorMode pkg=$appPackage): $reason")
+                    if (isImeBarVisible) hideImeBar()
                     if (reason == "app_exited" || reason == "Session closed" || reason == "Replaced by new session") {
                         stopSelf()
                         return@FloatingSessionCallbacks
@@ -386,7 +408,14 @@ class PeerFloatingAppService : Service() {
 
         AppPrefs.hydrateFlows(this)
         val theme = resolveFloatingOverlayTheme(this)
-        val container = buildFloatingRootContainer(this, theme)
+        val container = buildFloatingRootContainer(
+            ctx = this,
+            theme = theme,
+            onOutsideTouch = {
+                if (isImeBarVisible) hideImeBar()
+            },
+            onDispatchOverlayKey = ::handleFloatingOverlayKeyEvent,
+        )
         container.setOnGenericMotionListener { v, ev ->
             client?.handleGenericMouseMotion(ev, v.width, v.height) == true
         }
@@ -454,6 +483,14 @@ class PeerFloatingAppService : Service() {
             bannerBg = theme.bannerBg,
             titleInk = theme.titleInk,
             getClient = { client },
+            onPointerDown = { isMouse ->
+                if (isMouse) {
+                    lastInputModality = io.github.lengsukq.opaldesk.ime.InputModality.MOUSE
+                } else {
+                    lastInputModality = io.github.lengsukq.opaldesk.ime.InputModality.TOUCH
+                    lastTouchDownUptimeMs = android.os.SystemClock.uptimeMillis()
+                }
+            },
             onSurfaceReady = { surf ->
                 activeSurface?.release()
                 activeSurface = surf
@@ -656,7 +693,7 @@ class PeerFloatingAppService : Service() {
     private fun computeStreamSpecForView(viewW: Int, viewH: Int): Triple<Int, Int, Int> =
         computeFloatingStreamSpec(this, viewW, viewH)
 
-    private fun showImeBar() {
+    private fun showImeBar(showSoftKeyboard: Boolean = true) {
         val lp = layoutParams ?: return
         val rv = rootView ?: return
         val bar = imeInputBar ?: return
@@ -671,13 +708,14 @@ class PeerFloatingAppService : Service() {
             rv = rv,
             bar = bar,
             edit = edit,
+            showSoftKeyboard = showSoftKeyboard,
             isStillVisible = { isImeBarVisible },
             onUpdateLayout = ::safeUpdateViewLayout,
         )
     }
 
     private fun toggleImeBar() {
-        if (!isImeBarVisible) showImeBar() else hideImeBar()
+        if (!isImeBarVisible) showImeBar(showSoftKeyboard = true) else hideImeBar()
     }
 
     private fun hideImeBar() {
@@ -699,8 +737,52 @@ class PeerFloatingAppService : Service() {
         if (txt.isNotEmpty()) {
             client?.sendTextEvent(txt, commitPaste = true)
             edit.setText("")
+        } else {
+            client?.sendKeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_ENTER, 0, 0)
+            client?.sendKeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_ENTER, 0, 0)
         }
-        hideImeBar()
+    }
+
+    private fun handleFloatingOverlayKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.action == android.view.KeyEvent.ACTION_DOWN &&
+            io.github.lengsukq.opaldesk.ui.WorkstationKeyDispatcher.isPhysicalKeyboardEvent(event)
+        ) {
+            lastInputModality = io.github.lengsukq.opaldesk.ime.InputModality.KEYBOARD
+        }
+        if (event.keyCode == android.view.KeyEvent.KEYCODE_BACK ||
+            event.keyCode == android.view.KeyEvent.KEYCODE_ESCAPE
+        ) {
+            if (isImeBarVisible) {
+                if (event.action == android.view.KeyEvent.ACTION_UP) {
+                    hideImeBar()
+                }
+                return true
+            }
+        }
+        if (!isImeBarVisible) return false
+        if (event.action != android.view.KeyEvent.ACTION_DOWN && event.action != android.view.KeyEvent.ACTION_UP) {
+            return false
+        }
+        if (!io.github.lengsukq.opaldesk.ui.WorkstationKeyDispatcher.isForwardableKey(event.keyCode)) {
+            return false
+        }
+        val editEmpty = imeEditText?.text.isNullOrEmpty()
+        val isEmptyNavKey = editEmpty && when (event.keyCode) {
+            android.view.KeyEvent.KEYCODE_DEL,
+            android.view.KeyEvent.KEYCODE_FORWARD_DEL,
+            android.view.KeyEvent.KEYCODE_DPAD_UP,
+            android.view.KeyEvent.KEYCODE_DPAD_DOWN,
+            android.view.KeyEvent.KEYCODE_DPAD_LEFT,
+            android.view.KeyEvent.KEYCODE_DPAD_RIGHT,
+            android.view.KeyEvent.KEYCODE_TAB,
+            -> true
+            else -> false
+        }
+        if (isDirectWorkstationShortcut(event) || isEmptyNavKey) {
+            client?.sendKeyEvent(event.action, event.keyCode, event.metaState, event.repeatCount)
+            return true
+        }
+        return false
     }
 
     @SuppressLint("ClickableViewAccessibility")

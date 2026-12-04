@@ -48,12 +48,20 @@ public enum ImeKeyRoutingPolicy {
 
     /// Determines whether text delivered to `insertText(_:replacementRange:)` should be committed
     /// through `INPUT_TEXT` (`TEXT_MODE_COMMIT_PASTE`) rather than forwarded as a single ASCII hardware key.
-    public static func shouldCommitViaInputText(text: String, wasMarked: Bool) -> Bool {
+    /// Commits via `INPUT_TEXT` whenever text arrives outside a `keyDown` event (Emoji & Symbols,
+    /// Dictation, candidate bar click), during/after marked composition, as the second `insertText`
+    /// fallback from a dead key (e.g. `Option+e` then `x`), or for any multi-char / non-ASCII string.
+    public static func shouldCommitViaInputText(
+        text: String,
+        wasMarked: Bool,
+        isInKeyDownEvent: Bool = true,
+        didAlreadyCommitTextInKeyDown: Bool = false
+    ) -> Bool {
         guard !text.isEmpty else { return false }
         let isPureSingleASCII = text.count == 1
             && text.unicodeScalars.count == 1
             && (text.unicodeScalars.first?.isASCII == true)
-        return wasMarked || !isPureSingleASCII
+        return !isInKeyDownEvent || wasMarked || didAlreadyCommitTextInKeyDown || !isPureSingleASCII
     }
 
     /// Determines whether a `keyDown` event should be forwarded to Android as a raw hardware `KeyEvent`
@@ -77,6 +85,17 @@ public enum ImeKeyRoutingPolicy {
         return true
     }
 
+    /// Returns `true` when a `flagsChanged` event represents a genuine CapsLock toggle transition
+    /// (as opposed to macOS short-tap CapsLock input-source switching where `.capsLock` does not flip).
+    public static func isCapsLockTogglePulse(
+        macKeyCode: UInt16,
+        currentFlags: NSEvent.ModifierFlags,
+        previousFlags: NSEvent.ModifierFlags
+    ) -> Bool {
+        macKeyCode == UInt16(kVK_CapsLock)
+            && currentFlags.contains(.capsLock) != previousFlags.contains(.capsLock)
+    }
+
     /// Determines whether a `flagsChanged` modifier transition should be forwarded to Android
     /// after `NSTextInputContext.handleEvent(_:)` has processed it.
     public static func shouldForwardFlagsChanged(
@@ -85,9 +104,18 @@ public enum ImeKeyRoutingPolicy {
         previousFlags: NSEvent.ModifierFlags,
         consumedByInputContext: Bool,
         hasMarkedText: Bool,
-        inputSourceChanged: Bool
+        inputSourceChanged: Bool,
+        mapCommandToCtrl: Bool = false
     ) -> Bool {
         if consumedByInputContext || hasMarkedText || inputSourceChanged {
+            return false
+        }
+        // Suppress bare Command (META_LEFT/RIGHT) forwarding when Command-to-Ctrl mapping is enabled
+        // so `⌘C`/`⌘V` never triggers Android's bare Meta/Launcher/Search key; non-modifier keys carry
+        // the promoted `META_CTRL_ON` (or `META_META_ON`) bitmask directly.
+        if mapCommandToCtrl
+            && (macKeyCode == UInt16(kVK_Command) || macKeyCode == UInt16(kVK_RightCommand))
+        {
             return false
         }
         // On macOS, short-pressing CapsLock to switch ABC <-> Chinese IME does not toggle `.capsLock`.

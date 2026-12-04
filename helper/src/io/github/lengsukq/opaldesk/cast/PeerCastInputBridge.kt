@@ -70,9 +70,11 @@ internal fun dispatchPeerCastKeyEvent(
     connected: Boolean,
     imeVisible: Boolean,
     hardwareImeFocused: Boolean = false,
+    showAppPicker: Boolean = false,
     client: OpalCastPeerClient?,
     superDispatch: (KeyEvent) -> Boolean,
 ): Boolean {
+    if (showAppPicker) return superDispatch(event)
     if (WorkstationKeyDispatcher.consumeDuplicateMouseBackKey(event)) return true
     if (connected && isSyntheticMouseNavigationKey(event)) return true
     if (connected && (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP)) {

@@ -443,9 +443,11 @@ public final class DisplayGeometryUtil {
 
     public static final long AGGRESSIVE_REPEAT_FRAME_AFTER_US = 100_000L;
     public static final long DEFAULT_REPEAT_FRAME_AFTER_US = 1_000_000L;
-    public static final int AVC_PROFILE_MAIN = 2;
-    public static final int AVC_PROFILE_HIGH = 8;
+    public static final int AVC_PROFILE_MAIN = 2, AVC_PROFILE_HIGH = 8;
+    public static final int AVC_LEVEL_42 = 0x2000, AVC_LEVEL_51 = 0x8000, AVC_LEVEL_52 = 0x10000;
     public static final int HEVC_PROFILE_MAIN = 1;
+    public static final int HEVC_MAIN_TIER_LEVEL_41 = 0x1000, HEVC_MAIN_TIER_LEVEL_5 = 0x4000, HEVC_MAIN_TIER_LEVEL_51 = 0x10000;
+    private static final int HEVC_MAIN_TIER_MASK = 0x05555555; // AOSP HEVCMainTierLevel* even bit positions
 
     private static final int SINK_TYPE_REMOTE_USB = 2;
     private static final int SINK_TYPE_REMOTE_USB_TETHER = 6;
@@ -523,9 +525,8 @@ public final class DisplayGeometryUtil {
     }
 
     /**
-     * Selects the highest-efficiency standard profile (H.264 High -> Main, HEVC Main) and its
-     * highest advertised level from an encoder's capability table so H.264 encoders do not silently
-     * default to Baseline (CAVLC-only).
+     * Selects H.264 High/Main (capped at Level 5.2) or HEVC Main **Main-Tier only** (capped at Level 5.1)
+     * so hardware encoders never stamp HEVC High Tier or Level 6.x that Windows D3D11/DXVA decoders reject.
      */
     public static int[] selectPreferredProfileLevel(String mime, int[] profiles, int[] levels) {
         if (mime == null || profiles == null || levels == null || profiles.length == 0) {
@@ -533,25 +534,66 @@ public final class DisplayGeometryUtil {
         }
         int count = Math.min(profiles.length, levels.length);
         if ("video/avc".equalsIgnoreCase(mime)) {
-            int highLevel = findMaxLevelForProfile(profiles, levels, count, AVC_PROFILE_HIGH);
-            if (highLevel > 0) return new int[]{AVC_PROFILE_HIGH, highLevel};
-            int mainLevel = findMaxLevelForProfile(profiles, levels, count, AVC_PROFILE_MAIN);
-            if (mainLevel > 0) return new int[]{AVC_PROFILE_MAIN, mainLevel};
+            int high = findCompatibleLevel(profiles, levels, count, AVC_PROFILE_HIGH, 0, AVC_LEVEL_52);
+            if (high > 0) return new int[]{AVC_PROFILE_HIGH, high};
+            int main = findCompatibleLevel(profiles, levels, count, AVC_PROFILE_MAIN, 0, AVC_LEVEL_52);
+            if (main > 0) return new int[]{AVC_PROFILE_MAIN, main};
         } else if ("video/hevc".equalsIgnoreCase(mime)) {
-            int mainLevel = findMaxLevelForProfile(profiles, levels, count, HEVC_PROFILE_MAIN);
-            if (mainLevel > 0) return new int[]{HEVC_PROFILE_MAIN, mainLevel};
+            int main = findCompatibleLevel(
+                    profiles, levels, count, HEVC_PROFILE_MAIN, HEVC_MAIN_TIER_MASK, HEVC_MAIN_TIER_LEVEL_51);
+            if (main > 0) return new int[]{HEVC_PROFILE_MAIN, main};
         }
         return new int[]{0, 0};
     }
 
-    private static int findMaxLevelForProfile(int[] profiles, int[] levels, int count, int targetProfile) {
-        int bestLevel = 0;
+    private static int findCompatibleLevel(
+            int[] profiles, int[] levels, int count, int targetProfile, int allowedMask, int maxCap) {
+        int bestWithinCap = 0;
+        int smallestAboveCap = 0;
         for (int i = 0; i < count; i++) {
-            if (profiles[i] == targetProfile && levels[i] > bestLevel) {
-                bestLevel = levels[i];
+            int lvl = levels[i];
+            if (profiles[i] != targetProfile || lvl <= 0) continue;
+            if (allowedMask != 0 && ((lvl & allowedMask) != lvl || (lvl & (lvl - 1)) != 0)) continue;
+            if (lvl <= maxCap) {
+                if (lvl > bestWithinCap) bestWithinCap = lvl;
+            } else if (smallestAboveCap == 0 || lvl < smallestAboveCap) {
+                smallestAboveCap = lvl;
             }
         }
-        return bestLevel;
+        return bestWithinCap > 0 ? bestWithinCap : smallestAboveCap;
+    }
+
+    /**
+     * Picks the lowest standard conformant level (never exceeding {@code maxSupportedLevel}) that
+     * accommodates {@code width x height @ fps} so 1080p/2K streams never force Level 5.2+ or High Tier.
+     */
+    public static int resolveEncoderLevelForStream(
+            String mime, int maxSupportedLevel, int width, int height, float fps) {
+        if (maxSupportedLevel <= 0) return 0;
+        long pixels = (long) Math.max(1, width) * Math.max(1, height);
+        float safeFps = (Float.isFinite(fps) && fps > 0f) ? fps : 60f;
+        double sampleRate = (double) pixels * (double) safeFps;
+        int desired;
+        if ("video/hevc".equalsIgnoreCase(mime)) {
+            if (pixels <= 2_228_224L && sampleRate <= 135_000_000.0) {
+                desired = HEVC_MAIN_TIER_LEVEL_41;
+            } else if (pixels <= 4_194_304L && sampleRate <= 270_000_000.0) {
+                desired = HEVC_MAIN_TIER_LEVEL_5;
+            } else {
+                desired = HEVC_MAIN_TIER_LEVEL_51;
+            }
+        } else if ("video/avc".equalsIgnoreCase(mime)) {
+            if (pixels <= 2_228_224L && sampleRate <= 135_000_000.0) {
+                desired = AVC_LEVEL_42;
+            } else if (pixels <= 4_194_304L && sampleRate <= 270_000_000.0) {
+                desired = AVC_LEVEL_51;
+            } else {
+                desired = AVC_LEVEL_52;
+            }
+        } else {
+            return maxSupportedLevel;
+        }
+        return Math.min(maxSupportedLevel, desired);
     }
 
     /**
@@ -560,6 +602,19 @@ public final class DisplayGeometryUtil {
      */
     public static boolean isVirtualDisplayStatusBarInsetSupported(int sdkInt) {
         return sdkInt >= MIN_STATUS_BAR_INSET_SDK;
+    }
+
+    /**
+     * Permanently disables per-display status-bar inset attachment when WindowManager rejects the
+     * shell PID (e.g., {@code IllegalStateException("Unknown pid")} or
+     * {@code SecurityException("Failed to find PID")} on restrictive OEM builds).
+     */
+    public static boolean shouldDisableStatusBarInsetOnError(Throwable t) {
+        if (t == null) return false;
+        String msg = t.getMessage();
+        if (msg == null) return false;
+        return (t instanceof IllegalStateException && msg.contains("Unknown pid"))
+                || (t instanceof SecurityException && msg.contains("Failed to find PID"));
     }
 
     public static int clampBitrateKbps(int bitrateKbps, int minKbps, int maxKbps) {
@@ -710,35 +765,21 @@ public final class DisplayGeometryUtil {
 
     public static final float ANISOTROPY_DPI_RATIO_THRESHOLD = WindowSnapGeometry.ANISOTROPY_DPI_RATIO_THRESHOLD;
 
-    public static int[] alignExternalForcedSize(int width, int height) {
-        return WindowSnapGeometry.alignExternalForcedSize(width, height);
-    }
-
-    public static boolean matchesDimensionsIgnoringRotation(int w1, int h1, int w2, int h2) {
-        return WindowSnapGeometry.matchesDimensionsIgnoringRotation(w1, h1, w2, h2);
-    }
-
-    public static boolean isAnisotropicPixelDensity(float xDpi, float yDpi) {
-        return WindowSnapGeometry.isAnisotropicPixelDensity(xDpi, yDpi);
-    }
-
+    public static int[] alignExternalForcedSize(int width, int height) { return WindowSnapGeometry.alignExternalForcedSize(width, height); }
+    public static boolean matchesDimensionsIgnoringRotation(int w1, int h1, int w2, int h2) { return WindowSnapGeometry.matchesDimensionsIgnoringRotation(w1, h1, w2, h2); }
+    public static boolean isAnisotropicPixelDensity(float xDpi, float yDpi) { return WindowSnapGeometry.isAnisotropicPixelDensity(xDpi, yDpi); }
     public static boolean hasExternalPixelAnisotropy(
             int nativeW, int nativeH, float xDpi, float yDpi,
             int[] modeWidths, int[] modeHeights, boolean[] modeSynthetic) {
-        return WindowSnapGeometry.hasExternalPixelAnisotropy(
-                nativeW, nativeH, xDpi, yDpi, modeWidths, modeHeights, modeSynthetic);
+        return WindowSnapGeometry.hasExternalPixelAnisotropy(nativeW, nativeH, xDpi, yDpi, modeWidths, modeHeights, modeSynthetic);
     }
-
     public static boolean isMirroredPrimaryDisplayCollapse(
             int nativeW, int nativeH, int logicalW, int logicalH, int primaryW, int primaryH) {
-        return WindowSnapGeometry.isMirroredPrimaryDisplayCollapse(
-                nativeW, nativeH, logicalW, logicalH, primaryW, primaryH);
+        return WindowSnapGeometry.isMirroredPrimaryDisplayCollapse(nativeW, nativeH, logicalW, logicalH, primaryW, primaryH);
     }
-
     public static boolean shouldDisableScalingForNativeAnisotropy(
             int targetW, int targetH, int nativeW, int nativeH, boolean hasAnisotropy, int scalingModePref) {
-        return WindowSnapGeometry.shouldDisableScalingForNativeAnisotropy(
-                targetW, targetH, nativeW, nativeH, hasAnisotropy, scalingModePref);
+        return WindowSnapGeometry.shouldDisableScalingForNativeAnisotropy(targetW, targetH, nativeW, nativeH, hasAnisotropy, scalingModePref);
     }
 
     public static int selectBestEdidModeIndex(

@@ -41,4 +41,22 @@ class DesktopPlacementTest {
         assertEquals(1 to 3,grid.cellAt(Offset(125f,225f)))
         assertEquals(Offset(150f,250f),grid.cellCenter(Offset(125f,225f)))
     }
+
+    @Test fun trashBoundsCentersAtTopAndAvoidsTopDock() {
+        val desktop = Rect(10f, 20f, 990f, 700f)
+        val bottomDock = SpotlightDropPolicy.dockBounds(1000f, 800f, 70f, DockPosition.BOTTOM)
+        val trash = SpotlightDropPolicy.trashBounds(1000f, 800f, 1f, DockPosition.BOTTOM, bottomDock)
+        assertEquals(0f, trash.top, 0.01f)
+        assertTrue(trash.left > 350f && trash.right < 650f)
+        assertEquals(SpotlightDropTarget.TRASH, SpotlightDropPolicy.target(Offset(500f, 30f), desktop, bottomDock, trash))
+
+        val topDock = SpotlightDropPolicy.dockBounds(1000f, 800f, 70f, DockPosition.TOP)
+        val trashBelowTopDock = SpotlightDropPolicy.trashBounds(1000f, 800f, 1f, DockPosition.TOP, topDock)
+        assertTrue(trashBelowTopDock.top >= topDock.bottom)
+        assertEquals(SpotlightDropTarget.DOCK, SpotlightDropPolicy.target(Offset(500f, 30f), desktop, topDock, trashBelowTopDock))
+        assertEquals(
+            SpotlightDropTarget.TRASH,
+            SpotlightDropPolicy.target(Offset(500f, trashBelowTopDock.center.y), desktop, topDock, trashBelowTopDock),
+        )
+    }
 }

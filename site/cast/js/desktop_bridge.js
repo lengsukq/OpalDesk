@@ -26,19 +26,23 @@ export class OpalDesktopBridge {
     this.pollTimer = null;
   }
 
-  async invoke(cmd, args = {}) {
+  async invoke(cmd, args = {}, options = undefined) {
     if (!this.invokeFn) {
       throw new Error('当前不处于桌面客户端环境');
     }
-    return this.invokeFn(cmd, args);
+    return options !== undefined ? this.invokeFn(cmd, args, options) : this.invokeFn(cmd, args);
   }
 
-  async initialize() {
+  async initialize({ skipDiscovery = false } = {}) {
     if (!this.enabled) return null;
     this.runtimeInfo = await this.invoke('desktop_runtime_info');
     this.adbStatus = this.runtimeInfo?.adb || this.adbStatus;
     this.clientPrefs = this.runtimeInfo?.prefs || null;
-    await Promise.allSettled([this.refreshTrustedDevices(), this.pollMdnsDevices()]);
+    if (skipDiscovery) {
+      await Promise.allSettled([this.refreshTrustedDevices()]);
+    } else {
+      await Promise.allSettled([this.refreshTrustedDevices(), this.pollMdnsDevices()]);
+    }
     return this.runtimeInfo;
   }
 
@@ -256,6 +260,16 @@ export class OpalDesktopBridge {
     return this.invoke('get_current_window_always_on_top');
   }
 
+  async setCurrentWindowFullscreen(fullscreen) {
+    if (!this.enabled) return false;
+    return this.invoke('set_current_window_fullscreen', { fullscreen: Boolean(fullscreen) });
+  }
+
+  async getCurrentWindowFullscreen() {
+    if (!this.enabled) return false;
+    return this.invoke('get_current_window_fullscreen');
+  }
+
   async setStandaloneWindowAlwaysOnTop(pkgOrLabel, alwaysOnTop) {
     if (!this.enabled) return false;
     return this.invoke('set_standalone_window_always_on_top', {
@@ -345,11 +359,12 @@ export class OpalDesktopBridge {
 
   async saveBinaryFile({ fileName, bytes, targetDir = 'desktop' }) {
     if (!this.enabled) return null;
-    const data = bytes instanceof Uint8Array ? Array.from(bytes) : Array.from(new Uint8Array(bytes || 0));
-    return this.invoke('save_binary_file', {
-      fileName: String(fileName || 'opaldesk_file.bin'),
-      data,
-      targetDir: String(targetDir || 'desktop'),
+    const payload = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || 0);
+    return this.invoke('save_binary_file', payload, {
+      headers: {
+        'x-opal-file-name': encodeURIComponent(String(fileName || 'opaldesk_file.bin')),
+        'x-opal-target-dir': encodeURIComponent(String(targetDir || 'desktop')),
+      },
     });
   }
 
@@ -361,10 +376,11 @@ export class OpalDesktopBridge {
   }
 
   async writeFileDownloadChunk({ sessionId, bytes }) {
-    const data = bytes instanceof Uint8Array ? Array.from(bytes) : Array.from(new Uint8Array(bytes || 0));
-    return this.invoke('write_file_download_chunk', {
-      sessionId: String(sessionId || ''),
-      data,
+    const payload = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || 0);
+    return this.invoke('write_file_download_chunk', payload, {
+      headers: {
+        'x-opal-session-id': encodeURIComponent(String(sessionId || '')),
+      },
     });
   }
 
@@ -374,6 +390,35 @@ export class OpalDesktopBridge {
 
   async abortFileDownload({ sessionId }) {
     return this.invoke('abort_file_download', { sessionId: String(sessionId || '') });
+  }
+
+  async removeTempPreviewFile(path) {
+    if (!this.enabled || !path) return false;
+    try {
+      return await this.invoke('remove_temp_preview_file', { path: String(path) });
+    } catch {
+      return false;
+    }
+  }
+
+  async writeClipboardText(text) {
+    if (!this.enabled || !text) return false;
+    try {
+      return await this.invoke('write_clipboard_text', { text: String(text) });
+    } catch {
+      return false;
+    }
+  }
+
+  async writeClipboardImagePng(pngBytes) {
+    if (!this.enabled || !pngBytes) return false;
+    const payload = pngBytes instanceof Uint8Array ? pngBytes : new Uint8Array(pngBytes || 0);
+    if (payload.byteLength === 0) return false;
+    try {
+      return await this.invoke('write_clipboard_png', payload);
+    } catch {
+      return false;
+    }
   }
 
   async revealInExplorer(path) {

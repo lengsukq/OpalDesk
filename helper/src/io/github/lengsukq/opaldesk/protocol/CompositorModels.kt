@@ -72,6 +72,7 @@ data class RemoteStreamStatus(
     val usbTetherIp: String = "",
     val usbTetherInterface: String = "",
     val tlsBindScope: Int = BridgeProtocol.TlsBindScope.ALL,
+    val activeStandalonePackages: Set<String> = emptySet(),
 ) {
     val hasActiveDesktopCast: Boolean
         get() = connected && desktopDisplayId > 0
@@ -119,9 +120,6 @@ data class DexImeRuntimeState(
     val originalImeId: String = "",
     val lockedImeId: String = "",
     val bridgeImeId: String = BridgeProtocol.OPALDESK_BRIDGE_IME_ID,
-    val pluginImeId: String = BridgeProtocol.OPALDESK_IME_PLUGIN_ID,
-    val pluginImeInstalled: Boolean = false,
-    val pluginImeActive: Boolean = false,
     val bridgeImeActive: Boolean = false,
     val autoBridgeImeOnCast: Boolean = true,
     val imeLockApplied: Boolean = false,
@@ -173,9 +171,6 @@ object DexImeStateParser {
             originalImeId = strMap["originalImeId"].orEmpty(),
             lockedImeId = strMap["lockedImeId"].orEmpty(),
             bridgeImeId = strMap["bridgeImeId"].orEmpty().ifEmpty { BridgeProtocol.OPALDESK_BRIDGE_IME_ID },
-            pluginImeId = strMap["pluginImeId"].orEmpty().ifEmpty { BridgeProtocol.OPALDESK_IME_PLUGIN_ID },
-            pluginImeInstalled = boolMap["pluginImeInstalled"] == true,
-            pluginImeActive = boolMap["pluginImeActive"] == true,
             bridgeImeActive = boolMap["bridgeImeActive"] == true,
             autoBridgeImeOnCast = boolMap["autoBridgeImeOnCast"] ?: true,
             imeLockApplied = boolMap["imeLockApplied"] == true,
@@ -394,7 +389,6 @@ data class CompositorScene(
     val canvasDpi: Int = 240,
     val activeVdCount: Int = 0,
     val maxVdCount: Int = 6,
-    val keyboardRoutedDisplayId: Int = -1,
     val comboKeyboardOnOuterDisplay: Boolean = false,
     val windows: List<CompositorWindow> = emptyList(),
 ) {
@@ -483,7 +477,6 @@ object CompositorSceneParser {
                 canvasDpi = root.optInt("canvasDpi", 240),
                 activeVdCount = root.optInt("activeVdCount", 0),
                 maxVdCount = root.optInt("maxVdCount", 6),
-                keyboardRoutedDisplayId = root.optInt("kbdRoutedDisplayId", -1),
                 comboKeyboardOnOuterDisplay = root.optBoolean("comboKbdOuter", false),
                 windows = list,
             )

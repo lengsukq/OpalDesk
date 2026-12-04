@@ -177,6 +177,29 @@ public final class PerDisplayInputRouter {
             float[] xs,
             float[] ys,
             float[] pressures) {
+        return injectWindowMotion(
+                ws, action, downTime, eventTime, source, buttonState, actionButton,
+                hScroll, vScroll, pointerIds, toolTypes, xs, ys, pressures, 0, null, null);
+    }
+
+    public boolean injectWindowMotion(
+            WindowSession ws,
+            int action,
+            long downTime,
+            long eventTime,
+            int source,
+            int buttonState,
+            int actionButton,
+            float hScroll,
+            float vScroll,
+            int[] pointerIds,
+            int[] toolTypes,
+            float[] xs,
+            float[] ys,
+            float[] pressures,
+            int motionFlags,
+            float[] touchMajors,
+            float[] touchMinors) {
         if (ws == null || !ws.isLive() || ws.displayId <= 0 || pointerIds == null || pointerIds.length == 0) {
             return false;
         }
@@ -225,6 +248,19 @@ public final class PerDisplayInputRouter {
             c.y = ys[i];
             c.pressure = pressures[i];
             c.size = MouseRoutingPolicy.resolveInjectedPointerSize(masked, p.toolType);
+            float rawMajor = (touchMajors != null && i < touchMajors.length) ? touchMajors[i] : 0.0f;
+            float rawMinor = (touchMinors != null && i < touchMinors.length) ? touchMinors[i] : 0.0f;
+            float safeMajor = MotionEventSanitizer.sanitizeTouchAxis(masked, p.toolType, rawMajor);
+            float safeMinor = MotionEventSanitizer.sanitizeTouchAxis(masked, p.toolType, rawMinor);
+            if (safeMinor > safeMajor) {
+                float swap = safeMajor;
+                safeMajor = safeMinor;
+                safeMinor = swap;
+            }
+            c.touchMajor = safeMajor;
+            c.touchMinor = safeMinor;
+            c.toolMajor = safeMajor;
+            c.toolMinor = safeMinor;
             if (i == 0 && masked == MotionEvent.ACTION_SCROLL) {
                 c.setAxisValue(MotionEvent.AXIS_HSCROLL, hScroll);
                 c.setAxisValue(MotionEvent.AXIS_VSCROLL, vScroll);
@@ -247,9 +283,8 @@ public final class PerDisplayInputRouter {
             if (!localImeActive) {
                 // Establish top display focus BEFORE ACTION_DOWN reaches the app window so
                 // WindowManagerService.hasInputMethodClientFocus() is 100% true when EditText
-                // invokes IMM.showSoftInput() on ACTION_UP! Because all compositor host windows
-                // carry FLAG_NOT_FOCUSABLE and physical mice are display-associated, focusing
-                // ws.displayId here never hijacks hardware cursors or gets stolen back mid-click.
+                // invokes IMM.showSoftInput() on ACTION_UP, and unassociated physical keyboards
+                // deliver keystrokes directly into the focused OpalWin-* display.
                 services.focusDisplay(ws.displayId);
             }
         } else if (masked == MotionEvent.ACTION_MOVE && ws.windowId == lastDownWinId && !tapMovedTooFar) {
@@ -282,6 +317,11 @@ public final class PerDisplayInputRouter {
             props[0].toolType = MotionEvent.TOOL_TYPE_FINGER;
             coords[0].pressure = (masked == MotionEvent.ACTION_UP || masked == MotionEvent.ACTION_CANCEL) ? 0.0f : 1.0f;
             coords[0].size = MouseRoutingPolicy.resolveInjectedPointerSize(masked, MotionEvent.TOOL_TYPE_FINGER);
+            float fingerAxis = MotionEventSanitizer.sanitizeTouchAxis(masked, MotionEvent.TOOL_TYPE_FINGER, 0.0f);
+            coords[0].touchMajor = fingerAxis;
+            coords[0].touchMinor = fingerAxis;
+            coords[0].toolMajor = fingerAxis;
+            coords[0].toolMinor = fingerAxis;
         } else if (masked == MotionEvent.ACTION_UP || masked == MotionEvent.ACTION_CANCEL) {
             activeMouseTouchEmulation = false;
         }
@@ -302,6 +342,10 @@ public final class PerDisplayInputRouter {
             props[0].toolType = MotionEvent.TOOL_TYPE_MOUSE;
             coords[0].pressure = 0.0f;
             coords[0].size = 0.0f;
+            coords[0].touchMajor = 0.0f;
+            coords[0].touchMinor = 0.0f;
+            coords[0].toolMajor = 0.0f;
+            coords[0].toolMinor = 0.0f;
         }
         boolean needScrollHoverPrime = isScroll && (
                 lastHoverPrimeDisplayId != ws.displayId
@@ -335,6 +379,7 @@ public final class PerDisplayInputRouter {
             }
         }
 
+        int safeFlags = MotionEventSanitizer.sanitizeForwardedMotionFlags(motionFlags);
         MotionEvent ev = MotionEvent.obtain(
                 effDownTime,
                 effEventTime,
@@ -349,7 +394,7 @@ public final class PerDisplayInputRouter {
                 0,
                 0,
                 effSource,
-                0);
+                safeFlags);
         if (actionButton != 0) {
             AndroidServices.setActionButton(ev, actionButton);
         }
@@ -436,7 +481,8 @@ public final class PerDisplayInputRouter {
         }
     }
 
-    private void releaseHeldKeysOnDisplay(int displayId) {
+    public void releaseHeldKeysOnDisplay(int displayId) {
+        if (displayId <= 0) return;
         UhidInputDevice fullDev;
         UhidInputDevice kbdDev;
         synchronized (uhidLock) {
@@ -481,7 +527,7 @@ public final class PerDisplayInputRouter {
     /** Direct display-targeted key injection for remote OpalCast sessions (supports Display 0 for Mirror mode). */
     public boolean injectRawKeyToDisplay(
             int displayId, String vdUniqueId, int dispW, int dispH, int action, int keyCode, int metaState) {
-        return injectRawKeyToDisplay(displayId, vdUniqueId, dispW, dispH, action, keyCode, metaState, false);
+        return injectRawKeyToDisplay(displayId, vdUniqueId, dispW, dispH, action, keyCode, metaState, 0, false);
     }
 
     /** Direct display-targeted key injection with optional /dev/uhid physical keyboard routing. */
@@ -494,14 +540,31 @@ public final class PerDisplayInputRouter {
             int keyCode,
             int metaState,
             boolean preferPhysicalUhid) {
+        return injectRawKeyToDisplay(
+                displayId, vdUniqueId, dispW, dispH, action, keyCode, metaState, 0, preferPhysicalUhid);
+    }
+
+    /** Direct display-targeted key injection preserving repeat count and guarding Display 0 local IME focus. */
+    public boolean injectRawKeyToDisplay(
+            int displayId,
+            String vdUniqueId,
+            int dispW,
+            int dispH,
+            int action,
+            int keyCode,
+            int metaState,
+            int repeatCount,
+            boolean preferPhysicalUhid) {
         if (displayId < 0) return false;
         if (displayId > 0 && action == KeyEvent.ACTION_DOWN) {
             notifyDexInteraction(displayId, false);
         }
-        services.focusDisplay(displayId);
+        if (displayId == 0 || MouseRoutingPolicy.shouldFocusWindowDisplayOnKeyInjection(localImeActive)) {
+            services.focusDisplay(displayId);
+        }
         long now = SystemClock.uptimeMillis();
         KeyEvent ev = new KeyEvent(
-                now, now, action, keyCode, 0, metaState,
+                now, now, action, keyCode, Math.max(0, repeatCount), metaState,
                 KeyCharacterMap.VIRTUAL_KEYBOARD, 0, KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD);
         boolean hasUid = displayId > 0 && vdUniqueId != null && !vdUniqueId.isEmpty();
         int backendMode = (config != null) ? config.getInputBackendMode() : 0;

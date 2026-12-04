@@ -2,12 +2,18 @@ package io.github.lengsukq.opaldesk
 
 import android.content.Context
 import android.os.IBinder
+import io.github.lengsukq.opaldesk.diagnostics.OpalLogStore
+import io.github.lengsukq.opaldesk.external.ResolutionOutputChannel
+import io.github.lengsukq.opaldesk.external.SlotResolutionEvalInput
+import io.github.lengsukq.opaldesk.external.SlotResolutionPolicy
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
+import io.github.lengsukq.opaldesk.prefs.ProfileConfigStore
 import io.github.lengsukq.opaldesk.protocol.BridgeProtocol
 import io.github.lengsukq.opaldesk.protocol.PairingJsonParser
 import io.github.lengsukq.opaldesk.protocol.PendingPairingRequest
 import io.github.lengsukq.opaldesk.protocol.RemoteStreamStatus
 import io.github.lengsukq.opaldesk.protocol.TrustedPeerEntry
+import kotlin.math.roundToInt
 
 internal fun BridgeClient.refreshRemoteStatusImpl(): RemoteStreamStatus {
     val svc = getService()
@@ -15,6 +21,7 @@ internal fun BridgeClient.refreshRemoteStatusImpl(): RemoteStreamStatus {
         val empty = RemoteStreamStatus()
         _remoteStatusFlow.value = empty
         lastAutoResAppliedRemoteDisplayId = -1
+        remoteCustomResolutionOverriddenDisplayId = -1
         return empty
     }
     return transact(svc, BridgeProtocol.Tx.GET_REMOTE_STREAM_STATUS, oneway = false, writeArgs = {}) { r ->
@@ -36,6 +43,15 @@ internal fun BridgeClient.refreshRemoteStatusImpl(): RemoteStreamStatus {
             usbTetherIp = if (r.dataAvail() > 0) r.readString().orEmpty() else "",
             usbTetherInterface = if (r.dataAvail() > 0) r.readString().orEmpty() else "",
             tlsBindScope = if (r.dataAvail() >= 4) r.readInt() else BridgeProtocol.TlsBindScope.ALL,
+            activeStandalonePackages = if (r.dataAvail() > 0) {
+                r.readString().orEmpty()
+                    .split(',')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .toSet()
+            } else {
+                emptySet()
+            },
         )
     }?.also { st ->
         _remoteStatusFlow.value = st
@@ -47,16 +63,49 @@ internal fun BridgeClient.refreshRemoteStatusImpl(): RemoteStreamStatus {
 private fun BridgeClient.maybeAutoApplyCustomResolutionToRemote(st: RemoteStreamStatus) {
     if (!st.hasActiveDesktopCast || st.desktopDisplayId <= 0) {
         lastAutoResAppliedRemoteDisplayId = -1
+        remoteCustomResolutionOverriddenDisplayId = -1
         return
     }
     if (st.desktopDisplayId == lastAutoResAppliedRemoteDisplayId) return
     lastAutoResAppliedRemoteDisplayId = st.desktopDisplayId
     val ctx = appContext ?: return
-    if (!AppPrefs.isAutoCustomResolutionEnabled(ctx)) return
-    val pref = AppPrefs.getDefaultCustomResolution(ctx)
-    if (pref.width != st.width || pref.height != st.height) {
-        setExternalDisplayModeAsync(-1, pref.width, pref.height, pref.fps.toFloat())
+    ProfileConfigStore.hydrate(ctx)
+    val storeState = ProfileConfigStore.stateFlow.value
+    val activeSlot = if (storeState.autoMatchTargetSlot) {
+        val target = ProfileConfigStore.resolveDisplayTarget(
+            isExternalMonitor = false,
+            remoteConnected = true,
+            remotePeerName = st.peerName,
+        )
+        val (matched, changed) = ProfileConfigStore.autoSelectSlotForTarget(ctx, target)
+        if (changed) {
+            OpalLogStore.i(
+                "Slots",
+                "Auto-matched OpalCast peer '${st.peerName}' (${target.key}) -> Slot ${matched.id + 1} '${matched.name}'",
+            )
+            syncProfileToDaemonAsync(matched)
+        }
+        matched
+    } else {
+        storeState.workingConfig
     }
+    val curHz = (st.fpsX100 / 100f).roundToInt().coerceAtLeast(24)
+    val action = SlotResolutionPolicy.evaluate(
+        SlotResolutionEvalInput(
+            channel = ResolutionOutputChannel.REMOTE_CAST,
+            slot = activeSlot,
+            currentWidth = st.width,
+            currentHeight = st.height,
+            currentFps = curHz,
+            restoreNativeIfUnset = false,
+        ),
+    )
+    dispatchSlotResolutionAction(
+        targetDisplayId = -1,
+        action = action,
+        slotId = activeSlot.id,
+        reason = "remote_connect",
+    )
 }
 
 internal fun BridgeClient.setWifiStreamEnabledAsyncImpl(

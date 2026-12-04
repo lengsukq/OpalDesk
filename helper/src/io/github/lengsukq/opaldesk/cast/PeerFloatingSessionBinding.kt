@@ -352,23 +352,26 @@ internal fun showFloatingImeBarOverlay(
     rv: View,
     bar: LinearLayout,
     edit: EditText,
+    showSoftKeyboard: Boolean = true,
     isStillVisible: () -> Boolean,
     onUpdateLayout: (View, WindowManager.LayoutParams) -> Unit,
 ) {
-    OpalLogStore.i(tag, "Opening floating IME bar on receiver")
+    OpalLogStore.i(tag, "Opening floating IME bar on receiver (softKbd=$showSoftKeyboard)")
     bar.visibility = View.VISIBLE
     lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
     onUpdateLayout(rv, lp)
     rv.requestLayout()
     edit.requestFocus()
-    mainHandler.postDelayed({
-        if (!isStillVisible()) return@postDelayed
-        edit.requestFocus()
-        val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        if (imm != null && !imm.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT)) {
-            imm.showSoftInput(edit, InputMethodManager.SHOW_FORCED)
-        }
-    }, 120L)
+    if (showSoftKeyboard) {
+        mainHandler.postDelayed({
+            if (!isStillVisible()) return@postDelayed
+            edit.requestFocus()
+            val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            if (imm != null && !imm.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT)) {
+                imm.showSoftInput(edit, InputMethodManager.SHOW_FORCED)
+            }
+        }, 120L)
+    }
 }
 
 internal fun hideFloatingImeBarOverlay(
@@ -427,11 +430,26 @@ internal fun resolveFloatingOverlayTheme(ctx: Context): FloatingOverlayTheme {
 internal fun buildFloatingRootContainer(
     ctx: Context,
     theme: FloatingOverlayTheme,
+    onOutsideTouch: () -> Unit = {},
+    onDispatchOverlayKey: (KeyEvent) -> Boolean = { false },
 ): LinearLayout {
     val density = ctx.resources.displayMetrics.density
     val cornerRadiusPx = (20 * density).roundToInt().toFloat()
     val strokePx = max(2, (1.25f * density).roundToInt())
-    return LinearLayout(ctx).apply {
+    return object : LinearLayout(ctx) {
+        override fun onTouchEvent(event: android.view.MotionEvent?): Boolean {
+            if (event?.actionMasked == android.view.MotionEvent.ACTION_OUTSIDE) {
+                onOutsideTouch()
+                return false
+            }
+            return super.onTouchEvent(event)
+        }
+
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+            if (onDispatchOverlayKey(event)) return true
+            return super.dispatchKeyEvent(event)
+        }
+    }.apply {
         orientation = LinearLayout.VERTICAL
         background = GradientDrawable().apply {
             setColor(theme.containerBg)
@@ -463,6 +481,7 @@ internal fun buildFloatingOverlayLayoutParams(
     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
         WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+        WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
         WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
         WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
     PixelFormat.TRANSLUCENT,

@@ -1,0 +1,141 @@
+package io.github.lengsukq.opaldesk.compositor
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class WindowStylusInputPolicyTest {
+
+    @Test
+    fun hoverExitAndEnterNeverDropOnMatchingMoveTimestamp() {
+        val state = WindowHoverInputState()
+
+        assertTrue(state.tryClaimHover(isStylus = true, WindowStylusInputPolicy.ACTION_HOVER_ENTER, 100L))
+        assertTrue(state.tryClaimHover(isStylus = true, WindowStylusInputPolicy.ACTION_HOVER_MOVE, 100L))
+        assertFalse(state.tryClaimHover(isStylus = true, WindowStylusInputPolicy.ACTION_HOVER_MOVE, 108L))
+        assertTrue(state.tryClaimHover(isStylus = true, WindowStylusInputPolicy.ACTION_HOVER_MOVE, 116L))
+
+        // Critical regression guard: HOVER_EXIT at the exact same timestamp as HOVER_MOVE must not be dropped.
+        assertTrue(state.tryClaimHover(isStylus = true, WindowStylusInputPolicy.ACTION_HOVER_EXIT, 116L))
+        // Duplicate HOVER_EXIT from a second dispatch pass at the exact same timestamp is deduplicated.
+        assertFalse(state.tryClaimHover(isStylus = true, WindowStylusInputPolicy.ACTION_HOVER_EXIT, 116L))
+        // Subsequent HOVER_ENTER on re-entry is delivered even on the same millisecond.
+        assertTrue(state.tryClaimHover(isStylus = true, WindowStylusInputPolicy.ACTION_HOVER_ENTER, 116L))
+    }
+
+    @Test
+    fun mouseAndStylusHoverThrottlesAreIndependent() {
+        val state = WindowHoverInputState()
+
+        assertTrue(state.tryClaimHover(isStylus = false, WindowStylusInputPolicy.ACTION_HOVER_MOVE, 200L))
+        assertTrue(state.tryClaimHover(isStylus = true, WindowStylusInputPolicy.ACTION_HOVER_MOVE, 205L))
+        assertFalse(state.tryClaimHover(isStylus = false, WindowStylusInputPolicy.ACTION_HOVER_MOVE, 210L))
+    }
+
+    @Test
+    fun resolveMotionSourcePreservesTouchscreenForStylusAndEraser() {
+        assertEquals(
+            WindowStylusInputPolicy.SOURCE_TOUCHSCREEN,
+            WindowStylusInputPolicy.resolveMotionSource(
+                isMouse = false,
+                toolTypes = intArrayOf(WindowStylusInputPolicy.TOOL_TYPE_FINGER),
+            ),
+        )
+        val expectedCombined =
+            WindowStylusInputPolicy.SOURCE_TOUCHSCREEN or WindowStylusInputPolicy.SOURCE_STYLUS
+        assertEquals(
+            expectedCombined,
+            WindowStylusInputPolicy.resolveMotionSource(
+                isMouse = false,
+                toolTypes = intArrayOf(WindowStylusInputPolicy.TOOL_TYPE_STYLUS),
+            ),
+        )
+        assertEquals(
+            expectedCombined,
+            WindowStylusInputPolicy.resolveMotionSource(
+                isMouse = false,
+                toolTypes = intArrayOf(
+                    WindowStylusInputPolicy.TOOL_TYPE_FINGER,
+                    WindowStylusInputPolicy.TOOL_TYPE_STYLUS,
+                ),
+            ),
+        )
+        assertEquals(
+            expectedCombined,
+            WindowStylusInputPolicy.resolveMotionSource(
+                isMouse = false,
+                toolTypes = intArrayOf(
+                    WindowStylusInputPolicy.TOOL_TYPE_FINGER,
+                    WindowStylusInputPolicy.TOOL_TYPE_ERASER,
+                ),
+            ),
+        )
+        assertEquals(
+            WindowStylusInputPolicy.SOURCE_MOUSE,
+            WindowStylusInputPolicy.resolveMotionSource(
+                isMouse = true,
+                toolTypes = intArrayOf(WindowStylusInputPolicy.TOOL_TYPE_MOUSE),
+            ),
+        )
+    }
+
+    @Test
+    fun sanitizeForwardedMotionFlagsPreservesOnlyCanceled() {
+        val flagObscured = 0x1
+        val flagPartiallyObscured = 0x2
+        val raw = WindowStylusInputPolicy.FLAG_CANCELED or flagObscured or flagPartiallyObscured or Int.MIN_VALUE
+        assertEquals(
+            WindowStylusInputPolicy.FLAG_CANCELED,
+            WindowStylusInputPolicy.sanitizeForwardedMotionFlags(raw),
+        )
+        assertEquals(
+            0,
+            WindowStylusInputPolicy.sanitizeForwardedMotionFlags(flagObscured or flagPartiallyObscured),
+        )
+    }
+
+    @Test
+    fun scaleTouchAxisForDisplayScalesActiveContactAndZerosNonContact() {
+        assertEquals(
+            18f,
+            WindowStylusInputPolicy.scaleTouchAxisForDisplay(
+                rawAxis = 12f,
+                toolType = WindowStylusInputPolicy.TOOL_TYPE_FINGER,
+                actionMasked = 0, // ACTION_DOWN
+                avgScale = 1.5f,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            4f,
+            WindowStylusInputPolicy.scaleTouchAxisForDisplay(
+                rawAxis = 2f,
+                toolType = WindowStylusInputPolicy.TOOL_TYPE_STYLUS,
+                actionMasked = 2, // ACTION_MOVE
+                avgScale = 2.0f,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            0f,
+            WindowStylusInputPolicy.scaleTouchAxisForDisplay(
+                rawAxis = 12f,
+                toolType = WindowStylusInputPolicy.TOOL_TYPE_FINGER,
+                actionMasked = WindowStylusInputPolicy.ACTION_UP,
+                avgScale = 1.5f,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            0f,
+            WindowStylusInputPolicy.scaleTouchAxisForDisplay(
+                rawAxis = 12f,
+                toolType = WindowStylusInputPolicy.TOOL_TYPE_MOUSE,
+                actionMasked = 0,
+                avgScale = 1.5f,
+            ),
+            0.001f,
+        )
+    }
+}

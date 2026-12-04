@@ -4,10 +4,16 @@ use sha2::{Digest, Sha256};
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 #[cfg(target_os = "windows")]
-use std::process::Command;
+use std::process::Stdio;
+#[cfg(target_os = "windows")]
+use std::time::Duration;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(target_os = "windows")]
+const BLE_SCAN_TIMEOUT: Duration = Duration::from_secs(12);
+#[cfg(target_os = "windows")]
+const BLE_TRIGGER_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub const BLE_SERVICE_UUID: &str = "7A4F0001-6F70-616C-6465-736B00000001";
 pub const BLE_CHAR_CHALLENGE_UUID: &str = "7A4F0002-6F70-616C-6465-736B00000001";
@@ -197,8 +203,42 @@ struct RawWinBleItem {
     raw_hex: String,
 }
 
-/// Scans nearby OpalDesk BLE advertisements using Windows 10/11 WinRT BluetoothLEAdvertisementWatcher.
-pub fn scan_ble_nearby() -> BleScanResult {
+#[cfg(target_os = "windows")]
+async fn run_powershell_with_timeout(
+    script: &str,
+    envs: &[(&str, &str)],
+    timeout: Duration,
+) -> Result<std::process::Output, String> {
+    let mut std_cmd = std::process::Command::new("powershell.exe");
+    std_cmd
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW);
+    for &(k, v) in envs {
+        std_cmd.env(k, v);
+    }
+
+    let mut cmd = tokio::process::Command::from(std_cmd);
+    cmd.kill_on_drop(true);
+
+    tokio::time::timeout(timeout, cmd.output())
+        .await
+        .map_err(|_| "Windows 蓝牙操作超时，请检查蓝牙适配器状态".to_string())?
+        .map_err(|e| format!("无法启动 Windows PowerShell 蓝牙任务: {e}"))
+}
+
+/// Scans nearby OpalDesk BLE advertisements using Windows 10/11 WinRT BluetoothLEAdvertisementWatcher
+/// with `kill_on_drop(true)` and strict timeout protection.
+pub async fn scan_ble_nearby() -> BleScanResult {
     #[cfg(target_os = "windows")]
     {
         let script = r#"
@@ -239,24 +279,15 @@ try {
   ConvertTo-Json -Compress -Depth 3 ([pscustomobject]@{ supported = $false; items = @(); note = $_.Exception.Message })
 }
 "#;
-        let output = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                script,
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-
-        let Ok(out) = output else {
-            return BleScanResult {
-                supported: false,
-                devices: Vec::new(),
-                note: "无法启动 Windows 蓝牙扫描器".to_string(),
-            };
+        let out = match run_powershell_with_timeout(script, &[], BLE_SCAN_TIMEOUT).await {
+            Ok(out) => out,
+            Err(err) => {
+                return BleScanResult {
+                    supported: false,
+                    devices: Vec::new(),
+                    note: err,
+                };
+            }
         };
         let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
         let Ok(val) = serde_json::from_str::<serde_json::Value>(&stdout) else {
@@ -318,8 +349,11 @@ try {
     }
 }
 
-/// Triggers remote Android 1-click hotspot via BLE GATT Challenge/HMAC-SHA256 Command.
-pub fn trigger_ble_hotspot(req: &TriggerBleHotspotRequest) -> Result<TriggerBleHotspotResult, String> {
+/// Triggers remote Android 1-click hotspot via a single BLE GATT session (read challenge nonce,
+/// derive HMAC-SHA256 using SHA-256(authToken), and write enable_hotspot command before closing).
+pub async fn trigger_ble_hotspot(
+    req: &TriggerBleHotspotRequest,
+) -> Result<TriggerBleHotspotResult, String> {
     if req.address.trim().is_empty() || req.client_id.trim().is_empty() || req.auth_token.is_empty()
     {
         return Err("缺少 BLE 设备地址、客户端 ID 或信任令牌".to_string());
@@ -328,97 +362,22 @@ pub fn trigger_ble_hotspot(req: &TriggerBleHotspotRequest) -> Result<TriggerBleH
 
     #[cfg(target_os = "windows")]
     {
-        let read_challenge_script = r#"
+        let single_session_script = r#"
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Runtime.WindowsRuntime | Out-Null
 $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
 function Await-WinRT($op, $type) {
   $m = $asTaskGeneric.MakeGenericMethod($type)
   $t = $m.Invoke($null, @($op))
-  $t.Wait(8000) | Out-Null
+  if (-not $t.Wait(8000)) { throw 'WinRT BLE 操作超时' }
   return $t.Result
 }
 $null = [Windows.Devices.Bluetooth.BluetoothLEDevice, Windows.Devices.Bluetooth, ContentType=WindowsRuntime]
 $null = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattDeviceServicesResult, Windows.Devices.Bluetooth, ContentType=WindowsRuntime]
 $null = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicsResult, Windows.Devices.Bluetooth, ContentType=WindowsRuntime]
 $null = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattReadResult, Windows.Devices.Bluetooth, ContentType=WindowsRuntime]
-$null = [Windows.Storage.Streams.DataReader, Windows.Storage.Streams, ContentType=WindowsRuntime]
-
-$addr = [Convert]::ToUInt64($env:OPAL_BLE_ADDR, 16)
-$dev = Await-WinRT ([Windows.Devices.Bluetooth.BluetoothLEDevice]::FromBluetoothAddressAsync($addr)) ([Windows.Devices.Bluetooth.BluetoothLEDevice])
-if ($null -eq $dev) { throw '无法连接目标蓝牙设备' }
-try {
-  $svcRes = Await-WinRT ($dev.GetGattServicesForUuidAsync([Guid]$env:OPAL_BLE_SVC)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattDeviceServicesResult])
-  if ($svcRes.Services.Count -eq 0) { throw '手机未广播 OpalDesk BLE 热点服务' }
-  $svc = $svcRes.Services[0]
-  $chRes = Await-WinRT ($svc.GetCharacteristicsForUuidAsync([Guid]$env:OPAL_BLE_CHALLENGE)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicsResult])
-  if ($chRes.Characteristics.Count -eq 0) { throw '未找到 BLE 挑战特征值' }
-  $rd = Await-WinRT ($chRes.Characteristics[0].ReadValueAsync()) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattReadResult])
-  $reader = [Windows.Storage.Streams.DataReader]::FromBuffer($rd.Value)
-  $bytes = New-Object byte[] $rd.Value.Length
-  $reader.ReadBytes($bytes)
-  $nonce = [System.Text.Encoding]::UTF8.GetString($bytes).Trim()
-  Write-Output $nonce
-} finally {
-  $dev.Dispose()
-}
-"#;
-        let challenge_out = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                read_challenge_script,
-            ])
-            .env("OPAL_BLE_ADDR", req.address.trim())
-            .env("OPAL_BLE_SVC", BLE_SERVICE_UUID)
-            .env("OPAL_BLE_CHALLENGE", BLE_CHAR_CHALLENGE_UUID)
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| format!("读取 BLE 挑战值失败: {e}"))?;
-
-        if !challenge_out.status.success() {
-            let err = String::from_utf8_lossy(&challenge_out.stderr)
-                .trim()
-                .to_string();
-            return Err(if err.is_empty() {
-                "读取手机 BLE 挑战值失败".to_string()
-            } else {
-                err
-            });
-        }
-        let nonce = String::from_utf8_lossy(&challenge_out.stdout)
-            .trim()
-            .to_string();
-        if nonce.is_empty() {
-            return Err("手机返回的 BLE 挑战 Nonce 为空".to_string());
-        }
-
-        let hmac_hex = compute_hotspot_hmac_from_token_hash(&token_sha256, &req.client_id, &nonce);
-        let cmd_json = serde_json::json!({
-            "op": "enable_hotspot",
-            "clientId": req.client_id.trim(),
-            "nonce": nonce,
-            "hmac": hmac_hex,
-        })
-        .to_string();
-
-        let write_cmd_script = r#"
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Runtime.WindowsRuntime | Out-Null
-$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
-function Await-WinRT($op, $type) {
-  $m = $asTaskGeneric.MakeGenericMethod($type)
-  $t = $m.Invoke($null, @($op))
-  $t.Wait(8000) | Out-Null
-  return $t.Result
-}
-$null = [Windows.Devices.Bluetooth.BluetoothLEDevice, Windows.Devices.Bluetooth, ContentType=WindowsRuntime]
-$null = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattDeviceServicesResult, Windows.Devices.Bluetooth, ContentType=WindowsRuntime]
-$null = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicsResult, Windows.Devices.Bluetooth, ContentType=WindowsRuntime]
 $null = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus, Windows.Devices.Bluetooth, ContentType=WindowsRuntime]
+$null = [Windows.Storage.Streams.DataReader, Windows.Storage.Streams, ContentType=WindowsRuntime]
 $null = [Windows.Storage.Streams.DataWriter, Windows.Storage.Streams, ContentType=WindowsRuntime]
 
 $addr = [Convert]::ToUInt64($env:OPAL_BLE_ADDR, 16)
@@ -428,11 +387,44 @@ try {
   $svcRes = Await-WinRT ($dev.GetGattServicesForUuidAsync([Guid]$env:OPAL_BLE_SVC)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattDeviceServicesResult])
   if ($svcRes.Services.Count -eq 0) { throw '手机未广播 OpalDesk BLE 热点服务' }
   $svc = $svcRes.Services[0]
-  $chRes = Await-WinRT ($svc.GetCharacteristicsForUuidAsync([Guid]$env:OPAL_BLE_CMD)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicsResult])
-  if ($chRes.Characteristics.Count -eq 0) { throw '未找到 BLE 命令特征值' }
+
+  $chReadRes = Await-WinRT ($svc.GetCharacteristicsForUuidAsync([Guid]$env:OPAL_BLE_CHALLENGE)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicsResult])
+  if ($chReadRes.Characteristics.Count -eq 0) { throw '未找到 BLE 挑战特征值' }
+  $rd = Await-WinRT ($chReadRes.Characteristics[0].ReadValueAsync()) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattReadResult])
+  if ($rd.Status -ne [Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus]::Success) {
+    throw "读取 BLE 挑战值失败: $($rd.Status)"
+  }
+  if ($null -eq $rd.Value -or $rd.Value.Length -eq 0) {
+    throw '手机返回的 BLE 挑战 Nonce 为空'
+  }
+  $reader = [Windows.Storage.Streams.DataReader]::FromBuffer($rd.Value)
+  $bytes = New-Object byte[] $rd.Value.Length
+  $reader.ReadBytes($bytes)
+  $nonce = [System.Text.Encoding]::UTF8.GetString($bytes).Trim()
+  if ([string]::IsNullOrEmpty($nonce)) { throw '手机返回的 BLE 挑战 Nonce 为空' }
+
+  $clientId = $env:OPAL_BLE_CLIENT_ID.Trim()
+  $msg = $env:OPAL_BLE_DOMAIN + $clientId + ':' + $nonce.ToLowerInvariant()
+  $hmacAlg = New-Object System.Security.Cryptography.HMACSHA256 (,[System.Text.Encoding]::UTF8.GetBytes($env:OPAL_BLE_TOKEN_HASH))
+  try {
+    $macBytes = $hmacAlg.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($msg))
+    $hmacHex = ([System.BitConverter]::ToString($macBytes)).Replace('-', '').ToLowerInvariant()
+  } finally {
+    $hmacAlg.Dispose()
+  }
+
+  $payloadJson = ConvertTo-Json -Compress ([ordered]@{
+    op = 'enable_hotspot'
+    clientId = $clientId
+    nonce = $nonce
+    hmac = $hmacHex
+  })
+
+  $chCmdRes = Await-WinRT ($svc.GetCharacteristicsForUuidAsync([Guid]$env:OPAL_BLE_CMD)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicsResult])
+  if ($chCmdRes.Characteristics.Count -eq 0) { throw '未找到 BLE 命令特征值' }
   $writer = New-Object Windows.Storage.Streams.DataWriter
-  $writer.WriteBytes([System.Text.Encoding]::UTF8.GetBytes($env:OPAL_BLE_PAYLOAD))
-  $st = Await-WinRT ($chRes.Characteristics[0].WriteValueAsync($writer.DetachBuffer())) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus])
+  $writer.WriteBytes([System.Text.Encoding]::UTF8.GetBytes($payloadJson))
+  $st = Await-WinRT ($chCmdRes.Characteristics[0].WriteValueAsync($writer.DetachBuffer())) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus])
   if ($st -ne [Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus]::Success) {
     throw "BLE 写入热点指令未成功: $st"
   }
@@ -440,25 +432,23 @@ try {
   $dev.Dispose()
 }
 "#;
-        let write_out = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                write_cmd_script,
-            ])
-            .env("OPAL_BLE_ADDR", req.address.trim())
-            .env("OPAL_BLE_SVC", BLE_SERVICE_UUID)
-            .env("OPAL_BLE_CMD", BLE_CHAR_COMMAND_UUID)
-            .env("OPAL_BLE_PAYLOAD", &cmd_json)
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| format!("发送 BLE 热点指令失败: {e}"))?;
+        let out = run_powershell_with_timeout(
+            single_session_script,
+            &[
+                ("OPAL_BLE_ADDR", req.address.trim()),
+                ("OPAL_BLE_SVC", BLE_SERVICE_UUID),
+                ("OPAL_BLE_CHALLENGE", BLE_CHAR_CHALLENGE_UUID),
+                ("OPAL_BLE_CMD", BLE_CHAR_COMMAND_UUID),
+                ("OPAL_BLE_CLIENT_ID", req.client_id.trim()),
+                ("OPAL_BLE_TOKEN_HASH", &token_sha256),
+                ("OPAL_BLE_DOMAIN", HOTSPOT_HMAC_DOMAIN),
+            ],
+            BLE_TRIGGER_TIMEOUT,
+        )
+        .await?;
 
-        if !write_out.status.success() {
-            let err = String::from_utf8_lossy(&write_out.stderr).trim().to_string();
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
             return Err(if err.is_empty() {
                 "手机未接受热点开启指令".to_string()
             } else {

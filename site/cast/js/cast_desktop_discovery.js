@@ -133,7 +133,7 @@ export function renderDesktopMdnsDevices(app, devices = []) {
         port: dev.port || 19878,
         deviceKey: `${dev.host}:${dev.port || 19878}`,
         deviceName: dev.displayName || dev.host,
-        certFingerprint: dev.fingerprint || '',
+        certFingerprint: dev.fingerprintPrefix || dev.fingerprint || '',
       });
     });
 
@@ -142,6 +142,7 @@ export function renderDesktopMdnsDevices(app, devices = []) {
     btn.className = 'primary-btn compact';
     btn.textContent = t('cast.mdnsConnect');
     btn.addEventListener('click', () => {
+      app.explicitCertPin = '';
       app.selectTransportMode('wifi');
       $('castHostInput').value = dev.host;
       $('castPortInput').value = String(dev.port || 19878);

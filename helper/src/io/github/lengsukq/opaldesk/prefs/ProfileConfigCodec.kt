@@ -1,14 +1,85 @@
 package io.github.lengsukq.opaldesk.prefs
 
+import io.github.lengsukq.opaldesk.external.CustomResolutionPolicy
+import io.github.lengsukq.opaldesk.external.CustomResolutionSpec
 import io.github.lengsukq.opaldesk.protocol.BridgeProtocol
+import io.github.lengsukq.opaldesk.protocol.CompositorScene
 import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
  * JSON serialization and deserialization codec for [ProfileConfigStore],
- * plus daemon-reported window bounds parsing.
+ * plus daemon-reported window bounds parsing and shared layout snapshot helpers.
  */
 internal object ProfileConfigCodec {
+    fun captureSceneLayoutWindows(scene: CompositorScene?): List<SavedLayoutWindow> {
+        if (scene == null || scene.windows.isEmpty()) return emptyList()
+        val cw = scene.canvasWidth.coerceAtLeast(360).toFloat()
+        val ch = scene.canvasHeight.coerceAtLeast(360).toFloat()
+        return scene.windows.sortedBy { it.zOrder }.map { w ->
+            SavedLayoutWindow(
+                pkg = w.pkg,
+                activityClass = w.activityClass,
+                profileCode = w.profileCode,
+                leftRatio = (w.frame.left / cw).coerceIn(-0.5f, 0.95f),
+                topRatio = (w.frame.top / ch).coerceIn(0f, 0.95f),
+                rightRatio = (w.frame.right / cw).coerceIn(0.1f, 1.5f),
+                bottomRatio = (w.frame.bottom / ch).coerceIn(0.1f, 1.2f),
+                presentation = if (w.isFullscreen) BridgeProtocol.Presentation.FLOATING else w.presentation,
+                minimized = w.isMinimized,
+                zOrder = w.zOrder,
+                userId = w.userId,
+            )
+        }
+    }
+
+    fun appendSavedLayoutJsonArray(sb: StringBuilder, windows: List<SavedLayoutWindow>) {
+        sb.append('[')
+        windows.forEachIndexed { idx, w ->
+            if (idx > 0) sb.append(',')
+            sb.append("{\"pkg\":").append(MiniJson.quote(w.pkg))
+            sb.append(",\"cls\":").append(MiniJson.quote(w.activityClass))
+            sb.append(",\"profileCode\":").append(w.profileCode)
+            sb.append(",\"l\":").append((w.leftRatio * 10000f).roundToInt())
+            sb.append(",\"t\":").append((w.topRatio * 10000f).roundToInt())
+            sb.append(",\"r\":").append((w.rightRatio * 10000f).roundToInt())
+            sb.append(",\"b\":").append((w.bottomRatio * 10000f).roundToInt())
+            sb.append(",\"p\":").append(MiniJson.quote(w.presentation))
+            sb.append(",\"min\":").append(w.minimized)
+            sb.append(",\"z\":").append(w.zOrder)
+            if (w.userId > 0) {
+                sb.append(",\"userId\":").append(w.userId)
+            }
+            sb.append('}')
+        }
+        sb.append(']')
+    }
+
+    fun parseSavedLayoutJsonArray(layoutArr: List<Any?>?): List<SavedLayoutWindow> {
+        if (layoutArr == null) return emptyList()
+        val layoutList = ArrayList<SavedLayoutWindow>(layoutArr.size)
+        for (j in layoutArr.indices) {
+            val wo = layoutArr[j] as? Map<*, *> ?: continue
+            val pkg = wo.str("pkg", "").trim()
+            if (pkg.isEmpty()) continue
+            layoutList.add(
+                SavedLayoutWindow(
+                    pkg = pkg,
+                    activityClass = wo.str("cls", ""),
+                    profileCode = wo.int("profileCode", BridgeProtocol.Profile.AUTO),
+                    leftRatio = wo.int("l", 1000) / 10000f,
+                    topRatio = wo.int("t", 1000) / 10000f,
+                    rightRatio = wo.int("r", 7000) / 10000f,
+                    bottomRatio = wo.int("b", 8000) / 10000f,
+                    presentation = wo.str("p", BridgeProtocol.Presentation.FLOATING),
+                    minimized = wo.bool("min", false),
+                    zOrder = wo.int("z", j),
+                    userId = wo.int("userId", 0).coerceAtLeast(0),
+                ),
+            )
+        }
+        return layoutList
+    }
     fun parseDaemonBounds(advancedStateJson: String?): Map<String, SavedAppWindowBounds> {
         if (advancedStateJson.isNullOrBlank()) return emptyMap()
         val root = MiniJson.parseObject(advancedStateJson) ?: return emptyMap()
@@ -28,9 +99,10 @@ internal object ProfileConfigCodec {
     }
 
     fun toJson(state: ProfileStoreState): String = buildString(1024) {
-        append("{\"version\":1")
+        append("{\"version\":2")
         append(",\"activeProfileId\":").append(state.activeSlotId.coerceIn(0, ProfileConfigStore.SLOT_COUNT - 1))
         append(",\"autoMatchTargetSlot\":").append(state.autoMatchTargetSlot)
+        append(",\"migratedLegacyResolution\":").append(state.migratedLegacyResolution)
         append(",\"profiles\":[")
         state.slots.forEachIndexed { idx, p ->
             if (idx > 0) append(',')
@@ -44,6 +116,15 @@ internal object ProfileConfigCodec {
             append(",\"inputBackendMode\":").append(p.inputBackendMode)
             append(",\"keepLayoutOnExit\":").append(p.keepLayoutOnExit)
             append(",\"autoRestoreLayout\":").append(p.autoRestoreLayout)
+            append(",\"autoCustomResolutionEnabled\":").append(p.autoCustomResolutionEnabled && !p.isLocalOnlySlot)
+            append(",\"externalNative1To1\":").append(p.externalNative1To1 && !p.isLocalOnlySlot)
+            val resSpec = if (!p.isLocalOnlySlot) p.customResolution else null
+            if (resSpec != null) {
+                append(",\"customResWidth\":").append(resSpec.width)
+                append(",\"customResHeight\":").append(resSpec.height)
+                append(",\"customResFps\":").append(resSpec.fps)
+                append(",\"customResLabel\":").append(MiniJson.quote(resSpec.label))
+            }
 
             append(",\"boundTargets\":[")
             var firstT = true
@@ -89,25 +170,9 @@ internal object ProfileConfigCodec {
             }
             append('}')
 
-            append(",\"savedLayout\":[")
-            p.savedLayout.forEachIndexed { lIdx, w ->
-                if (lIdx > 0) append(',')
-                append("{\"pkg\":").append(MiniJson.quote(w.pkg))
-                append(",\"cls\":").append(MiniJson.quote(w.activityClass))
-                append(",\"profileCode\":").append(w.profileCode)
-                append(",\"l\":").append((w.leftRatio * 10000f).roundToInt())
-                append(",\"t\":").append((w.topRatio * 10000f).roundToInt())
-                append(",\"r\":").append((w.rightRatio * 10000f).roundToInt())
-                append(",\"b\":").append((w.bottomRatio * 10000f).roundToInt())
-                append(",\"p\":").append(MiniJson.quote(w.presentation))
-                append(",\"min\":").append(w.minimized)
-                append(",\"z\":").append(w.zOrder)
-                if (w.userId > 0) {
-                    append(",\"userId\":").append(w.userId)
-                }
-                append('}')
-            }
-            append("]}")
+            append(",\"savedLayout\":")
+            appendSavedLayoutJsonArray(this, p.savedLayout)
+            append('}')
         }
         append("]}")
     }
@@ -116,8 +181,10 @@ internal object ProfileConfigCodec {
         if (raw.isNullOrBlank()) return null
         return try {
             val root = MiniJson.parseObject(raw) ?: return null
+            val version = root.int("version", 1)
             val activeId = root.int("activeProfileId", 0).coerceIn(0, ProfileConfigStore.SLOT_COUNT - 1)
             val autoMatch = root.bool("autoMatchTargetSlot", true)
+            val migratedLegacyRes = root.bool("migratedLegacyResolution", version >= 2)
             val defaults = ProfileConfigStore.defaultSlots()
             val byId = LinkedHashMap<Int, WorkspaceProfileConfig>()
             defaults.forEach { byId[it.id] = it }
@@ -164,30 +231,7 @@ internal object ProfileConfigCodec {
                         }
                     }
 
-                    val layoutList = ArrayList<SavedLayoutWindow>()
-                    val layoutArr = po.arr("savedLayout")
-                    if (layoutArr != null) {
-                        for (j in layoutArr.indices) {
-                            val wo = layoutArr[j] as? Map<*, *> ?: continue
-                            val pkg = wo.str("pkg", "").trim()
-                            if (pkg.isEmpty()) continue
-                            layoutList.add(
-                                SavedLayoutWindow(
-                                    pkg = pkg,
-                                    activityClass = wo.str("cls", ""),
-                                    profileCode = wo.int("profileCode", BridgeProtocol.Profile.AUTO),
-                                    leftRatio = wo.int("l", 1000) / 10000f,
-                                    topRatio = wo.int("t", 1000) / 10000f,
-                                    rightRatio = wo.int("r", 7000) / 10000f,
-                                    bottomRatio = wo.int("b", 8000) / 10000f,
-                                    presentation = wo.str("p", BridgeProtocol.Presentation.FLOATING),
-                                    minimized = wo.bool("min", false),
-                                    zOrder = wo.int("z", j),
-                                    userId = wo.int("userId", 0).coerceAtLeast(0),
-                                ),
-                            )
-                        }
-                    }
+                    val layoutList = parseSavedLayoutJsonArray(po.arr("savedLayout"))
 
                     val boundTargetsList = ArrayList<String>()
                     val targetsArr = po.arr("boundTargets")
@@ -197,6 +241,18 @@ internal object ProfileConfigCodec {
                             if (t.isNotEmpty() && !boundTargetsList.contains(t)) boundTargetsList.add(t)
                         }
                     }
+
+                    val rawResW = po.int("customResWidth", 0)
+                    val rawResH = po.int("customResHeight", 0)
+                    val rawResFps = po.int("customResFps", 0)
+                    val rawResLabel = po.str("customResLabel", "")
+                    val parsedCustomRes: CustomResolutionSpec? = if (id > 0 && rawResW > 0 && rawResH > 0) {
+                        CustomResolutionPolicy.sanitize(rawResW, rawResH, rawResFps, rawResLabel)
+                    } else {
+                        null
+                    }
+                    val autoCustomRes = id > 0 && po.bool("autoCustomResolutionEnabled", false)
+                    val native1To1 = id > 0 && po.bool("externalNative1To1", false)
 
                     byId[id] = WorkspaceProfileConfig(
                         id = id,
@@ -210,6 +266,9 @@ internal object ProfileConfigCodec {
                             .coerceIn(BridgeProtocol.InputBackend.AUTO, BridgeProtocol.InputBackend.UHID),
                         keepLayoutOnExit = po.bool("keepLayoutOnExit", true),
                         autoRestoreLayout = po.bool("autoRestoreLayout", false),
+                        autoCustomResolutionEnabled = autoCustomRes,
+                        customResolution = parsedCustomRes,
+                        externalNative1To1 = native1To1,
                         boundTargets = boundTargetsList,
                         appCustomDpis = dpisMap,
                         appTopCropDps = topCropMap,
@@ -225,21 +284,23 @@ internal object ProfileConfigCodec {
                 workingConfig = list[activeId],
                 hasUnsavedChanges = false,
                 autoMatchTargetSlot = autoMatch,
+                migratedLegacyResolution = migratedLegacyRes,
             )
         } catch (_: Throwable) {
             null
         }
     }
 
-    private fun Map<*, *>.str(key: String, fallback: String): String = (this[key] as? String) ?: fallback
-    private fun Map<*, *>.int(key: String, fallback: Int): Int = (this[key] as? Number)?.toInt() ?: fallback
-    private fun Map<*, *>.double(key: String, fallback: Double): Double = (this[key] as? Number)?.toDouble() ?: fallback
-    private fun Map<*, *>.bool(key: String, fallback: Boolean): Boolean = (this[key] as? Boolean) ?: fallback
+    internal fun Map<*, *>.str(key: String, fallback: String): String = (this[key] as? String) ?: fallback
+    internal fun Map<*, *>.int(key: String, fallback: Int): Int = (this[key] as? Number)?.toInt() ?: fallback
+    internal fun Map<*, *>.long(key: String, fallback: Long): Long = (this[key] as? Number)?.toLong() ?: fallback
+    internal fun Map<*, *>.double(key: String, fallback: Double): Double = (this[key] as? Number)?.toDouble() ?: fallback
+    internal fun Map<*, *>.bool(key: String, fallback: Boolean): Boolean = (this[key] as? Boolean) ?: fallback
     @Suppress("UNCHECKED_CAST")
-    private fun Map<*, *>.obj(key: String): Map<String, Any?>? = this[key] as? Map<String, Any?>
-    private fun Map<*, *>.arr(key: String): List<Any?>? = this[key] as? List<Any?>
+    internal fun Map<*, *>.obj(key: String): Map<String, Any?>? = this[key] as? Map<String, Any?>
+    internal fun Map<*, *>.arr(key: String): List<Any?>? = this[key] as? List<Any?>
 
-    private object MiniJson {
+    internal object MiniJson {
         fun quote(s: String): String = buildString(s.length + 2) {
             append('"')
             for (ch in s) {

@@ -53,6 +53,8 @@
 "menu.reload_dpi" = "重载当前应用 DPI";
 "menu.screen_on" = "点亮手机主屏";
 "menu.screen_off" = "物理息屏";
+"menu.enter_fullscreen" = "进入全屏";
+"menu.exit_fullscreen" = "退出全屏";
 "menu.unmute" = "取消静音";
 "menu.mute" = "静音";
 "menu.toggle_mode" = "切换 DeX / 镜像";
@@ -305,6 +307,10 @@
 "display.cursor.single" = "单指针";
 "display.cursor.local" = "本机指针";
 "display.cursor.help" = "隐藏投屏画布上的 Mac 本机光标，避免与 Android 端指针重叠显示";
+"display.window_fullscreen_short" = "全屏";
+"display.window_exit_fullscreen_short" = "退出全屏";
+"display.window_fullscreen_help" = "进入原生全屏并铺满当前显示器 (⌃⌘F)";
+"display.window_exit_fullscreen_help" = "退出全屏并恢复原窗口比例 (⌃⌘F)";
 "display.disconnect" = "断开";
 "display.disconnect_help" = "断开连接并返回控制台 (⌘⇧W)";
 "display.quit" = "退出";

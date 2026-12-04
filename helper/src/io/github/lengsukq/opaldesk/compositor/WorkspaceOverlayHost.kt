@@ -67,6 +67,9 @@ internal fun BoxScope.WorkspaceOverlayHost(
     isCompactWidth: Boolean,
     densityVal: Float,
     effectiveDockInsetDp: Float,
+    topBarVisible: Boolean = false,
+    effectiveTopBarDp: Float = CompositorGeometry.TOP_BAR_DP,
+    effectiveTopWorkInsetDp: Float = CompositorGeometry.TOP_BAR_DP,
     displaySummary: String,
     actualRefreshHz: Int,
     maxSupportedRefreshHz: Int,
@@ -89,6 +92,11 @@ internal fun BoxScope.WorkspaceOverlayHost(
     val dockVisible by AppPrefs.dockVisibleFlow.collectAsState()
     val dockScale by AppPrefs.dockScaleFlow.collectAsState()
     val dockCustom by remember(ctx) { io.github.lengsukq.opaldesk.prefs.DockCustomizationStore.observe(ctx) }.collectAsState()
+    val effectiveDockPos = io.github.lengsukq.opaldesk.prefs.DockCustomizationStore.resolveEffectivePosition(
+        position = dockCustom.position,
+        orbMode = dockCustom.orbMode,
+        topBarVisible = topBarVisible,
+    )
     val dockEdgeInsets = DockAppearancePolicy.computeEdgeInsetsDp(
         visible = dockVisible,
         scale = dockScale,
@@ -97,12 +105,12 @@ internal fun BoxScope.WorkspaceOverlayHost(
         floatingStyle = dockCustom.floatingStyle,
         autoHide = dockCustom.autoHide,
         orbMode = dockCustom.orbMode,
-        position = dockCustom.position,
+        position = effectiveDockPos,
     )
 
     // Transparent outside-click dismiss scrim above live app windows & desktop widgets
-    // (below Dock at 10_010f and popovers at 10_020f+) so tapping/clicking anywhere outside
-    // the App Drawer or other floating popovers closes them cleanly for both touch and mouse.
+    // (below Dock at 10_010f / Top Bar at 10_012f and popovers at 10_020f+) so tapping/clicking
+    // anywhere outside floating popovers closes them cleanly for both touch and mouse.
     val showPopoverOutsideScrim = DockAppearancePolicy.shouldShowPopoverOutsideDismissScrim(
         showAppDrawer = ui.showAppDrawer,
         showControlCenter = ui.showControlCenter,
@@ -111,6 +119,8 @@ internal fun BoxScope.WorkspaceOverlayHost(
         showDpiPopover = ui.showDpiPopover,
         showImePopover = ui.showImePopover,
         showShortcutsPopover = ui.showShortcutsPopover,
+        showWorkstationMenu = ui.showWorkstationMenu,
+        showTilingPopover = ui.showTilingPopover,
         hasContextMenu = ui.contextMenuTarget != null ||
             ui.guideIconMenuPos != null ||
             ui.wallpaperMenuPos != null,
@@ -130,17 +140,32 @@ internal fun BoxScope.WorkspaceOverlayHost(
         )
     }
 
-    // Floating Rounded Glass App Launcher Popover above macOS Dock
+    // Top Menu Bar Popovers: Workstation Brand Menu + Window Tiling Presets
+    WorkspaceTopBarPopoversHost(
+        ui = ui,
+        scene = scene,
+        hasFullscreenWindow = hasFullscreenWindow,
+        effectiveTopBarDp = effectiveTopBarDp,
+        effectiveDockInsetDp = effectiveDockInsetDp,
+        effectiveTopWorkInsetDp = effectiveTopWorkInsetDp,
+        canvasW = canvasW,
+        canvasH = canvasH,
+        densityVal = densityVal,
+        onOpenConsole = onOpenConsole,
+    )
+
+    // Floating Rounded Glass App Launcher Popover above Dock or below Top Menu Bar
     if (ui.showAppDrawer) {
         val drawerBottomPadDp = if (dockVisible && dockEdgeInsets.bottom > 0f) dockEdgeInsets.bottom + 8f else 16f
-        val drawerTopPadDp = CompositorGeometry.TOP_BAR_DP + (if (dockVisible && dockEdgeInsets.top > 0f) dockEdgeInsets.top + 8f else 12f)
+        val drawerTopPadDp = effectiveTopBarDp + (if (dockVisible && dockEdgeInsets.top > 0f) dockEdgeInsets.top + 8f else 10f)
         val drawerStartPadDp = if (dockVisible && dockEdgeInsets.left > 0f) dockEdgeInsets.left + 10f else 12f
         val drawerEndPadDp = if (dockVisible && dockEdgeInsets.right > 0f) dockEdgeInsets.right + 10f else 12f
         val drawerAlignment = when {
+            topBarVisible && (!dockVisible || dockCustom.orbMode) -> Alignment.TopStart
             !dockVisible || dockCustom.orbMode -> Alignment.BottomCenter
-            dockCustom.position == io.github.lengsukq.opaldesk.prefs.DockPosition.TOP -> Alignment.TopCenter
-            dockCustom.position == io.github.lengsukq.opaldesk.prefs.DockPosition.LEFT -> Alignment.CenterStart
-            dockCustom.position == io.github.lengsukq.opaldesk.prefs.DockPosition.RIGHT -> Alignment.CenterEnd
+            effectiveDockPos == io.github.lengsukq.opaldesk.prefs.DockPosition.TOP -> Alignment.TopCenter
+            effectiveDockPos == io.github.lengsukq.opaldesk.prefs.DockPosition.LEFT -> Alignment.CenterStart
+            effectiveDockPos == io.github.lengsukq.opaldesk.prefs.DockPosition.RIGHT -> Alignment.CenterEnd
             else -> Alignment.BottomCenter
         }
         val drawerMaxH = (maxHeight - (drawerTopPadDp + drawerBottomPadDp + 16f).dp)
@@ -170,7 +195,7 @@ internal fun BoxScope.WorkspaceOverlayHost(
         )
     }
 
-    // Notification Center & Heads-Up Banner (Notification Center anchors to the active Dock edge)
+    // Notification Center & Heads-Up Banner (anchors to Top Bar or active Dock edge)
     WorkspaceNotificationsHost(
         ui = ui,
         maxHeight = maxHeight,
@@ -179,13 +204,16 @@ internal fun BoxScope.WorkspaceOverlayHost(
         isCompactWidth = isCompactWidth,
         dockVisible = dockVisible,
         dockCustom = dockCustom,
+        effectiveDockPos = effectiveDockPos,
         dockEdgeInsets = dockEdgeInsets,
+        topBarVisible = topBarVisible,
+        effectiveTopBarDp = effectiveTopBarDp,
         hasFullscreenWindow = hasFullscreenWindow,
     )
 
-    // Unified Liquid Glass Control Center Popover (anchored directly above Dock Setting button)
+    // Unified 4-Tab Liquid Glass Control Center Popover (anchors cleanly to Top Bar, Fullscreen Bar, or Dock)
     val ccBottomPadDp = if (dockVisible && dockEdgeInsets.bottom > 0f) dockEdgeInsets.bottom + 10f else 16f
-    val ccTopPadDp = CompositorGeometry.TOP_BAR_DP + (if (dockVisible && dockEdgeInsets.top > 0f) dockEdgeInsets.top + 10f else 12f)
+    val ccTopPadDp = effectiveTopBarDp + (if (dockVisible && dockEdgeInsets.top > 0f) dockEdgeInsets.top + 10f else 12f)
     val ccStartPadDp = if (dockVisible && dockEdgeInsets.left > 0f) dockEdgeInsets.left + 10f else 12f
     val ccEndPadDp = if (dockVisible && dockEdgeInsets.right > 0f) dockEdgeInsets.right + 10f else 12f
     val canvasWidthDp = if (densityVal > 0f) canvasW / densityVal else 0f
@@ -194,33 +222,46 @@ internal fun BoxScope.WorkspaceOverlayHost(
         canvasWidthDp >= 900f -> -124f
         else -> -72f
     }
-    val ccOpenFromTop = hasFullscreenWindow || (dockVisible && !dockCustom.orbMode && dockCustom.position == io.github.lengsukq.opaldesk.prefs.DockPosition.TOP)
-    val ccAnchorModifier = if (hasFullscreenWindow) {
-        Modifier
+    val ccFromTopBar = !hasFullscreenWindow && ui.controlCenterAnchor == PopoverAnchorSource.TOP_BAR
+    val ccOpenFromTop = hasFullscreenWindow ||
+        ccFromTopBar ||
+        (dockVisible && !dockCustom.orbMode && effectiveDockPos == io.github.lengsukq.opaldesk.prefs.DockPosition.TOP)
+    val ccAnchorModifier = when {
+        hasFullscreenWindow -> Modifier
             .align(Alignment.TopCenter)
             .padding(top = 48.dp, start = 12.dp, end = 12.dp)
             .zIndex(10_020f)
-    } else if (dockVisible && !dockCustom.orbMode && dockCustom.position == io.github.lengsukq.opaldesk.prefs.DockPosition.TOP) {
-        Modifier
+        ccFromTopBar -> Modifier
+            .align(Alignment.TopEnd)
+            .padding(
+                top = (if (topBarVisible) effectiveTopBarDp + 6f else 12f).dp,
+                start = 12.dp,
+                end = 10.dp,
+                bottom = 12.dp,
+            )
+            .zIndex(10_020f)
+        dockVisible && !dockCustom.orbMode && effectiveDockPos == io.github.lengsukq.opaldesk.prefs.DockPosition.TOP -> Modifier
             .align(Alignment.TopCenter)
             .padding(top = ccTopPadDp.dp, start = 12.dp, end = 12.dp)
             .zIndex(10_020f)
-    } else if (dockVisible && !dockCustom.orbMode && dockCustom.position == io.github.lengsukq.opaldesk.prefs.DockPosition.LEFT) {
-        Modifier
+        dockVisible && !dockCustom.orbMode && effectiveDockPos == io.github.lengsukq.opaldesk.prefs.DockPosition.LEFT -> Modifier
             .align(Alignment.CenterStart)
-            .padding(start = ccStartPadDp.dp, end = 12.dp, top = CompositorGeometry.TOP_BAR_DP.dp + 8.dp, bottom = 16.dp)
+            .padding(start = ccStartPadDp.dp, end = 12.dp, top = (effectiveTopBarDp + 8f).dp, bottom = 16.dp)
             .zIndex(10_020f)
-    } else if (dockVisible && !dockCustom.orbMode && dockCustom.position == io.github.lengsukq.opaldesk.prefs.DockPosition.RIGHT) {
-        Modifier
+        dockVisible && !dockCustom.orbMode && effectiveDockPos == io.github.lengsukq.opaldesk.prefs.DockPosition.RIGHT -> Modifier
             .align(Alignment.CenterEnd)
-            .padding(start = 12.dp, end = ccEndPadDp.dp, top = CompositorGeometry.TOP_BAR_DP.dp + 8.dp, bottom = 16.dp)
+            .padding(start = 12.dp, end = ccEndPadDp.dp, top = (effectiveTopBarDp + 8f).dp, bottom = 16.dp)
             .zIndex(10_020f)
-    } else {
-        Modifier
+        else -> Modifier
             .align(Alignment.BottomCenter)
             .then(if (ccHorizontalShiftDp != 0f) Modifier.offset(x = ccHorizontalShiftDp.dp) else Modifier)
-            .padding(start = 12.dp, end = 12.dp, bottom = ccBottomPadDp.dp)
+            .padding(start = 12.dp, end = 12.dp, top = (effectiveTopBarDp + 8f).dp, bottom = ccBottomPadDp.dp)
             .zIndex(10_020f)
+    }
+    val ccVerticalReserveDp = when {
+        hasFullscreenWindow -> 56f
+        ccFromTopBar -> (if (topBarVisible) effectiveTopBarDp else 12f) + ccBottomPadDp + 16f
+        else -> effectiveTopBarDp + ccBottomPadDp + 18f
     }
     AnimatedVisibility(
         visible = ui.showControlCenter,
@@ -231,7 +272,7 @@ internal fun BoxScope.WorkspaceOverlayHost(
             scaleIn(
                 tween(220, easing = FastOutSlowInEasing),
                 initialScale = 0.94f,
-                transformOrigin = TransformOrigin(0.5f, if (ccOpenFromTop) 0f else 1f),
+                transformOrigin = TransformOrigin(if (ccFromTopBar) 0.9f else 0.5f, if (ccOpenFromTop) 0f else 1f),
             ),
         exit = fadeOut(tween(140)) +
             slideOutVertically(tween(160, easing = FastOutSlowInEasing)) {
@@ -240,19 +281,26 @@ internal fun BoxScope.WorkspaceOverlayHost(
             scaleOut(
                 tween(160, easing = FastOutSlowInEasing),
                 targetScale = 0.95f,
-                transformOrigin = TransformOrigin(0.5f, if (ccOpenFromTop) 0f else 1f),
+                transformOrigin = TransformOrigin(if (ccFromTopBar) 0.9f else 0.5f, if (ccOpenFromTop) 0f else 1f),
             ),
         modifier = ccAnchorModifier,
     ) {
         WorkspaceControlCenterHost(
             ui = ui,
             trayInfo = trayInfo,
+            canvasW = canvasW,
+            canvasH = canvasH,
             maxHeight = maxHeight,
-            bottomClearanceDp = ccBottomPadDp,
+            densityVal = densityVal,
+            effectiveDockInsetDp = effectiveDockInsetDp,
+            effectiveTopWorkInsetDp = effectiveTopWorkInsetDp,
+            verticalReserveDp = ccVerticalReserveDp,
             displaySummary = displaySummary,
+            actualRefreshHz = actualRefreshHz,
+            maxSupportedRefreshHz = maxSupportedRefreshHz,
             isExternalMonitor = isExternalMonitor,
-            hasFullscreenWindow = hasFullscreenWindow,
             canControlPhoneTrackpad = canControlPhoneTrackpad,
+            onPickCustomWallpaper = onPickCustomWallpaper,
             onOpenConsole = onOpenConsole,
         )
     }
@@ -262,6 +310,7 @@ internal fun BoxScope.WorkspaceOverlayHost(
         ui = ui,
         maxHeight = maxHeight,
         effectiveDockInsetDp = effectiveDockInsetDp,
+        effectiveTopBarDp = effectiveTopBarDp,
         currentTargetKey = currentTargetKey,
         onOpenConsole = onOpenConsole,
         onExitDesktop = onExitDesktop,
@@ -270,7 +319,7 @@ internal fun BoxScope.WorkspaceOverlayHost(
     // Desktop Liquid Glass Widget / Plugin Store Modal
     if (ui.showWidgetStore) {
         val widgetInstances by DesktopWidgetStore.instancesFlow.collectAsState()
-        val storeMaxH = (maxHeight - (CompositorGeometry.TOP_BAR_DP + effectiveDockInsetDp + 28f).dp)
+        val storeMaxH = (maxHeight - (effectiveTopBarDp + effectiveDockInsetDp + 28f).dp)
             .coerceAtLeast(320.dp)
         DesktopWidgetStoreModal(
             instances = widgetInstances,
@@ -291,7 +340,7 @@ internal fun BoxScope.WorkspaceOverlayHost(
     if (ui.showDexSettings) {
         Box(modifier = Modifier.fillMaxSize()
             .padding(
-                top = (CompositorGeometry.TOP_BAR_DP + dockEdgeInsets.top + 8f).dp,
+                top = (effectiveTopBarDp + dockEdgeInsets.top + 8f).dp,
                 bottom = (dockEdgeInsets.bottom + 8f).dp,
                 start = (dockEdgeInsets.left + 8f).dp,
                 end = (dockEdgeInsets.right + 8f).dp,
@@ -341,25 +390,15 @@ internal fun BoxScope.WorkspaceOverlayHost(
     // Mission Control / Exposé Multi-Window Overview Overlay
     if (ui.showExposeOverview) {
         Box(modifier = Modifier.fillMaxSize().zIndex(10_030f)) {
-            ExposeWindowSwitcherOverlay(
-                windows = scene.windows,
+            WorkspaceExposeHost(
+                ui = ui,
+                canvasW = canvasW,
+                canvasH = canvasH,
+                densityVal = densityVal,
+                effectiveDockInsetDp = effectiveDockInsetDp,
+                effectiveTopBarDp = effectiveTopWorkInsetDp,
                 isCompactWidth = isCompactWidth,
-                onSelectWindow = { win ->
-                    ui.showExposeOverview = false
-                    BridgeClient.sendWindowActionAsync(win.windowId, BridgeProtocol.WinAction.FOCUS)
-                },
-                onCloseWindow = { win ->
-                    BridgeClient.sendWindowActionAsync(win.windowId, BridgeProtocol.WinAction.CLOSE)
-                },
-                onMinimizeAll = {
-                    ui.showExposeOverview = false
-                    minimizeAllVisibleWindows(scene)
-                },
-                onCloseAll = {
-                    ui.showExposeOverview = false
-                    BridgeClient.closeAllWindowsAsync(removeTasks = true)
-                },
-                onDismiss = { ui.showExposeOverview = false },
+                onOpenConsole = onOpenConsole,
             )
         }
     }
@@ -375,17 +414,6 @@ internal fun BoxScope.WorkspaceOverlayHost(
                 .zIndex(10_040f),
         )
     }
-
-    // Cross-display Yuyan companion plugin Floating Candidate Bar + Desktop Soft Keyboard
-    // Keep strictly above Spotlight (10_048f) and modal scrims (10_055f..10_060f) so typing in
-    // Spotlight or any local modal input never renders the IME behind a backdrop scrim.
-    io.github.lengsukq.opaldesk.ime.OpalCompositorImeOverlay(
-        focusedWindow = scene.focusedWindow,
-        canvasW = canvasW,
-        canvasH = canvasH,
-        dockInsetDp = if (!hasFullscreenWindow && dockVisible) effectiveDockInsetDp else 0f,
-        modifier = Modifier.zIndex(10_065f),
-    )
 
     // Crisp macOS Arrow Cursor Overlay (for External Monitor Presentation Trackpad / Mouse mode)
     virtualCursorPx?.let { pos ->
@@ -404,7 +432,10 @@ private fun BoxScope.WorkspaceNotificationsHost(
     isCompactWidth: Boolean,
     dockVisible: Boolean,
     dockCustom: io.github.lengsukq.opaldesk.prefs.DockCustomizationConfig,
+    effectiveDockPos: io.github.lengsukq.opaldesk.prefs.DockPosition,
     dockEdgeInsets: DockEdgeInsetsDp,
+    topBarVisible: Boolean,
+    effectiveTopBarDp: Float,
     hasFullscreenWindow: Boolean,
 ) {
     val ctx = LocalContext.current
@@ -416,7 +447,7 @@ private fun BoxScope.WorkspaceNotificationsHost(
     val doNotDisturb by io.github.lengsukq.opaldesk.notifications.OpalNotificationStore.doNotDisturbFlow.collectAsState()
 
     val ncBottomPadDp = if (dockVisible && dockEdgeInsets.bottom > 0f) dockEdgeInsets.bottom + 10f else 16f
-    val ncTopPadDp = CompositorGeometry.TOP_BAR_DP + (if (dockVisible && dockEdgeInsets.top > 0f) dockEdgeInsets.top + 10f else 12f)
+    val ncTopPadDp = effectiveTopBarDp + (if (dockVisible && dockEdgeInsets.top > 0f) dockEdgeInsets.top + 10f else 12f)
     val ncStartPadDp = if (dockVisible && dockEdgeInsets.left > 0f) dockEdgeInsets.left + 10f else 12f
     val ncEndPadDp = if (dockVisible && dockEdgeInsets.right > 0f) dockEdgeInsets.right + 10f else 12f
     val canvasWidthDp = if (densityVal > 0f) canvasW / densityVal else 0f
@@ -425,27 +456,32 @@ private fun BoxScope.WorkspaceNotificationsHost(
         canvasWidthDp >= 900f -> 140f
         else -> 76f
     }
-    val ncOpenFromTop = dockVisible && !dockCustom.orbMode && dockCustom.position == io.github.lengsukq.opaldesk.prefs.DockPosition.TOP
+    val ncFromTopBar = ui.notificationCenterAnchor == PopoverAnchorSource.TOP_BAR
+    val ncOpenFromTop = ncFromTopBar || (dockVisible && !dockCustom.orbMode && effectiveDockPos == io.github.lengsukq.opaldesk.prefs.DockPosition.TOP)
     val ncAnchorModifier = when {
+        ncFromTopBar -> Modifier
+            .align(Alignment.TopEnd)
+            .padding(top = (if (topBarVisible) effectiveTopBarDp + 6f else 12f).dp, start = 12.dp, end = 10.dp, bottom = 12.dp)
+            .zIndex(10_028f)
         ncOpenFromTop -> Modifier
             .align(Alignment.TopCenter)
             .padding(top = ncTopPadDp.dp, start = 12.dp, end = 12.dp)
             .zIndex(10_028f)
-        dockVisible && !dockCustom.orbMode && dockCustom.position == io.github.lengsukq.opaldesk.prefs.DockPosition.LEFT -> Modifier
+        dockVisible && !dockCustom.orbMode && effectiveDockPos == io.github.lengsukq.opaldesk.prefs.DockPosition.LEFT -> Modifier
             .align(Alignment.CenterStart)
-            .padding(start = ncStartPadDp.dp, end = 12.dp, top = (CompositorGeometry.TOP_BAR_DP + 8f).dp, bottom = 16.dp)
+            .padding(start = ncStartPadDp.dp, end = 12.dp, top = (effectiveTopBarDp + 8f).dp, bottom = 16.dp)
             .zIndex(10_028f)
-        dockVisible && !dockCustom.orbMode && dockCustom.position == io.github.lengsukq.opaldesk.prefs.DockPosition.RIGHT -> Modifier
+        dockVisible && !dockCustom.orbMode && effectiveDockPos == io.github.lengsukq.opaldesk.prefs.DockPosition.RIGHT -> Modifier
             .align(Alignment.CenterEnd)
-            .padding(start = 12.dp, end = ncEndPadDp.dp, top = (CompositorGeometry.TOP_BAR_DP + 8f).dp, bottom = 16.dp)
+            .padding(start = 12.dp, end = ncEndPadDp.dp, top = (effectiveTopBarDp + 8f).dp, bottom = 16.dp)
             .zIndex(10_028f)
         else -> Modifier
             .align(Alignment.BottomCenter)
             .then(if (ncHorizontalShiftDp != 0f) Modifier.offset(x = ncHorizontalShiftDp.dp) else Modifier)
-            .padding(start = 12.dp, end = 12.dp, bottom = ncBottomPadDp.dp)
+            .padding(start = 12.dp, end = 12.dp, top = (effectiveTopBarDp + 8f).dp, bottom = ncBottomPadDp.dp)
             .zIndex(10_028f)
     }
-    val ncVerticalReserveDp = if (ncOpenFromTop) ncTopPadDp + 24f else CompositorGeometry.TOP_BAR_DP + ncBottomPadDp + 20f
+    val ncVerticalReserveDp = if (ncOpenFromTop) ncTopPadDp + 24f else effectiveTopBarDp + ncBottomPadDp + 20f
     val ncMaxH = (maxHeight - ncVerticalReserveDp.dp).coerceAtLeast(240.dp)
 
     AnimatedVisibility(
@@ -457,7 +493,7 @@ private fun BoxScope.WorkspaceNotificationsHost(
             scaleIn(
                 tween(220, easing = FastOutSlowInEasing),
                 initialScale = 0.94f,
-                transformOrigin = TransformOrigin(0.5f, if (ncOpenFromTop) 0f else 1f),
+                transformOrigin = TransformOrigin(if (ncFromTopBar) 0.9f else 0.5f, if (ncOpenFromTop) 0f else 1f),
             ),
         exit = fadeOut(tween(140)) +
             slideOutVertically(tween(160, easing = FastOutSlowInEasing)) {
@@ -466,7 +502,7 @@ private fun BoxScope.WorkspaceNotificationsHost(
             scaleOut(
                 tween(160, easing = FastOutSlowInEasing),
                 targetScale = 0.95f,
-                transformOrigin = TransformOrigin(0.5f, if (ncOpenFromTop) 0f else 1f),
+                transformOrigin = TransformOrigin(if (ncFromTopBar) 0.9f else 0.5f, if (ncOpenFromTop) 0f else 1f),
             ),
         modifier = ncAnchorModifier,
     ) {
@@ -500,75 +536,10 @@ private fun BoxScope.WorkspaceNotificationsHost(
             onDismiss = { io.github.lengsukq.opaldesk.notifications.OpalNotificationStore.dismissBanner(activeBanner.key) },
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = (CompositorGeometry.TOP_BAR_DP + 10f).dp, end = 12.dp)
+                .padding(top = (effectiveTopBarDp + 10f).dp, end = 12.dp)
                 .zIndex(10_032f),
         )
     }
-}
-
-@Composable
-private fun WorkspaceControlCenterHost(
-    ui: WorkspaceUiState,
-    trayInfo: SystemTrayInfo,
-    maxHeight: Dp,
-    bottomClearanceDp: Float,
-    displaySummary: String,
-    isExternalMonitor: Boolean,
-    hasFullscreenWindow: Boolean,
-    canControlPhoneTrackpad: Boolean,
-    onOpenConsole: () -> Unit,
-) {
-    val ctx = LocalContext.current
-    val status by BridgeClient.statusFlow.collectAsState()
-    val scene by BridgeClient.sceneFlow.collectAsState()
-    val remote by BridgeClient.remoteStatusFlow.collectAsState()
-    val phoneTrackpadVisible by ExternalTrackpadBridge.phoneTrackpadVisibleFlow.collectAsState()
-
-    val verticalReserveDp = if (hasFullscreenWindow) {
-        CompositorGeometry.TOP_BAR_DP + 56f
-    } else {
-        CompositorGeometry.TOP_BAR_DP + bottomClearanceDp + 18f
-    }
-    val ccMaxH = (maxHeight - verticalReserveDp.dp).coerceAtLeast(240.dp)
-    MacControlCenterPopover(
-        tray = trayInfo,
-        totalWindows = scene.windows.size,
-        displaySummary = displaySummary,
-        inputBackendLabel = status.injectBackendLabel,
-        isExternalMonitor = isExternalMonitor,
-        hostScreenOff = status.hostScreenOff,
-        showHostScreenToggle = isExternalMonitor || remote.connected || status.hostScreenOff,
-        showPhoneTrackpadSection = canControlPhoneTrackpad,
-        phoneTrackpadVisible = phoneTrackpadVisible,
-        maxHeight = ccMaxH,
-        isWidgetEditMode = ui.isWidgetEditMode,
-        onOpenDexSettings = {
-            ui.openDexSettings(DexSettingsCategory.APPEARANCE)
-        },
-        onTogglePhoneTrackpad = {
-            ui.showControlCenter = false
-            togglePhoneTrackpadAction(ctx, phoneTrackpadVisible, onOpenConsole)
-        },
-        onToggleHostScreenPower = { screenOn ->
-            toggleHostScreenPowerAction(ctx, screenOn)
-        },
-        onOpenWidgetStore = {
-            ui.showControlCenter = false
-            ui.showWidgetStore = true
-        },
-        onToggleWidgetEditMode = {
-            ui.showControlCenter = false
-            ui.isWidgetEditMode = !ui.isWidgetEditMode
-        },
-        onOpenConsole = {
-            ui.showControlCenter = false
-            onOpenConsole()
-        },
-        onExitDesktop = {
-            ui.showControlCenter = false
-            ui.showExitSlotModal = true
-        },
-    )
 }
 
 @Composable
@@ -576,6 +547,7 @@ private fun BoxScope.WorkspaceUtilityModalsHost(
     ui: WorkspaceUiState,
     maxHeight: Dp,
     effectiveDockInsetDp: Float,
+    effectiveTopBarDp: Float,
     currentTargetKey: String,
     onOpenConsole: () -> Unit,
     onExitDesktop: () -> Unit,
@@ -590,7 +562,7 @@ private fun BoxScope.WorkspaceUtilityModalsHost(
 
     // In-DeX Live DPI Settings Floating Panel (global + per-app DPI with real-time preview)
     if (ui.showDpiPopover) {
-        val dpiMaxH = (maxHeight - (CompositorGeometry.TOP_BAR_DP + 24f).dp).coerceAtLeast(240.dp)
+        val dpiMaxH = (maxHeight - (effectiveTopBarDp + 24f).dp).coerceAtLeast(240.dp)
         io.github.lengsukq.opaldesk.ui.DexDpiSettingsPopover(
             openWindows = scene.windows,
             allApps = ui.allApps,
@@ -598,14 +570,14 @@ private fun BoxScope.WorkspaceUtilityModalsHost(
             onDismiss = { ui.showDpiPopover = false },
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = (CompositorGeometry.TOP_BAR_DP + 8f).dp, start = 12.dp, end = 12.dp)
+                .padding(top = (effectiveTopBarDp + 8f).dp, start = 12.dp, end = 12.dp)
                 .zIndex(10_022f),
         )
     }
 
     // In-DeX Custom Resolution & Refresh Rate Modal
     if (ui.showResolutionModal) {
-        val resMaxH = (maxHeight - (CompositorGeometry.TOP_BAR_DP + effectiveDockInsetDp + 28f).dp)
+        val resMaxH = (maxHeight - (effectiveTopBarDp + effectiveDockInsetDp + 28f).dp)
             .coerceAtLeast(300.dp)
         Box(
             modifier = Modifier
@@ -627,7 +599,7 @@ private fun BoxScope.WorkspaceUtilityModalsHost(
 
     // In-DeX IME Display Routing & Locked Keyboard Popover
     if (ui.showImePopover) {
-        val imeMaxH = (maxHeight - (CompositorGeometry.TOP_BAR_DP + 24f).dp).coerceAtLeast(240.dp)
+        val imeMaxH = (maxHeight - (effectiveTopBarDp + 24f).dp).coerceAtLeast(240.dp)
         io.github.lengsukq.opaldesk.ui.DexImeSettingsPopover(
             maxHeight = imeMaxH,
             onOpenSystemImeSettings = {
@@ -638,27 +610,27 @@ private fun BoxScope.WorkspaceUtilityModalsHost(
             onDismiss = { ui.showImePopover = false },
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = (CompositorGeometry.TOP_BAR_DP + 8f).dp, start = 12.dp, end = 12.dp)
+                .padding(top = (effectiveTopBarDp + 8f).dp, start = 12.dp, end = 12.dp)
                 .zIndex(10_023f),
         )
     }
 
     // In-DeX Keyboard Shortcuts Cheatsheet & Toggle Popover
     if (ui.showShortcutsPopover) {
-        val shortcutsMaxH = (maxHeight - (CompositorGeometry.TOP_BAR_DP + 24f).dp).coerceAtLeast(240.dp)
+        val shortcutsMaxH = (maxHeight - (effectiveTopBarDp + 24f).dp).coerceAtLeast(240.dp)
         io.github.lengsukq.opaldesk.ui.DexKeyboardShortcutsPopover(
             maxHeight = shortcutsMaxH,
             onDismiss = { ui.showShortcutsPopover = false },
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = (CompositorGeometry.TOP_BAR_DP + 8f).dp, start = 12.dp, end = 12.dp)
+                .padding(top = (effectiveTopBarDp + 8f).dp, start = 12.dp, end = 12.dp)
                 .zIndex(10_023f),
         )
     }
 
     // Built-in Liquid Glass Feature Guide Window (hot-updateable, zero VirtualDisplay quota)
     if (ui.showFeatureGuide) {
-        val guideMaxH = (maxHeight - (CompositorGeometry.TOP_BAR_DP + effectiveDockInsetDp + 28f).dp)
+        val guideMaxH = (maxHeight - (effectiveTopBarDp + effectiveDockInsetDp + 28f).dp)
             .coerceAtLeast(300.dp)
         Box(
             modifier = Modifier

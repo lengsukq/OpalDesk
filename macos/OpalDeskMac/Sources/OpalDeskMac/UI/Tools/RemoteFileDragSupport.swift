@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Foundation
 import OpalDeskCore
 import SwiftUI
@@ -264,7 +265,13 @@ struct RemoteFileBrowserSpacebarMonitor: NSViewRepresentable {
     final class MonitorHostNSView: NSView {
         var isEnabled: Bool = true
         var onSpacePressed: (@MainActor () -> Void)?
-        private var monitor: Any?
+        nonisolated(unsafe) private var monitor: Any?
+
+        deinit {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+            }
+        }
 
         override func viewWillMove(toWindow newWindow: NSWindow?) {
             if newWindow == nil {
@@ -292,17 +299,18 @@ struct RemoteFileBrowserSpacebarMonitor: NSViewRepresentable {
 
         private func handleKeyDown(_ event: NSEvent) -> NSEvent? {
             guard isEnabled,
+                  !event.isARepeat,
                   let hostWindow = window,
                   event.window === hostWindow,
-                  event.keyCode == 49, // Spacebar
+                  event.keyCode == UInt16(kVK_Space),
                   event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
             else {
                 return event
             }
-            if hostWindow.firstResponder is NSText {
+            if hostWindow.firstResponder is NSText || hostWindow.firstResponder is NSTextInputClient {
                 return event
             }
-            if hostWindow.attachedSheet != nil {
+            if hostWindow.attachedSheet != nil || !hostWindow.sheets.isEmpty {
                 return event
             }
             onSpacePressed?()

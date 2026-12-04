@@ -33,8 +33,11 @@ export const DIRECT_OPEN_MAX_MB_OPTIONS = Object.freeze([0, 5, 10, 25, 50, 100])
 
 const UNSAFE_DIRECT_OPEN_EXTS = new Set([
   'app', 'command', 'tool', 'pkg', 'dmg', 'sh', 'zsh', 'bash', 'csh', 'ksh',
-  'exe', 'msi', 'bat', 'cmd', 'com', 'scr', 'pif', 'vbs', 'vbe', 'js', 'jse',
-  'wsf', 'wsh', 'ps1', 'hta', 'cpl', 'reg',
+  'exe', 'msi', 'msp', 'mst', 'bat', 'cmd', 'com', 'scr', 'pif', 'vbs', 'vbe', 'vb',
+  'js', 'jse', 'wsf', 'wsh', 'ps1', 'psm1', 'psd1', 'hta', 'cpl', 'reg',
+  'lnk', 'url', 'inf', 'msc', 'jar', 'jnlp', 'appref-ms', 'gadget', 'chm',
+  'scf', 'settingcontent-ms', 'library-ms', 'diagcab', 'iso', 'img', 'vhd', 'vhdx',
+  'dll', 'ocx', 'sys', 'drv',
 ]);
 
 export function sanitizeDirectOpenMaxMb(raw, fallback = DEFAULT_DIRECT_OPEN_MAX_MB) {
@@ -79,6 +82,8 @@ export const STORAGE_CATEGORY_META = Object.freeze({
 });
 
 const UPLOAD_CHUNK_BYTES = 240 * 1024;
+const UPLOAD_BACKPRESSURE_BYTES = 2 * 1024 * 1024;
+const UPLOAD_BACKPRESSURE_POLL_MS = 25;
 const DEFAULT_RPC_TIMEOUT_MS = 20_000;
 const STORAGE_SCAN_TIMEOUT_MS = 90_000;
 const APK_INSTALL_TIMEOUT_MS = 180_000;
@@ -198,8 +203,9 @@ export function getStorageCategoryMeta(name) {
  * Pure protocol RPC + streaming pull/upload/APK install client.
  */
 export class OpalFileBrowserClient {
-  constructor({ sendFrame, timeoutMs = DEFAULT_RPC_TIMEOUT_MS } = {}) {
+  constructor({ sendFrame, getBufferedAmount = null, timeoutMs = DEFAULT_RPC_TIMEOUT_MS } = {}) {
     this.sendFrame = sendFrame;
+    this.getBufferedAmount = typeof getBufferedAmount === 'function' ? getBufferedAmount : null;
     this.timeoutMs = timeoutMs;
     this.nextRequestId = 1;
     this.nextTransferId = 10_000;
@@ -317,15 +323,14 @@ export class OpalFileBrowserClient {
       };
       this.activePulls.set(transferId, state);
     });
+    // Prevent unhandledRejection if reset() rejects pullPromise while awaiting _sendFileOp.
+    pullPromise.catch(() => {});
 
     try {
       const resp = await this._sendFileOp({ op: 'pull', path: normPath, transferId });
       if (!resp.ok) {
-        const st = this.activePulls.get(transferId);
         this.activePulls.delete(transferId);
-        const err = new Error(resp.error || '发起文件下载失败');
-        if (st) st.reject(err);
-        throw err;
+        throw new Error(resp.error || '发起文件下载失败');
       }
     } catch (err) {
       this.activePulls.delete(transferId);
@@ -335,16 +340,24 @@ export class OpalFileBrowserClient {
     return pullPromise;
   }
 
+  async _waitForUploadBackpressure(transferId) {
+    if (!this.getBufferedAmount) return;
+    while (this.activeUploads.has(transferId) && this.getBufferedAmount() > UPLOAD_BACKPRESSURE_BYTES) {
+      await new Promise((r) => setTimeout(r, UPLOAD_BACKPRESSURE_POLL_MS));
+    }
+  }
+
   /**
    * Uploads a browser `File` (or `{ name, size, arrayBuffer }`) via `0x28` chunk frames,
-   * resolving with the remote path returned in `0x13 FILE_TRANSFER_ACK`.
+   * streaming slices from disk when `file.slice` is available and applying socket backpressure.
    */
   async uploadFile(file, { remoteName = '', onProgress } = {}) {
     this._requireSender();
     const transferId = this.nextTransferId++;
     const fileName = String(remoteName || file.name || `upload_${transferId}.bin`);
-    const buf = new Uint8Array(await file.arrayBuffer());
-    const totalSize = buf.byteLength;
+    const canSlice = typeof file.slice === 'function' && Number.isFinite(Number(file.size));
+    const fallbackBuf = canSlice ? null : new Uint8Array(await file.arrayBuffer());
+    const totalSize = canSlice ? Math.max(0, Math.round(Number(file.size))) : fallbackBuf.byteLength;
 
     const ackPromise = new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -353,6 +366,17 @@ export class OpalFileBrowserClient {
       }, 60_000);
       this.activeUploads.set(transferId, { resolve, reject, timer, fileName });
     });
+    // Prevent unhandledRejection if reset() or send failure aborts before returning ackPromise.
+    ackPromise.catch(() => {});
+
+    const cancelUpload = (msg) => {
+      const entry = this.activeUploads.get(transferId);
+      if (entry) {
+        clearTimeout(entry.timer);
+        this.activeUploads.delete(transferId);
+      }
+      throw new Error(msg);
+    };
 
     const sentStart = this.sendFrame(
       TYPE_FILE_TRANSFER_CHUNK,
@@ -360,27 +384,52 @@ export class OpalFileBrowserClient {
       encodeFileTransferChunk(transferId, FILE_FLAG_START, { fileName, totalSize })
     );
     if (sentStart === false) {
+      cancelUpload('当前连接不可用，无法上传文件');
+    }
+
+    try {
+      for (let offset = 0; offset < totalSize; offset += UPLOAD_CHUNK_BYTES) {
+        if (!this.activeUploads.has(transferId)) {
+          return ackPromise;
+        }
+        const end = Math.min(offset + UPLOAD_CHUNK_BYTES, totalSize);
+        const chunkBytes = canSlice
+          ? new Uint8Array(await file.slice(offset, end).arrayBuffer())
+          : fallbackBuf.subarray(offset, end);
+        if (!this.activeUploads.has(transferId)) {
+          return ackPromise;
+        }
+        const sentData = this.sendFrame(
+          TYPE_FILE_TRANSFER_CHUNK,
+          0,
+          encodeFileTransferChunk(transferId, FILE_FLAG_DATA, { data: chunkBytes })
+        );
+        if (sentData === false) {
+          cancelUpload(`连接已中断，上传 ${fileName} 失败`);
+        }
+        if (onProgress) onProgress(end, totalSize);
+        await this._waitForUploadBackpressure(transferId);
+        if (offset % (UPLOAD_CHUNK_BYTES * 4) === 0) {
+          await new Promise((r) => setTimeout(r, 0));
+        }
+      }
+
+      if (!this.activeUploads.has(transferId)) {
+        return ackPromise;
+      }
+      const sentEnd = this.sendFrame(TYPE_FILE_TRANSFER_CHUNK, 0, encodeFileTransferChunk(transferId, FILE_FLAG_END));
+      if (sentEnd === false) {
+        cancelUpload(`连接已中断，无法完成上传 ${fileName}`);
+      }
+    } catch (err) {
       const entry = this.activeUploads.get(transferId);
       if (entry) {
         clearTimeout(entry.timer);
         this.activeUploads.delete(transferId);
       }
-      throw new Error('当前连接不可用，无法上传文件');
+      throw err;
     }
 
-    for (let offset = 0; offset < totalSize; offset += UPLOAD_CHUNK_BYTES) {
-      const end = Math.min(offset + UPLOAD_CHUNK_BYTES, totalSize);
-      this.sendFrame(
-        TYPE_FILE_TRANSFER_CHUNK,
-        0,
-        encodeFileTransferChunk(transferId, FILE_FLAG_DATA, { data: buf.subarray(offset, end) })
-      );
-      if (onProgress) onProgress(end, totalSize);
-      if (offset % (UPLOAD_CHUNK_BYTES * 4) === 0) {
-        await new Promise((r) => setTimeout(r, 0));
-      }
-    }
-    this.sendFrame(TYPE_FILE_TRANSFER_CHUNK, 0, encodeFileTransferChunk(transferId, FILE_FLAG_END));
     return ackPromise;
   }
 

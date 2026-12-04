@@ -190,16 +190,11 @@ public class DexImeManagerTest {
                 BridgeProtocol.OPALDESK_BRIDGE_IME_ID,
                 DexImeManager.resolveDesiredImeId(
                         false, true, BridgeProtocol.DEX_IME_DISPLAY_AUTO, "", true));
+        // Explicit user lock (e.g. Gboard/WeType) is always honored even during remote cast
         assertEquals(
-                BridgeProtocol.OPALDESK_BRIDGE_IME_ID,
+                IME_GBOARD,
                 DexImeManager.resolveDesiredImeId(
                         true, true, BridgeProtocol.DEX_IME_DISPLAY_AUTO, IME_GBOARD, true));
-        // Even when Yuyan plugin is installed, remote casting defaults to the zero-UI bridge pipe
-        // so Mac/Windows/Tablet receivers handle CJK IME locally without double composition.
-        assertEquals(
-                BridgeProtocol.OPALDESK_BRIDGE_IME_ID,
-                DexImeManager.resolveDesiredImeId(
-                        false, true, BridgeProtocol.DEX_IME_DISPLAY_AUTO, "", true, true));
         // Explicit ALWAYS_LOCAL + locked third-party IME overrides auto Bridge IME
         assertEquals(
                 IME_GBOARD,
@@ -323,70 +318,40 @@ public class DexImeManagerTest {
     }
 
     @Test
-    public void autoEnablesOptionalYuyanPluginOnDexWhenInstalledAndYieldsOnDisplay0() throws Exception {
+    public void leavesLocalDexOnSystemImeAndEnforcesYieldReclaimCooldownOnCast() throws Exception {
         DaemonConfig cfg = newTempConfig();
         FakeImeBridge bridge = new FakeImeBridge();
-        final boolean[] pluginInstalled = new boolean[] { false };
-        DexImeManager mgr = new DexImeManager(cfg, new DexImeManager.SystemImeBridge() {
-            @Override public String getDefaultInputMethodId() { return bridge.getDefaultInputMethodId(); }
-            @Override public List<String> listEnabledInputMethodIds() { return bridge.listEnabledInputMethodIds(); }
-            @Override public boolean setDefaultInputMethodId(String imeId) { return bridge.setDefaultInputMethodId(imeId); }
-            @Override public int getShowImeWithHardKeyboard() { return bridge.getShowImeWithHardKeyboard(); }
-            @Override public boolean setShowImeWithHardKeyboard(int value) { return bridge.setShowImeWithHardKeyboard(value); }
-            @Override public boolean isImePluginVerifiedAndInstalled() { return pluginInstalled[0]; }
-        });
+        final long[] nowMs = new long[] { 10_000L };
+        DexImeManager mgr = new DexImeManager(cfg, bridge, () -> nowMs[0]);
 
-        // 1. Plugin NOT installed: entering local DeX in AUTO mode leaves user's phone IME (Sogou) untouched!
+        // 1. Local DeX in AUTO mode leaves user's phone IME untouched
         mgr.setClientDexSessionActive(true);
         assertEquals(IME_SOGOU, bridge.currentIme);
         assertFalse(mgr.isBridgeImeCurrentlyActive());
-        assertFalse(mgr.isPluginImeInstalledSafe());
 
-        // 2. User installs same-cert io.github.lengsukq.opaldesk.ime plugin APK at runtime -> hot-enables!
-        pluginInstalled[0] = true;
-        mgr.onPluginPackageChanged();
-        assertEquals(BridgeProtocol.OPALDESK_IME_PLUGIN_ID, bridge.currentIme);
+        // 2. Remote cast activates lightweight Bridge IME and yields/reclaims with cooldown protection
+        mgr.setRemoteSessionActive(true);
+        assertEquals(BridgeProtocol.OPALDESK_BRIDGE_IME_ID, bridge.currentIme);
         assertTrue(mgr.isBridgeImeCurrentlyActive());
-        assertTrue(mgr.isPluginImeInstalledSafe());
         assertEquals(IME_SOGOU, mgr.getBackedUpOriginalImeId());
 
-        // 3. User taps an EditText on Phone Display 0 while DeX is on external monitor -> yields back to Sogou!
+        // Yield to Display 0 succeeds immediately
         assertEquals(IME_SOGOU, mgr.yieldToDisplay0OriginalIme());
         assertEquals(IME_SOGOU, bridge.currentIme);
         assertTrue(mgr.isYieldedToDisplay0());
 
-        // 4. User taps or types back inside a DeX window -> reclaims Yuyan plugin automatically!
-        mgr.reclaimBridgeImeIfYielded();
+        // Immediate reclaim within cooldown window is suppressed to avoid IMMS ping-pong timeouts
+        nowMs[0] += 300L;
+        assertFalse(mgr.reclaimBridgeImeIfYielded());
+        assertTrue(mgr.isYieldedToDisplay0());
+
+        // After cooldown elapses, reclaim switches back to Bridge IME cleanly
+        nowMs[0] += DexImeManager.YIELD_RECLAIM_COOLDOWN_MS;
+        assertTrue(mgr.reclaimBridgeImeIfYielded());
         assertFalse(mgr.isYieldedToDisplay0());
-        assertEquals(BridgeProtocol.OPALDESK_IME_PLUGIN_ID, bridge.currentIme);
+        assertEquals(BridgeProtocol.OPALDESK_BRIDGE_IME_ID, bridge.currentIme);
 
-        // 4b. User freely opts OUT of using built-in Yuyan plugin on local DeX without uninstalling it!
-        cfg.updateDexImeConfig(
-                BridgeProtocol.DEX_IME_DISPLAY_AUTO,
-                "",
-                false,
-                BridgeProtocol.HARD_KBD_SOFT_IME_SYSTEM,
-                false);
-        mgr.onConfigUpdated();
-        assertEquals(IME_SOGOU, bridge.currentIme);
-        assertFalse(mgr.isBridgeImeCurrentlyActive());
-
-        // Re-enabling explicitly restores Yuyan plugin immediately on local DeX!
-        cfg.updateDexImeConfig(
-                BridgeProtocol.DEX_IME_DISPLAY_AUTO,
-                BridgeProtocol.OPALDESK_IME_PLUGIN_ID,
-                false,
-                BridgeProtocol.HARD_KBD_SOFT_IME_SYSTEM,
-                true);
-        mgr.onConfigUpdated();
-        assertEquals(BridgeProtocol.OPALDESK_IME_PLUGIN_ID, bridge.currentIme);
-
-        // 5. User uninstalls plugin while in DeX -> seamlessly restores Sogou!
-        pluginInstalled[0] = false;
-        mgr.onPluginPackageChanged();
-        assertEquals(IME_SOGOU, bridge.currentIme);
-        assertFalse(mgr.isPluginImeInstalledSafe());
-
+        mgr.setRemoteSessionActive(false);
         mgr.setClientDexSessionActive(false);
         assertEquals(IME_SOGOU, bridge.currentIme);
     }

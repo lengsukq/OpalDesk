@@ -625,4 +625,57 @@ struct LocalWebDavServerTests {
         }
         return String(data: responseData, encoding: .utf8) ?? ""
     }
+
+    @Test("LocalWebDavServer.sweepOrphanedTempCaches prunes dead-PID and legacy caches while keeping live PID cache")
+    func webDavTempCacheSweep() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("opaldesk-webdav-sweep-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let deadDir = root.appendingPathComponent("opaldesk-webdav-p999999-DEAD", isDirectory: true)
+        let legacyDir = root.appendingPathComponent("opaldesk-webdav-LEGACY", isDirectory: true)
+        let liveDir = root.appendingPathComponent("opaldesk-webdav-p\(getpid())-LIVE", isDirectory: true)
+        let unrelatedDir = root.appendingPathComponent("other-app-cache", isDirectory: true)
+        for dir in [deadDir, legacyDir, liveDir, unrelatedDir] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
+        LocalWebDavServer.sweepOrphanedTempCaches(in: root)
+        #expect(!FileManager.default.fileExists(atPath: deadDir.path))
+        #expect(!FileManager.default.fileExists(atPath: legacyDir.path))
+        #expect(FileManager.default.fileExists(atPath: liveDir.path))
+        #expect(FileManager.default.fileExists(atPath: unrelatedDir.path))
+    }
+
+    @Test("FinderMountManager.recoverOrphanedMounts force-unmounts dead-PID journal entries and prunes journal")
+    func finderMountOrphanJournalRecovery() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("opaldesk-mount-orphan-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let staleDir = root.appendingPathComponent("StalePhone", isDirectory: true)
+        try FileManager.default.createDirectory(at: staleDir, withIntermediateDirectories: true)
+
+        let journalJSON = """
+        [
+          {"mountPath":"\(staleDir.path)","ownerPid":999999,"createdAtMs":1700000000000}
+        ]
+        """
+        let journalFile = root.appendingPathComponent(".active-mounts.json")
+        try Data(journalJSON.utf8).write(to: journalFile, options: .atomic)
+
+        let executed = OSAllocatedUnfairLock<[(String, [String])]>(initialState: [])
+        let manager = FinderMountManager(mountsRootURL: root) { exec, args, _ in
+            executed.withLock { $0.append((exec, args)) }
+            return MountCommandResult(exitCode: 0)
+        }
+
+        await manager.recoverOrphanedMounts()
+        let calls = executed.withLock { $0 }
+        #expect(calls.contains { $0.0 == "/usr/sbin/diskutil" && $0.1 == ["unmount", "force", staleDir.standardizedFileURL.path] })
+        #expect(!FileManager.default.fileExists(atPath: staleDir.path))
+        #expect(!FileManager.default.fileExists(atPath: journalFile.path))
+    }
 }

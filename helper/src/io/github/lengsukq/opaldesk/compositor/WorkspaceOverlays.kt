@@ -78,6 +78,7 @@ fun applyWindowTilingLayout(
     canvasH: Int,
     density: Float,
     dockInsetDp: Float = CompositorGeometry.DOCK_INSET_DP,
+    topBarDp: Float = CompositorGeometry.TOP_BAR_DP,
 ) {
     val candidates = scene.visibleWindows.sortedByDescending { it.zOrder }
         .ifEmpty { scene.windows.sortedByDescending { it.zOrder } }
@@ -89,6 +90,7 @@ fun applyWindowTilingLayout(
         canvasH = canvasH,
         density = density,
         dockInsetDp = dockInsetDp,
+        topBarDp = topBarDp,
     )
     frames.forEachIndexed { idx, rect ->
         val win = candidates[idx]

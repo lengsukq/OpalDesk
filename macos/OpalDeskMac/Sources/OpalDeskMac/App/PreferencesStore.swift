@@ -18,11 +18,7 @@ public final class PreferencesStore {
         static let resolutionPreset = "opaldesk.pref.resolutionPreset"
         static let customAdbPath = "opaldesk.pref.customAdbPath"
         static let showHUDStats = "opaldesk.pref.showHUDStats"
-        static let adaptiveSingleEnabled = "opaldesk.pref.adaptiveSingleEnabled"
-        static let defaultSingleWidthDp = "opaldesk.pref.defaultSingleWidthDp"
         static let inputBackend = "opaldesk.pref.inputBackend"
-        static let pinnedDockPackages = "opaldesk.pref.pinnedDockPackages"
-        static let dockAutoHide = "opaldesk.pref.dockAutoHide"
         static let usbTetherDiscoveryEnabled = "opaldesk.pref.usbTetherDiscoveryEnabled"
         static let hideLocalCursor = "opaldesk.pref.hideLocalCursor"
         static let companionAutoConnectEnabled = "opaldesk.pref.companionAutoConnectEnabled"
@@ -89,24 +85,8 @@ public final class PreferencesStore {
         didSet { defaults.set(showHUDStats, forKey: Key.showHUDStats) }
     }
 
-    public var adaptiveSingleEnabled: Bool {
-        didSet { defaults.set(adaptiveSingleEnabled, forKey: Key.adaptiveSingleEnabled) }
-    }
-
-    public var defaultSingleWidthDp: Int {
-        didSet { defaults.set(defaultSingleWidthDp, forKey: Key.defaultSingleWidthDp) }
-    }
-
     public var inputBackend: OpalCastInputBackend {
         didSet { defaults.set(inputBackend.rawValue, forKey: Key.inputBackend) }
-    }
-
-    public var pinnedDockPackages: [String] {
-        didSet { defaults.set(pinnedDockPackages, forKey: Key.pinnedDockPackages) }
-    }
-
-    public var dockAutoHide: Bool {
-        didSet { defaults.set(dockAutoHide, forKey: Key.dockAutoHide) }
     }
 
     /// Beta opt-in (default OFF): discovers Android OpalDesk hosts over macOS USB Tethering (CDC-NCM).
@@ -214,17 +194,9 @@ public final class PreferencesStore {
         self.customAdbPath = defaults.string(forKey: Key.customAdbPath) ?? ""
         self.showHUDStats = defaults.object(forKey: Key.showHUDStats) as? Bool ?? false
 
-        self.adaptiveSingleEnabled = defaults.object(forKey: Key.adaptiveSingleEnabled) as? Bool ?? false
-        let storedWidthDp = defaults.integer(forKey: Key.defaultSingleWidthDp)
-        self.defaultSingleWidthDp = storedWidthDp > 0
-            ? DisplayPresets.clampSingleWidthDp(storedWidthDp)
-            : DisplayPresets.defaultSingleWidthDp
-
         let backendRaw = defaults.string(forKey: Key.inputBackend) ?? OpalCastInputBackend.auto.rawValue
         self.inputBackend = OpalCastInputBackend(rawValue: backendRaw) ?? .auto
 
-        self.pinnedDockPackages = defaults.stringArray(forKey: Key.pinnedDockPackages) ?? []
-        self.dockAutoHide = defaults.object(forKey: Key.dockAutoHide) as? Bool ?? false
         self.usbTetherDiscoveryEnabled = defaults.object(forKey: Key.usbTetherDiscoveryEnabled) as? Bool ?? false
         self.hideLocalCursor = defaults.object(forKey: Key.hideLocalCursor) as? Bool ?? false
         self.companionAutoConnectEnabled = defaults.object(forKey: Key.companionAutoConnectEnabled) as? Bool ?? true

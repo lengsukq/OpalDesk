@@ -147,13 +147,8 @@ final class AndroidClipboardAndImeHelper {
     }
 
     static List<String> listEnabledInputMethodIds(Context context) {
-        ShellCommand.Result res = ShellCommand.runWithTimeout(2000L, "ime", "list", "-s");
-        if (res.isSuccess() && !res.output.trim().isEmpty()) {
-            List<String> parsed = parseLineImeIds(res.output);
-            if (!parsed.isEmpty()) {
-                return parsed;
-            }
-        }
+        // Read Settings.Secure first in-process so listing enabled IMEs is instant (0 ms) and
+        // avoids 2s shell timeouts observed on Vivo Android 17 when spawning `ime list -s`.
         String raw = "";
         if (context != null) {
             try {
@@ -163,12 +158,23 @@ final class AndroidClipboardAndImeHelper {
             } catch (RuntimeException ignored) {
             }
         }
-        if (raw.isEmpty()) {
-            ShellCommand.Result secRes = ShellCommand.runWithTimeout(
-                    1500L, "settings", "get", "secure", "enabled_input_methods");
-            if (secRes.isSuccess()) raw = secRes.output.trim();
+        List<String> fromProvider = parseEnabledImeSetting(raw);
+        if (!fromProvider.isEmpty()) {
+            return fromProvider;
         }
-        return parseEnabledImeSetting(raw);
+        ShellCommand.Result secRes = ShellCommand.runWithTimeout(
+                1000L, "settings", "get", "secure", "enabled_input_methods");
+        if (secRes.isSuccess()) {
+            List<String> fromSettingsCmd = parseEnabledImeSetting(secRes.output.trim());
+            if (!fromSettingsCmd.isEmpty()) {
+                return fromSettingsCmd;
+            }
+        }
+        ShellCommand.Result res = ShellCommand.runWithTimeout(1000L, "ime", "list", "-s");
+        if (res.isSuccess() && !res.output.trim().isEmpty()) {
+            return parseLineImeIds(res.output);
+        }
+        return fromProvider;
     }
 
     static boolean setDefaultInputMethodId(Context context, String imeId) {

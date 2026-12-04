@@ -114,7 +114,18 @@ public struct DeviceHubView: View {
         .animation(OpalMotion.animation(OpalMotion.smooth, reduceMotion: reduceMotion), value: model.toastNotice)
         .animation(OpalMotion.animation(OpalMotion.navigation, reduceMotion: reduceMotion), value: sidebarExpanded)
         .background(OpalAmbientBackdrop(accent: activeSection.tint))
-        .background(WindowChromeConfigurator(isImmersiveCanvas: false))
+        .background(WindowChromeConfigurator(
+            isImmersiveCanvas: false,
+            onWindowChanged: { window in
+                model.mainDisplayWindow = window
+            },
+            onFullscreenChanged: { isFs in
+                model.handleMainWindowFullscreenChange(isFs)
+            },
+            onFullscreenTransitionChanged: { isTransitioning in
+                model.handleMainWindowFullscreenTransition(isTransitioning)
+            }
+        ))
         .sheet(item: $model.pairingContext) { ctx in
             PairingSheetView(
                 context: ctx,

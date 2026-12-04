@@ -338,6 +338,29 @@ public final class RootCameraBridge {
         }
     }
 
+    public static int cleanupStaleFeedFiles(File feedDir) {
+        if (feedDir == null || !feedDir.isDirectory()) return 0;
+        String[] names = new String[]{"latest.jpg", "latest.jpg.tmp", "meta.json", "meta.json.tmp"};
+        int removed = 0;
+        for (String name : names) {
+            File f = new File(feedDir, name);
+            if (f.exists() && f.delete()) {
+                removed++;
+            }
+        }
+        if (removed > 0) {
+            System.out.println("OPALDESK_ROOT_CAM_STALE_FILES_CLEANED count=" + removed);
+        }
+        return removed;
+    }
+
+    private static void applyOwnerWriteWorldReadPermissions(File file) {
+        if (file == null) return;
+        file.setWritable(false, false);
+        file.setWritable(true, true);
+        file.setReadable(true, false);
+    }
+
     private void writeLatestFrameFile(byte[] jpeg) {
         File tmp = new File(feedDir, "latest.jpg.tmp");
         File dst = new File(feedDir, "latest.jpg");
@@ -347,13 +370,13 @@ public final class RootCameraBridge {
         } catch (IOException e) {
             return;
         }
-        tmp.setReadable(true, false);
+        applyOwnerWriteWorldReadPermissions(tmp);
         if (!tmp.renameTo(dst)) {
             // Fallback direct overwrite if rename fails on some filesystems
             try (FileOutputStream fos = new FileOutputStream(dst)) {
                 fos.write(jpeg);
                 fos.flush();
-                dst.setReadable(true, false);
+                applyOwnerWriteWorldReadPermissions(dst);
             } catch (IOException ignored) {
             }
         }
@@ -370,12 +393,12 @@ public final class RootCameraBridge {
         } catch (IOException e) {
             return;
         }
-        tmp.setReadable(true, false);
+        applyOwnerWriteWorldReadPermissions(tmp);
         if (!tmp.renameTo(dst)) {
             try (FileOutputStream fos = new FileOutputStream(dst)) {
                 fos.write(bytes);
                 fos.flush();
-                dst.setReadable(true, false);
+                applyOwnerWriteWorldReadPermissions(dst);
             } catch (IOException ignored) {
             }
         }
@@ -436,8 +459,14 @@ public final class RootCameraBridge {
         }
 
         if (wasRunning) {
+            new File(feedDir, "latest.jpg").delete();
+            new File(feedDir, "latest.jpg.tmp").delete();
+            new File(feedDir, "meta.json.tmp").delete();
             writeMetaFileQuietly(false, frameSeq.get());
             System.out.println("OPALDESK_ROOT_CAM_STOPPED");
+        } else if (disassociateCdm) {
+            AospVirtualCameraHost.cleanupStaleCompanionAssociation();
+            cleanupStaleFeedFiles(feedDir);
         }
     }
 

@@ -37,6 +37,10 @@ test('H.264 Annex-B splits SPS/PPS and builds valid avcC + avc1.PPCCLL codec str
   assert.equal(cfg.description[3], 0x2a);
   assert.equal(cfg.description[4], 0xff); // 4-byte length prefix
   assert.equal(cfg.description[5], 0xe1); // 1 SPS
+  // High profile (100) includes 4 trailing extension bytes: chroma(0xfd), luma(0xf8), chromaDepth(0xf8), spsExtCount(0x00)
+  const desc = cfg.description;
+  assert.equal(desc.byteLength, 7 + (2 + 6) + (2 + 4) + 4);
+  assert.deepEqual(Array.from(desc.subarray(desc.byteLength - 4)), [0xfd, 0xf8, 0xf8, 0x00]);
 });
 
 test('H.264 Annex-B frame strips inline SPS/PPS/AUD and converts IDR slice to 4-byte length-prefixed AVCC', () => {

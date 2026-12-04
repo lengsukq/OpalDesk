@@ -1,8 +1,6 @@
 package io.github.lengsukq.opaldesk.daemon.stream;
 
-import android.hardware.display.VirtualDisplay;
 import android.os.SystemClock;
-import android.view.Surface;
 
 import io.github.lengsukq.opaldesk.daemon.DaemonConfig;
 import io.github.lengsukq.opaldesk.daemon.audio.AudioRoutingPolicy;
@@ -29,6 +27,14 @@ import java.util.function.IntSupplier;
  * Package-private coordinator extracted from {@link OpalCastCompositorBridge} managing remote
  * system audio capture/routing, remote microphone PCM injection, and Root virtual camera mapping
  * (including AOSP VirtualDevice display migration).
+ *
+ * <p>Lock ordering invariant (deadlock-free DAG):
+ * <ul>
+ *   <li>{@code audioOpLock} serializes lifecycle operations and NEVER runs inside {@link AudioStreamCapturer.AudioListener}.</li>
+ *   <li>{@code audioLock} is a strict leaf state lock protecting {@code audioCapturer}, {@code audioOwnerSessionId},
+ *       and {@code lastAudioConfig}; it is NEVER held across {@code AudioStreamCapturer} calls or socket I/O.</li>
+ *   <li>{@code cameraOpLock} serializes camera lifecycle transitions while {@code cameraLock} is a brief state lock.</li>
+ * </ul>
  */
 final class RemoteMediaDevicesCoordinator {
     private final AndroidServices services;
@@ -40,17 +46,20 @@ final class RemoteMediaDevicesCoordinator {
     private final IntSupplier desktopSessionIdSupplier;
     private final ExecutorService worker;
 
+    private final Object audioOpLock = new Object();
     private final Object audioLock = new Object();
     private volatile AudioStreamCapturer audioCapturer;
     private volatile int audioOwnerSessionId = -1;
     private volatile OpalCastProtocol.AudioConfig lastAudioConfig;
 
+    private final Object micOpLock = new Object();
     private final Object micLock = new Object();
-    private RemoteMicInjector micInjector;
+    private volatile RemoteMicInjector micInjector;
     private volatile int micOwnerSessionId = -1;
 
+    private final Object cameraOpLock = new Object();
     private final Object cameraLock = new Object();
-    private RootCameraBridge cameraBridge;
+    private volatile RootCameraBridge cameraBridge;
     private volatile int cameraOwnerSessionId = -1;
 
     RemoteMediaDevicesCoordinator(
@@ -75,16 +84,26 @@ final class RemoteMediaDevicesCoordinator {
     void shutdown() {
         stopAudio();
         stopRemoteMic(false);
-        stopRemoteCamera(false, true);
+        stopRemoteCamera(false, true, false);
     }
 
     void onSessionDisconnected(int sessionId) {
         if (sessionId == micOwnerSessionId) {
             stopRemoteMic(false);
         }
-        if (sessionId == cameraOwnerSessionId) {
-            stopRemoteCamera(false);
+        boolean hasRemainingCast = hasRemainingNonCompanionSessions();
+        if (sessionId == cameraOwnerSessionId || (!hasRemainingCast && cameraBridge != null)) {
+            stopRemoteCamera(false, !hasRemainingCast, true);
         }
+    }
+
+    private boolean hasRemainingNonCompanionSessions() {
+        for (OpalCastCompositorBridge.ActiveRemoteSession session : sessions.values()) {
+            if (session != null && !session.closed && !session.companion) {
+                return true;
+            }
+        }
+        return false;
     }
 
     boolean isAudioActive() {
@@ -92,33 +111,8 @@ final class RemoteMediaDevicesCoordinator {
         return cap != null && cap.isActive();
     }
 
-    VirtualDisplay tryCreateStandaloneCameraVirtualDisplay(
-            String vdName,
-            int width,
-            int height,
-            int dpi,
-            int[] candidates,
-            Surface codecSurf,
-            int[] chosenFlagsOut) {
-        RootCameraBridge cam = this.cameraBridge;
-        if (cam == null || !cam.hasAospVirtualCamera()) {
-            return null;
-        }
-        for (int candFlags : candidates) {
-            VirtualDisplay customVd = cam.createVirtualDisplay(
-                    vdName, width, height, dpi, candFlags, 0f, codecSurf);
-            if (customVd != null && customVd.getDisplay() != null) {
-                if (chosenFlagsOut != null && chosenFlagsOut.length > 0) {
-                    chosenFlagsOut[0] = candFlags;
-                }
-                return customVd;
-            }
-        }
-        return null;
-    }
-
     void reconcileAudioOwner() {
-        synchronized (audioLock) {
+        synchronized (audioOpLock) {
             List<AudioRoutingPolicy.AudioSessionCandidate> candidates = new ArrayList<>();
             for (OpalCastCompositorBridge.ActiveRemoteSession session : sessions.values()) {
                 if (session != null && !session.closed && !session.companion) {
@@ -126,11 +120,16 @@ final class RemoteMediaDevicesCoordinator {
                             session.sessionId, session.standalone, session.audioRequested));
                 }
             }
-            int prevOwner = this.audioOwnerSessionId;
+            int prevOwner;
+            AudioStreamCapturer existingCap;
+            synchronized (audioLock) {
+                prevOwner = this.audioOwnerSessionId;
+                existingCap = this.audioCapturer;
+            }
             int nextOwner = AudioRoutingPolicy.selectAudioOwnerSessionId(
                     prevOwner, desktopSessionIdSupplier.getAsInt(), candidates);
             if (nextOwner <= 0) {
-                stopAudioLocked();
+                stopAudioUnderOpLock();
                 return;
             }
 
@@ -138,17 +137,21 @@ final class RemoteMediaDevicesCoordinator {
                     && (config.getAudioRouteMode() == BridgeProtocol.AUDIO_ROUTE_SPLIT_BY_APP);
             List<Integer> targetUids = splitByApp ? collectDexAppUids() : Collections.emptyList();
 
-            AudioStreamCapturer cap = this.audioCapturer;
-            if (cap == null || !cap.isActive()) {
-                startAudioForOwnerLocked(nextOwner, splitByApp, targetUids);
+            if (existingCap == null || !existingCap.isActive()) {
+                startAudioForOwnerUnderOpLock(nextOwner, splitByApp, targetUids);
                 return;
             }
 
             boolean ownerChanged = (prevOwner != nextOwner);
-            this.audioOwnerSessionId = nextOwner;
-            cap.setSplitMode(splitByApp, targetUids);
+            OpalCastProtocol.AudioConfig cached = null;
+            synchronized (audioLock) {
+                if (this.audioCapturer == existingCap) {
+                    this.audioOwnerSessionId = nextOwner;
+                    cached = this.lastAudioConfig;
+                }
+            }
+            existingCap.setSplitMode(splitByApp, targetUids);
             if (ownerChanged) {
-                OpalCastProtocol.AudioConfig cached = this.lastAudioConfig;
                 if (cached != null) {
                     server.sendAudioConfig(nextOwner, cached, SystemClock.elapsedRealtimeNanos() / 1000L);
                 }
@@ -157,9 +160,8 @@ final class RemoteMediaDevicesCoordinator {
         }
     }
 
-    private void startAudioForOwnerLocked(int ownerSessionId, boolean splitByApp, List<Integer> initialUids) {
-        stopAudioLocked();
-        this.audioOwnerSessionId = ownerSessionId;
+    private void startAudioForOwnerUnderOpLock(int ownerSessionId, boolean splitByApp, List<Integer> initialUids) {
+        stopAudioUnderOpLock();
         final AudioStreamCapturer[] holder = new AudioStreamCapturer[1];
         AudioStreamCapturer cap = new AudioStreamCapturer(services.context, new AudioStreamCapturer.AudioListener() {
             @Override
@@ -177,33 +179,43 @@ final class RemoteMediaDevicesCoordinator {
 
             @Override
             public void onAudioFrame(byte[] aacAu, long tsUs) {
-                int targetSid = audioOwnerSessionId;
-                if (targetSid > 0 && audioCapturer == holder[0]) {
+                int targetSid;
+                synchronized (audioLock) {
+                    if (audioCapturer != holder[0]) return;
+                    targetSid = audioOwnerSessionId;
+                }
+                if (targetSid > 0) {
                     server.sendAudioFrame(targetSid, aacAu, tsUs);
                 }
             }
 
             @Override
             public void onAudioStateChanged(boolean active) {
-                if (!active) {
-                    synchronized (audioLock) {
-                        if (audioCapturer == holder[0]) {
-                            audioCapturer = null;
-                            audioOwnerSessionId = -1;
-                            lastAudioConfig = null;
-                        }
+                int ownerAfter;
+                synchronized (audioLock) {
+                    if (!active && audioCapturer == holder[0]) {
+                        audioCapturer = null;
+                        audioOwnerSessionId = -1;
+                        lastAudioConfig = null;
                     }
+                    ownerAfter = audioOwnerSessionId;
                 }
-                System.out.println("OPALDESK_REMOTE_AUDIO_STATE active=" + active + " owner=" + audioOwnerSessionId);
+                System.out.println("OPALDESK_REMOTE_AUDIO_STATE active=" + active + " owner=" + ownerAfter);
             }
         });
         holder[0] = cap;
-        this.audioCapturer = cap;
+        synchronized (audioLock) {
+            this.audioOwnerSessionId = ownerSessionId;
+            this.audioCapturer = cap;
+            this.lastAudioConfig = null;
+        }
         if (!cap.start(splitByApp, initialUids)) {
-            if (this.audioCapturer == cap) {
-                this.audioCapturer = null;
-                this.audioOwnerSessionId = -1;
-                this.lastAudioConfig = null;
+            synchronized (audioLock) {
+                if (this.audioCapturer == cap) {
+                    this.audioCapturer = null;
+                    this.audioOwnerSessionId = -1;
+                    this.lastAudioConfig = null;
+                }
             }
         } else {
             System.out.println("OPALDESK_REMOTE_AUDIO_OWNER sid=" + ownerSessionId + " split=" + splitByApp);
@@ -221,10 +233,15 @@ final class RemoteMediaDevicesCoordinator {
     }
 
     void syncAudioRoutingForMode(boolean mirrorMode) {
-        synchronized (audioLock) {
-            AudioStreamCapturer cap = audioCapturer;
+        synchronized (audioOpLock) {
+            AudioStreamCapturer cap;
+            int ownerSid;
+            synchronized (audioLock) {
+                cap = this.audioCapturer;
+                ownerSid = this.audioOwnerSessionId;
+            }
             if (cap == null || !cap.isActive()) return;
-            boolean effectiveMirror = mirrorMode && (audioOwnerSessionId == desktopSessionIdSupplier.getAsInt());
+            boolean effectiveMirror = mirrorMode && (ownerSid == desktopSessionIdSupplier.getAsInt());
             boolean splitByApp = !effectiveMirror && (config.getAudioRouteMode() == BridgeProtocol.AUDIO_ROUTE_SPLIT_BY_APP);
             List<Integer> uids = splitByApp ? collectDexAppUids() : Collections.emptyList();
             cap.setSplitMode(splitByApp, uids);
@@ -232,8 +249,11 @@ final class RemoteMediaDevicesCoordinator {
     }
 
     void syncSplitAudioUidsIfActive() {
-        synchronized (audioLock) {
-            AudioStreamCapturer cap = audioCapturer;
+        synchronized (audioOpLock) {
+            AudioStreamCapturer cap;
+            synchronized (audioLock) {
+                cap = this.audioCapturer;
+            }
             if (cap != null && cap.isActive()
                     && !isAudioOwnerInMirrorMode()
                     && config.getAudioRouteMode() == BridgeProtocol.AUDIO_ROUTE_SPLIT_BY_APP) {
@@ -244,8 +264,11 @@ final class RemoteMediaDevicesCoordinator {
 
     void applyAudioRouteMode(int mode) {
         worker.execute(() -> {
-            synchronized (audioLock) {
-                AudioStreamCapturer cap = audioCapturer;
+            synchronized (audioOpLock) {
+                AudioStreamCapturer cap;
+                synchronized (audioLock) {
+                    cap = this.audioCapturer;
+                }
                 if (cap == null || !cap.isActive()) return;
                 boolean splitByApp = !isAudioOwnerInMirrorMode()
                         && (mode == BridgeProtocol.AUDIO_ROUTE_SPLIT_BY_APP);
@@ -285,16 +308,19 @@ final class RemoteMediaDevicesCoordinator {
     }
 
     void stopAudio() {
-        synchronized (audioLock) {
-            stopAudioLocked();
+        synchronized (audioOpLock) {
+            stopAudioUnderOpLock();
         }
     }
 
-    private void stopAudioLocked() {
-        AudioStreamCapturer cap = audioCapturer;
-        audioCapturer = null;
-        audioOwnerSessionId = -1;
-        lastAudioConfig = null;
+    private void stopAudioUnderOpLock() {
+        AudioStreamCapturer cap;
+        synchronized (audioLock) {
+            cap = this.audioCapturer;
+            this.audioCapturer = null;
+            this.audioOwnerSessionId = -1;
+            this.lastAudioConfig = null;
+        }
         if (cap != null) {
             try { cap.stop(); } catch (RuntimeException ignored) {}
         }
@@ -320,7 +346,7 @@ final class RemoteMediaDevicesCoordinator {
             }
         }
         if (!cameraEnabled) {
-            stopRemoteCamera(true);
+            stopRemoteCamera(true, false, true);
         } else if (triggerCameraStart && config.isRootEnhanced()) {
             int deskSid = desktopSessionIdSupplier.getAsInt();
             OpalCastCompositorBridge.ActiveRemoteSession s = (deskSid > 0) ? sessions.get(deskSid) : null;
@@ -340,10 +366,10 @@ final class RemoteMediaDevicesCoordinator {
     }
 
     void handleMicConfig(int sessionId, OpalCastProtocol.MicConfigMsg msg) {
-        synchronized (micLock) {
+        synchronized (micOpLock) {
             if (!msg.enabled) {
                 if (micOwnerSessionId == sessionId) {
-                    stopRemoteMicLocked(false);
+                    stopRemoteMicUnderOpLock(false);
                 }
                 server.sendMicState(sessionId, new OpalCastProtocol.MicStateMsg(
                         false, config.isRemoteMicEnabled(), msg.sampleRate, msg.channels, "远端麦克风已关闭"));
@@ -360,18 +386,24 @@ final class RemoteMediaDevicesCoordinator {
                         false, false, msg.sampleRate, msg.channels, "不支持的麦克风音频格式：" + msg.codec));
                 return;
             }
-            if (micOwnerSessionId > 0 && micOwnerSessionId != sessionId) {
-                int prevSid = micOwnerSessionId;
-                stopRemoteMicLocked(false);
+            int prevSid = micOwnerSessionId;
+            if (prevSid > 0 && prevSid != sessionId) {
+                stopRemoteMicUnderOpLock(false);
                 server.sendMicState(prevSid, new OpalCastProtocol.MicStateMsg(
                         false, true, OpalCastProtocol.DEFAULT_MIC_SAMPLE_RATE,
                         OpalCastProtocol.DEFAULT_MIC_CHANNELS, "远端麦克风已被其他会话接管"));
             }
-            if (micInjector == null) {
-                micInjector = new RemoteMicInjector(services.context);
+            RemoteMicInjector inj;
+            synchronized (micLock) {
+                if (micInjector == null) {
+                    micInjector = new RemoteMicInjector(services.context);
+                }
+                inj = micInjector;
             }
-            RemoteMicInjector.StartResult res = micInjector.start(msg.sampleRate, msg.channels);
-            micOwnerSessionId = res.active ? sessionId : -1;
+            RemoteMicInjector.StartResult res = inj.start(msg.sampleRate, msg.channels);
+            synchronized (micLock) {
+                micOwnerSessionId = res.active ? sessionId : -1;
+            }
             server.sendMicState(sessionId, new OpalCastProtocol.MicStateMsg(
                     res.active, res.supported, res.sampleRate, res.channels, res.message));
         }
@@ -386,16 +418,21 @@ final class RemoteMediaDevicesCoordinator {
     }
 
     void stopRemoteMic(boolean notifyOwner) {
-        synchronized (micLock) {
-            stopRemoteMicLocked(notifyOwner);
+        synchronized (micOpLock) {
+            stopRemoteMicUnderOpLock(notifyOwner);
         }
     }
 
-    private void stopRemoteMicLocked(boolean notifyOwner) {
-        int prevSid = micOwnerSessionId;
-        micOwnerSessionId = -1;
-        if (micInjector != null) {
-            try { micInjector.stop(); } catch (RuntimeException ignored) {}
+    private void stopRemoteMicUnderOpLock(boolean notifyOwner) {
+        int prevSid;
+        RemoteMicInjector inj;
+        synchronized (micLock) {
+            prevSid = micOwnerSessionId;
+            micOwnerSessionId = -1;
+            inj = micInjector;
+        }
+        if (inj != null) {
+            try { inj.stop(); } catch (RuntimeException ignored) {}
         }
         if (notifyOwner && prevSid > 0) {
             server.sendMicState(prevSid, new OpalCastProtocol.MicStateMsg(
@@ -406,10 +443,10 @@ final class RemoteMediaDevicesCoordinator {
     }
 
     void handleCameraConfig(int sessionId, OpalCastProtocol.CameraConfigMsg msg) {
-        synchronized (cameraLock) {
+        synchronized (cameraOpLock) {
             if (!msg.enabled) {
                 if (cameraOwnerSessionId == sessionId) {
-                    stopRemoteCameraLocked(false);
+                    stopRemoteCameraUnderOpLock(false, false, true);
                 }
                 server.sendCameraState(sessionId, new OpalCastProtocol.CameraStateMsg(
                         false, config.isRemoteCameraEnabled() && config.isRootEnhanced(), !config.isRootEnhanced(),
@@ -436,25 +473,30 @@ final class RemoteMediaDevicesCoordinator {
                         "不支持的摄像头编码格式：" + msg.codec));
                 return;
             }
-            if (cameraOwnerSessionId > 0 && cameraOwnerSessionId != sessionId) {
-                int prevSid = cameraOwnerSessionId;
-                stopRemoteCameraLocked(false);
+            int prevSid = cameraOwnerSessionId;
+            if (prevSid > 0 && prevSid != sessionId) {
+                stopRemoteCameraUnderOpLock(false, false, true);
                 server.sendCameraState(prevSid, new OpalCastProtocol.CameraStateMsg(
                         false, true, false,
                         OpalCastProtocol.DEFAULT_CAMERA_WIDTH, OpalCastProtocol.DEFAULT_CAMERA_HEIGHT,
                         OpalCastProtocol.DEFAULT_CAMERA_FPS, "", "远端摄像头映射已被其他会话接管"));
             }
-            if (cameraBridge == null) {
-                cameraBridge = new RootCameraBridge(services.context);
-                cameraBridge.setFacingChangeListener(this::onVirtualCameraActiveFacingChanged);
+            RootCameraBridge bridge;
+            synchronized (cameraLock) {
+                if (cameraBridge == null) {
+                    cameraBridge = new RootCameraBridge(services.context);
+                    cameraBridge.setFacingChangeListener(this::onVirtualCameraActiveFacingChanged);
+                }
+                bridge = cameraBridge;
             }
-            boolean wasAospActive = cameraBridge.hasAospVirtualCamera();
-            RootCameraBridge.StartResult res = cameraBridge.start(
+            boolean wasAospActive = bridge.hasAospVirtualCamera();
+            RootCameraBridge.StartResult res = bridge.start(
                     config.isRootEnhanced(), msg.width, msg.height, msg.fps, msg.facing);
-            cameraOwnerSessionId = res.active ? sessionId : -1;
-            if (res.active && cameraBridge.hasAospVirtualCamera()) {
-                final RootCameraBridge activeBridge = cameraBridge;
-                displayDriver.setCustomVirtualDisplayProvider(activeBridge::createVirtualDisplay);
+            synchronized (cameraLock) {
+                cameraOwnerSessionId = res.active ? sessionId : -1;
+            }
+            if (res.active && bridge.hasAospVirtualCamera()) {
+                displayDriver.setCustomVirtualDisplayProvider(bridge::createVirtualDisplay);
                 if (!wasAospActive) {
                     int migrated = compositor.migrateLiveWindowsToCurrentDisplayDriver();
                     System.out.println("OPALDESK_AOSP_VCAM_MIGRATED_ON count=" + migrated);
@@ -477,8 +519,12 @@ final class RemoteMediaDevicesCoordinator {
 
     private void onVirtualCameraActiveFacingChanged(String facing) {
         if (facing == null || facing.isEmpty()) return;
-        int ownerSid = cameraOwnerSessionId;
-        RootCameraBridge bridge = cameraBridge;
+        int ownerSid;
+        RootCameraBridge bridge;
+        synchronized (cameraLock) {
+            ownerSid = cameraOwnerSessionId;
+            bridge = cameraBridge;
+        }
         if (ownerSid <= 0 || bridge == null || !bridge.isActive()) return;
         System.out.println("OPALDESK_AOSP_VCAM_FACING_SYNC sid=" + ownerSid + " facing=" + facing);
         server.sendCameraState(ownerSid, new OpalCastProtocol.CameraStateMsg(
@@ -488,34 +534,42 @@ final class RemoteMediaDevicesCoordinator {
     }
 
     void stopRemoteCamera(boolean notifyOwner) {
-        stopRemoteCamera(notifyOwner, false);
+        stopRemoteCamera(notifyOwner, false, true);
     }
 
     void stopRemoteCamera(boolean notifyOwner, boolean disassociateCdm) {
-        synchronized (cameraLock) {
-            stopRemoteCameraLocked(notifyOwner, disassociateCdm);
+        stopRemoteCamera(notifyOwner, disassociateCdm, !disassociateCdm);
+    }
+
+    void stopRemoteCamera(boolean notifyOwner, boolean disassociateCdm, boolean migrateWindowsBack) {
+        synchronized (cameraOpLock) {
+            stopRemoteCameraUnderOpLock(notifyOwner, disassociateCdm, migrateWindowsBack);
         }
     }
 
-    private void stopRemoteCameraLocked(boolean notifyOwner) {
-        stopRemoteCameraLocked(notifyOwner, false);
-    }
-
-    private void stopRemoteCameraLocked(boolean notifyOwner, boolean disassociateCdm) {
-        int prevSid = cameraOwnerSessionId;
-        cameraOwnerSessionId = -1;
-        boolean hadAosp = cameraBridge != null && cameraBridge.hasAospVirtualCamera();
+    private void stopRemoteCameraUnderOpLock(boolean notifyOwner, boolean disassociateCdm, boolean migrateWindowsBack) {
+        int prevSid;
+        RootCameraBridge bridge;
+        synchronized (cameraLock) {
+            prevSid = cameraOwnerSessionId;
+            cameraOwnerSessionId = -1;
+            bridge = cameraBridge;
+            if (disassociateCdm) {
+                cameraBridge = null;
+            }
+        }
+        boolean hadAosp = bridge != null && bridge.hasAospVirtualCamera();
         if (displayDriver != null) {
             displayDriver.setCustomVirtualDisplayProvider(null);
         }
-        if (hadAosp && !disassociateCdm) {
+        if (hadAosp && migrateWindowsBack) {
             // Migrate live windows back to default DisplayManager BEFORE closing VirtualDevice so
             // apps regain the phone's physical cameras and are never killed by VD teardown.
             int migrated = compositor.migrateLiveWindowsToCurrentDisplayDriver();
             System.out.println("OPALDESK_AOSP_VCAM_MIGRATED_OFF count=" + migrated);
         }
-        if (cameraBridge != null) {
-            try { cameraBridge.stop(disassociateCdm); } catch (RuntimeException ignored) {}
+        if (bridge != null) {
+            try { bridge.stop(disassociateCdm); } catch (RuntimeException ignored) {}
         }
         if (notifyOwner && prevSid > 0) {
             server.sendCameraState(prevSid, new OpalCastProtocol.CameraStateMsg(

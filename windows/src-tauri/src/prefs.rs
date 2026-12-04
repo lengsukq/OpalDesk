@@ -7,7 +7,7 @@ use std::sync::Mutex;
 
 const PREFS_SCHEMA_VERSION: u32 = 1;
 const MIN_BITRATE_KBPS: u32 = 2_500;
-const MAX_BITRATE_KBPS: u32 = 50_000;
+const MAX_BITRATE_KBPS: u32 = 100_000;
 const DEFAULT_DIRECT_OPEN_MAX_MB: u16 = 10;
 const MAX_DIRECT_OPEN_MAX_MB: u16 = 200;
 
@@ -296,12 +296,22 @@ mod tests {
     fn sanitizes_invalid_values_safely() {
         let path = temp_prefs_path("sanitize");
         let store = PrefsStore::new(path.clone());
+        let high_valid = store
+            .update(ClientPrefsPatch {
+                bitrate_kbps: Some(80_000),
+                target_fps: Some(165),
+                ..ClientPrefsPatch::default()
+            })
+            .expect("80mbps 165fps save");
+        assert_eq!(high_valid.bitrate_kbps, 80_000);
+        assert_eq!(high_valid.target_fps, 165);
+
         let saved = store
             .update(ClientPrefsPatch {
                 custom_adb_path: None,
                 preferred_codec: Some("vp9".to_string()),
                 target_fps: Some(999),
-                bitrate_kbps: Some(100_000),
+                bitrate_kbps: Some(250_000),
                 audio_enabled: None,
                 hide_local_cursor: None,
                 language: Some("invalid-locale".to_string()),
@@ -313,6 +323,7 @@ mod tests {
         assert_eq!(saved.preferred_codec, "");
         assert_eq!(saved.target_fps, 0);
         assert_eq!(saved.bitrate_kbps, MAX_BITRATE_KBPS);
+        assert_eq!(MAX_BITRATE_KBPS, 100_000);
         assert!(saved.audio_enabled);
         assert_eq!(saved.language, "system");
         assert_eq!(saved.direct_open_max_mb, MAX_DIRECT_OPEN_MAX_MB);

@@ -98,6 +98,7 @@ public final class PopoutAppController: Identifiable {
     public var customDpi: Int?
     public var isCompatibilityResolution: Bool
     public var mapCommandToCtrl: Bool
+    public var hideLocalCursor: Bool
     public var enableEdgeNavigationGestures: Bool
     public var canReturnToDesktop: Bool
 
@@ -111,6 +112,10 @@ public final class PopoutAppController: Identifiable {
     public var onPinStateChanged: ((Bool) -> Void)?
     public var onPreferenceChanged: ((PopoutAppPreferenceChange) -> Void)?
     public var onAuthTokenIssued: ((_ deviceName: String, _ fingerprint: String, _ authToken: String) -> Void)?
+    public var onWriteClipboardPNG: ((Data) -> Void)?
+    public var onCommittedText: ((String) -> Void)? {
+        didSet { streamBridge.onCommittedText = onCommittedText }
+    }
 
     @ObservationIgnored private var connectionContext: PopoutConnectionContext
     @ObservationIgnored private var resizeDebounceTask: Task<Void, Never>?
@@ -159,6 +164,7 @@ public final class PopoutAppController: Identifiable {
         self.canReturnToDesktop = canReturnToDesktop
         self.connectionContext = connectionContext
         self.mapCommandToCtrl = connectionContext.mapCommandToCtrl
+        self.hideLocalCursor = connectionContext.hideLocalCursor
         self.enableEdgeNavigationGestures = connectionContext.enableEdgeNavigationGestures
         self.isAudioMuted = !connectionContext.audioEnabled
         self.session = castSession
@@ -236,6 +242,7 @@ public final class PopoutAppController: Identifiable {
         OpalDeskLog.info("popout", "Migrating popout \(appPackage) to \(newContext.transportHint.rawValue)")
         connectionContext = newContext
         mapCommandToCtrl = newContext.mapCommandToCtrl
+        hideLocalCursor = newContext.hideLocalCursor
         isMigratingConnection = true
         errorMessage = nil
         firstFrameNudgeTask?.cancel()
@@ -406,7 +413,13 @@ public final class PopoutAppController: Identifiable {
             }
             do {
                 let savedURL = try WindowMediaCapture.saveImageToFile(image, prefix: prefix)
-                _ = try? WindowMediaCapture.writeImageToClipboard(image)
+                if let onWriteClipboardPNG = self.onWriteClipboardPNG {
+                    if let pngData = try? WindowMediaCapture.encodePNGData(from: image) {
+                        onWriteClipboardPNG(pngData)
+                    }
+                } else {
+                    _ = try? WindowMediaCapture.writeImageToClipboard(image)
+                }
                 self.showToast(OpalL10n.text("app.popout.screenshot_saved"), revealURL: savedURL)
             } catch {
                 self.showToast(OpalL10n.format("app.popout.screenshot_failed_fmt", error.localizedDescription))
@@ -469,6 +482,21 @@ public final class PopoutAppController: Identifiable {
                 self.recordingDurationSeconds = 0
                 self.showToast(OpalL10n.format("app.popout.rec_stop_failed_fmt", error.localizedDescription))
             }
+        }
+    }
+
+    private func stopRecordingIfNeededOnDisconnect() {
+        guard screenRecorder.isRecording else {
+            isRecording = false
+            recordingDurationSeconds = 0
+            return
+        }
+        if screenRecorder.currentMetrics.videoFrameCount > 0 {
+            stopRecording()
+        } else {
+            screenRecorder.cancel()
+            isRecording = false
+            recordingDurationSeconds = 0
         }
     }
 
@@ -550,6 +578,7 @@ public final class PopoutAppController: Identifiable {
             case .connected:
                 sendStandaloneHello()
             case .failed(let message):
+                stopRecordingIfNeededOnDisconnect()
                 audioPlayer.stop()
                 isAuthenticated = false
                 isWaitingForApproval = false
@@ -558,6 +587,7 @@ public final class PopoutAppController: Identifiable {
                 OpalDeskLog.warn("popout", "Standalone window failed pkg=\(appPackage): \(message)")
             case .disconnected:
                 if !isMigratingConnection {
+                    stopRecordingIfNeededOnDisconnect()
                     audioPlayer.stop()
                     isAuthenticated = false
                     isWaitingForApproval = false

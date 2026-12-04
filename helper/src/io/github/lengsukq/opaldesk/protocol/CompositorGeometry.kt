@@ -10,13 +10,18 @@ import kotlin.math.roundToInt
  * Z-order occlusion, anchored context menu placement, and mouse side-button filters.
  */
 object CompositorGeometry {
-    /** Top status bar removed for full-bleed immersive DeX desktop. */
+    /** Default top bar height when Top Menu Bar is disabled (full-bleed immersive DeX desktop). */
     const val TOP_BAR_DP = 0f
+    /** Workstation Top Menu Bar height when enabled globally across all slots. */
+    const val TOP_BAR_ENABLED_DP = 28f
     const val HEADER_HEIGHT_DP = 36f
     const val DOCK_INSET_DP = 70f
     const val MIN_WIN_W_DP = 250f
     const val MIN_WIN_H_DP = 240f
     const val SNAP_TRIGGER_PX = 28
+
+    fun effectiveTopBarDp(topBarVisible: Boolean): Float =
+        if (topBarVisible) TOP_BAR_ENABLED_DP else TOP_BAR_DP
 
     fun dpToPx(dp: Float, density: Float): Int = max(1, (dp * density).roundToInt())
 
@@ -27,10 +32,12 @@ object CompositorGeometry {
         canvasW: Int,
         canvasH: Int,
         density: Float,
+        topBarDp: Float = TOP_BAR_DP,
     ): WindowRect {
         val w = base.width
         val h = base.height
-        val minTop = dpToPx(TOP_BAR_DP, density)
+        val safeTopDp = topBarDp.coerceAtLeast(0f)
+        val minTop = dpToPx(safeTopDp, density)
         val maxTop = max(minTop, canvasH - dpToPx(HEADER_HEIGHT_DP + 24f, density))
         val minVisX = dpToPx(96f, density)
         val nextLeft = (base.left + dx).coerceIn(-w + minVisX, max(0, canvasW - minVisX))
@@ -46,12 +53,14 @@ object CompositorGeometry {
         canvasW: Int,
         canvasH: Int,
         density: Float,
+        topBarDp: Float = TOP_BAR_DP,
     ): WindowRect {
+        val safeTopDp = topBarDp.coerceAtLeast(0f)
         val rawMinW = min(dpToPx(MIN_WIN_W_DP, density), max(220, canvasW - 12))
-        val rawMinH = min(dpToPx(MIN_WIN_H_DP, density), max(220, canvasH - dpToPx(TOP_BAR_DP + 20f, density)))
+        val rawMinH = min(dpToPx(MIN_WIN_H_DP, density), max(220, canvasH - dpToPx(safeTopDp + 20f, density)))
         val minW = max(220, rawMinW and 1.inv())
         val minH = max(220, rawMinH and 1.inv())
-        val minTop = dpToPx(TOP_BAR_DP, density)
+        val minTop = dpToPx(safeTopDp, density)
         val maxBottom = max(minTop + minH, canvasH - dpToPx(12f, density))
 
         var l = base.left
@@ -86,10 +95,18 @@ object CompositorGeometry {
     /**
      * Detects edge/corner snap zones when dragging a window header near desktop borders.
      */
-    fun detectSnapPresentation(pointerX: Int, pointerY: Int, canvasW: Int, canvasH: Int, density: Float): String? {
+    fun detectSnapPresentation(
+        pointerX: Int,
+        pointerY: Int,
+        canvasW: Int,
+        canvasH: Int,
+        density: Float,
+        topBarDp: Float = TOP_BAR_DP,
+    ): String? {
         if (canvasW <= 0 || canvasH <= 0) return null
-        val cornerZone = dpToPx(90f, density)
-        val topTrigger = dpToPx(TOP_BAR_DP + 14f, density)
+        val safeTopDp = topBarDp.coerceAtLeast(0f)
+        val cornerZone = dpToPx(safeTopDp + 90f, density)
+        val topTrigger = dpToPx(safeTopDp + 14f, density)
         val nearLeft = pointerX <= SNAP_TRIGGER_PX
         val nearRight = pointerX >= canvasW - SNAP_TRIGGER_PX
         val nearTop = pointerY <= topTrigger
@@ -114,8 +131,9 @@ object CompositorGeometry {
         canvasH: Int,
         density: Float,
         dockInsetDp: Float = DOCK_INSET_DP,
+        topBarDp: Float = TOP_BAR_DP,
     ): WindowRect {
-        val topInset = dpToPx(TOP_BAR_DP + 4f, density)
+        val topInset = dpToPx(topBarDp.coerceAtLeast(0f) + 4f, density)
         val botInset = dpToPx(dockInsetDp.coerceAtLeast(4f), density)
         val pad = dpToPx(6f, density)
         val wl = pad
@@ -148,10 +166,11 @@ object CompositorGeometry {
         canvasH: Int,
         density: Float,
         dockInsetDp: Float = DOCK_INSET_DP,
+        topBarDp: Float = TOP_BAR_DP,
     ): List<WindowRect> {
         if (windowCount <= 0 || canvasW <= 0 || canvasH <= 0) return emptyList()
         val slots = min(windowCount, layout.maxSlots)
-        val topInset = dpToPx(TOP_BAR_DP + 4f, density)
+        val topInset = dpToPx(topBarDp.coerceAtLeast(0f) + 4f, density)
         val botInset = dpToPx(dockInsetDp.coerceAtLeast(4f), density)
         val pad = dpToPx(6f, density)
         val gap = dpToPx(8f, density)
@@ -352,9 +371,10 @@ object CompositorGeometry {
         canvasW: Int,
         canvasH: Int,
         density: Float,
+        topBarDp: Float = TOP_BAR_DP,
     ): Pair<Int, Int> {
         val margin = dpToPx(10f, density)
-        val topMin = dpToPx(TOP_BAR_DP + 6f, density)
+        val topMin = dpToPx(topBarDp.coerceAtLeast(0f) + 6f, density)
         val cursorPad = dpToPx(4f, density)
         val maxX = max(margin, canvasW - menuW - margin)
         val maxY = max(topMin, canvasH - menuH - margin)

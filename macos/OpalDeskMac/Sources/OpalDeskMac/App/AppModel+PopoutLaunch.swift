@@ -468,6 +468,12 @@ extension AppModel {
             },
             onFilesDropped: { [weak self] urls in
                 self?.handleDroppedFiles(urls)
+            },
+            onWriteClipboardPNG: { [weak self] pngData in
+                _ = self?.clipboardSync.writeLocalPNGSuppressingSync(pngData)
+            },
+            onCommittedText: { [weak self] text in
+                self?.clipboardSync.recordCommittedText(text)
             }
         )
         if case .opened = res {

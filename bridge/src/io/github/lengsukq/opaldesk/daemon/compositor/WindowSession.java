@@ -37,6 +37,7 @@ public final class WindowSession {
     public boolean focused = false;
     public long lastActiveAtMs = 0L;
     public long lastLaunchAtMs = 0L;
+    public long lastResizeAtMs = 0L;
     public long minimizedAtMs = 0L;
     public int emptyDisplayTicks = 0;
     public long emptySinceMs = 0L;
@@ -89,6 +90,16 @@ public final class WindowSession {
         this.contentDpi = contentDpi;
         this.lastActiveAtMs = nowMs;
         this.lastLaunchAtMs = nowMs;
+    }
+
+    /**
+     * Records a live VirtualDisplay resize/profile transition and clears any transient
+     * empty-display ticks accumulated while the display momentarily transitioned through STATE_OFF.
+     */
+    public void markResized(long nowMs) {
+        this.lastResizeAtMs = nowMs;
+        this.emptyDisplayTicks = 0;
+        this.emptySinceMs = 0L;
     }
 
     public boolean matchesApp(String targetPkg, int targetUserId) {

@@ -251,6 +251,7 @@ object BridgeClient {
         ioExec.execute {
             val r = refreshRemoteStatus()
             refreshStatus()
+            refreshDexImeState()
             OpalPeerCastMutex.syncDaemonSendingState(r.connected, r.peerName)
         }
     }
@@ -414,6 +415,12 @@ object BridgeClient {
     @Volatile
     internal var lastAutoResAppliedRemoteDisplayId: Int = -1
 
+    @Volatile
+    internal var remoteCustomResolutionOverriddenDisplayId: Int = -1
+
+    @Volatile
+    internal var externalNative1To1ActiveDisplayId: Int = -1
+
     // ---- Remote Cast & Companion Sync Facade (BridgeClientRemoteCast.kt) ----
     fun refreshRemoteStatus(): RemoteStreamStatus = refreshRemoteStatusImpl()
 
@@ -512,6 +519,28 @@ object BridgeClient {
         profile: io.github.lengsukq.opaldesk.prefs.WorkspaceProfileConfig,
         onDone: (() -> Unit)? = null,
     ) = syncProfileToDaemonAsyncImpl(profile, onDone)
+
+    fun switchProfileSlotAndApplyDisplayAsync(
+        ctx: Context?,
+        slotId: Int,
+        onDone: ((io.github.lengsukq.opaldesk.prefs.WorkspaceProfileConfig) -> Unit)? = null,
+    ) = switchProfileSlotAndApplyDisplayAsyncImpl(ctx, slotId, onDone)
+
+    fun applySlotResolutionForCurrentOutput(
+        slot: io.github.lengsukq.opaldesk.prefs.WorkspaceProfileConfig,
+        ext: BridgeService.ExternalDisplayInfo?,
+        remote: RemoteStreamStatus,
+        previousNative1To1Active: Boolean = false,
+        restoreNativeIfUnset: Boolean = false,
+        reason: String = "slot_sync",
+    ) = applySlotResolutionForCurrentOutputImpl(
+        slot = slot,
+        ext = ext,
+        remote = remote,
+        previousNative1To1Active = previousNative1To1Active,
+        restoreNativeIfUnset = restoreNativeIfUnset,
+        reason = reason,
+    )
 
     fun pullDaemonWindowBoundsSync() = pullDaemonWindowBoundsSyncImpl()
     fun pullDaemonWindowBoundsAsync(onDone: (() -> Unit)? = null) = pullDaemonWindowBoundsAsyncImpl(onDone)
@@ -622,9 +651,13 @@ object BridgeClient {
         xs: FloatArray,
         ys: FloatArray,
         pressures: FloatArray,
+        motionFlags: Int = 0,
+        touchMajors: FloatArray? = null,
+        touchMinors: FloatArray? = null,
     ) = injectWindowMotionOnewayImpl(
         windowId, action, downTime, eventTime, source, buttonState, actionButton,
         hScroll, vScroll, pointerIds, toolTypes, xs, ys, pressures,
+        motionFlags, touchMajors, touchMinors,
     )
 
     fun injectWindowKeyAsync(
@@ -646,8 +679,8 @@ object BridgeClient {
         canvasW: Int = -1,
         canvasH: Int = -1,
         canvasDpi: Int = -1,
-        dockInsetDp: Int = -1,
-    ) = updateCompositorConfigAsyncImpl(inputBackendMode, maxVdCount, canvasW, canvasH, canvasDpi, dockInsetDp)
+        dockInsetDp: Int = -1, topBarInsetDp: Int = -1,
+    ) = updateCompositorConfigAsyncImpl(inputBackendMode, maxVdCount, canvasW, canvasH, canvasDpi, dockInsetDp, topBarInsetDp)
 
     fun closeAllWindowsAsync(removeTasks: Boolean) = closeAllWindowsAsyncImpl(removeTasks)
 

@@ -18,6 +18,7 @@ import io.github.lengsukq.opaldesk.daemon.DisplayGeometryUtil;
 import io.github.lengsukq.opaldesk.daemon.input.ImmsDumpInspector;
 import io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol;
 
+import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -224,6 +225,9 @@ public final class AndroidServices {
 
     public boolean isHostScreenOff() { return displayPowerHelper.isHostScreenOff(); }
     public boolean setPrimaryPhysicalDisplayPower(boolean screenOn) { return displayPowerHelper.setPrimaryPhysicalDisplayPower(screenOn); }
+    public void setHostScreenPowerChangeListener(java.util.function.Consumer<Boolean> listener) {
+        displayPowerHelper.setHostScreenPowerChangeListener(listener);
+    }
     public boolean setExternalDisplayMode(int displayId, int width, int height, float fps) {
         return setExternalDisplayMode(displayId, width, height, fps, BridgeProtocol.EXTERNAL_SCALING_SMART_AUTO);
     }
@@ -240,11 +244,31 @@ public final class AndroidServices {
     public boolean clearForcedExternalDisplaySize(int displayId) { return displayPowerHelper.clearForcedExternalDisplaySize(displayId); }
     public void clearAllForcedExternalDisplaySizes() { displayPowerHelper.clearAllForcedExternalDisplaySizes(); }
 
+    public void configureCrashRecoveryBackups(File audioBackupFile, File extDisplayBackupFile) {
+        configureCrashRecoveryBackups(audioBackupFile, extDisplayBackupFile, null);
+    }
+
+    public void configureCrashRecoveryBackups(
+            File audioBackupFile, File extDisplayBackupFile, File blackoutBackupFile) {
+        audioRouteHelper.setBackupFile(audioBackupFile);
+        displayPowerHelper.setOverrideBackupFile(extDisplayBackupFile);
+        displayPowerHelper.setBlackoutBackupFile(blackoutBackupFile);
+    }
+
+    public int recoverExternalDisplayOverridesFromPreviousCrash() {
+        return displayPowerHelper.recoverExternalDisplayOverridesFromPreviousCrash();
+    }
+
+    public boolean recoverHostBlackoutFromPreviousCrash() {
+        return displayPowerHelper.recoverHostBlackoutFromPreviousCrash();
+    }
+
     // ---- Host audio output route delegates ----
 
     public boolean setForcePhoneSpeaker(boolean enabled) { return audioRouteHelper.setForcePhoneSpeaker(enabled); }
     public boolean reapplyForcePhoneSpeakerIfEnabled() { return audioRouteHelper.reapplyIfEnabled(); }
     public boolean isForcePhoneSpeakerActive() { return audioRouteHelper.isForcePhoneSpeakerActive(); }
+    public boolean recoverHostAudioRouteFromPreviousCrash() { return audioRouteHelper.recoverFromPreviousCrashIfNeeded(); }
     public void restoreHostAudioRouteOnShutdown() { audioRouteHelper.restoreDefaultOnShutdown(); }
 
     // ---- Activity launch & provider delegates ----

@@ -195,83 +195,6 @@ struct WindowMediaCaptureTests {
         return (csdData.isEmpty ? nil : csdData, frameData, isKeyframe)
     }
 
-    private static func makePCM16AudioFormatDescription(sampleRate: Double = 48_000, channels: UInt32 = 2) throws -> CMAudioFormatDescription {
-        var asbd = AudioStreamBasicDescription(
-            mSampleRate: sampleRate,
-            mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
-            mBytesPerPacket: 2 * channels,
-            mFramesPerPacket: 1,
-            mBytesPerFrame: 2 * channels,
-            mChannelsPerFrame: channels,
-            mBitsPerChannel: 16,
-            mReserved: 0
-        )
-        var formatDesc: CMAudioFormatDescription?
-        let status = CMAudioFormatDescriptionCreate(
-            allocator: kCFAllocatorDefault,
-            asbd: &asbd,
-            layoutSize: 0,
-            layout: nil,
-            magicCookieSize: 0,
-            magicCookie: nil,
-            extensions: nil,
-            formatDescriptionOut: &formatDesc
-        )
-        guard status == noErr, let formatDesc else {
-            throw WindowMediaCaptureError.assetWriterFailed("CMAudioFormatDescriptionCreate failed: \(status)")
-        }
-        return formatDesc
-    }
-
-    private static func makeSilentPCMAudioSampleBuffer(
-        formatDesc: CMAudioFormatDescription,
-        frameCount: Int = 1024,
-        ptsUs: Int64,
-        sampleRate: Int32 = 48_000
-    ) throws -> CMSampleBuffer {
-        let byteCount = frameCount * 4 // 2ch * 16-bit
-        var blockBuffer: CMBlockBuffer?
-        let allocStatus = CMBlockBufferCreateWithMemoryBlock(
-            allocator: kCFAllocatorDefault,
-            memoryBlock: nil,
-            blockLength: byteCount,
-            blockAllocator: kCFAllocatorDefault,
-            customBlockSource: nil,
-            offsetToData: 0,
-            dataLength: byteCount,
-            flags: 0,
-            blockBufferOut: &blockBuffer
-        )
-        guard allocStatus == kCMBlockBufferNoErr, let blockBuffer else {
-            throw WindowMediaCaptureError.assetWriterFailed("Audio CMBlockBuffer allocation failed")
-        }
-        CMBlockBufferFillDataBytes(with: 0, blockBuffer: blockBuffer, offsetIntoDestination: 0, dataLength: byteCount)
-
-        var timing = CMSampleTimingInfo(
-            duration: CMTime(value: 1, timescale: sampleRate),
-            presentationTimeStamp: CMTime(value: ptsUs, timescale: 1_000_000),
-            decodeTimeStamp: .invalid
-        )
-        var sampleSize = 4
-        var sampleBuffer: CMSampleBuffer?
-        let status = CMSampleBufferCreateReady(
-            allocator: kCFAllocatorDefault,
-            dataBuffer: blockBuffer,
-            formatDescription: formatDesc,
-            sampleCount: frameCount,
-            sampleTimingEntryCount: 1,
-            sampleTimingArray: &timing,
-            sampleSizeEntryCount: 1,
-            sampleSizeArray: &sampleSize,
-            sampleBufferOut: &sampleBuffer
-        )
-        guard status == noErr, let sampleBuffer else {
-            throw WindowMediaCaptureError.assetWriterFailed("Audio CMSampleBufferCreateReady failed: \(status)")
-        }
-        return sampleBuffer
-    }
-
     private static func waitUntil(timeoutSeconds: Double = 2.0, _ predicate: @escaping @Sendable () -> Bool) async -> Bool {
         let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(timeoutSeconds * 1_000_000_000)
         while DispatchTime.now().uptimeNanoseconds < deadline {
@@ -503,7 +426,6 @@ struct WindowMediaCaptureTests {
         let result = try await recorder.stop()
         #expect(result.url == outputURL)
         #expect(result.videoFrameCount == 5)
-        #expect(result.audioSampleCount == 0)
         #expect(result.durationSeconds >= 0.19)
         #expect(result.fileSizeBytes > 0)
         #expect(recorder.isRecording == false)
@@ -521,8 +443,8 @@ struct WindowMediaCaptureTests {
         #expect(CMTimeGetSeconds(assetDuration) > 0.15)
     }
 
-    @Test("WindowScreenRecorder writes optional audio track alongside passthrough video into MP4")
-    func recordingWithOptionalAudioTrack() async throws {
+    @Test("WindowScreenRecorder defers cancel cleanly when stop() is already finalizing")
+    func cancelDuringFinishingDoesNotRaceAssetWriter() async throws {
         let clip = try Self.encodeSolidColorH264Clip(
             width: 320,
             height: 240,
@@ -547,18 +469,16 @@ struct WindowMediaCaptureTests {
         ))
         try? await Task.sleep(nanoseconds: 30_000_000)
 
-        let audioFormat = try Self.makePCM16AudioFormatDescription(sampleRate: 48_000, channels: 2)
         let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("opaldesk-av-rec-test-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("opaldesk-cancel-finish-test-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let recorder = WindowScreenRecorder()
         let outURL = try recorder.start(
             renderer: renderer,
             directory: tempDir,
-            prefix: "OpalAV",
-            format: .mp4,
-            audioFormatHint: audioFormat
+            prefix: "OpalCancelFinish",
+            format: .mp4
         )
 
         let baseUs: Int64 = 10_000_000
@@ -568,31 +488,27 @@ struct WindowMediaCaptureTests {
                 flags: frame.isKeyframe ? [.keyframe] : [],
                 timestampUs: baseUs + Int64(idx) * 50_000
             )
+            try? await Task.sleep(nanoseconds: 5_000_000)
         }
-        let started = await Self.waitUntil { recorder.currentMetrics.state == .recording }
+        let started = await Self.waitUntil { recorder.currentMetrics.videoFrameCount == 3 }
         #expect(started == true)
 
-        // Append 4 audio buffers (~85ms) aligned to the recording timeline.
-        for i in 0..<4 {
-            let audioBuf = try Self.makeSilentPCMAudioSampleBuffer(
-                formatDesc: audioFormat,
-                frameCount: 1024,
-                ptsUs: baseUs + Int64(i) * 21_333
-            )
-            recorder.appendAudioSampleBuffer(audioBuf)
+        // Start stop() and immediately race cancel() against it; must either complete cleanly or throw recordingCancelled,
+        // never crash AVAssetWriter, and always return to .idle.
+        let stopTask = Task { try await recorder.stop() }
+        recorder.cancel()
+
+        do {
+            _ = try await stopTask.value
+        } catch let error as WindowMediaCaptureError {
+            #expect(error == .recordingCancelled || error == .notRecording)
+            let cleaned = await Self.waitUntil { !FileManager.default.fileExists(atPath: outURL.path) }
+            #expect(cleaned == true)
         }
-        let audioWritten = await Self.waitUntil { recorder.currentMetrics.audioSampleCount == 4 }
-        #expect(audioWritten == true)
 
-        let result = try await recorder.stop()
-        #expect(result.videoFrameCount == 3)
-        #expect(result.audioSampleCount == 4)
-
-        let asset = AVURLAsset(url: outURL)
-        let vTracks = try await asset.loadTracks(withMediaType: .video)
-        let aTracks = try await asset.loadTracks(withMediaType: .audio)
-        #expect(vTracks.count == 1)
-        #expect(aTracks.count == 1)
+        let idle = await Self.waitUntil { recorder.currentMetrics.state == .idle }
+        #expect(idle == true)
+        #expect(recorder.isRecording == false)
     }
 
     @Test("WindowScreenRecorder enforces lifecycle errors and cancel cleanup")

@@ -70,6 +70,7 @@ public struct PopoutConnectionContext: Sendable, Equatable {
     public let targetFPS: Int
     public let bitrateKbps: Int
     public let mapCommandToCtrl: Bool
+    public let hideLocalCursor: Bool
     public let audioEnabled: Bool
     public let enableEdgeNavigationGestures: Bool
 
@@ -82,6 +83,7 @@ public struct PopoutConnectionContext: Sendable, Equatable {
         targetFPS: Int,
         bitrateKbps: Int,
         mapCommandToCtrl: Bool,
+        hideLocalCursor: Bool = false,
         audioEnabled: Bool = true,
         enableEdgeNavigationGestures: Bool = true
     ) {
@@ -93,6 +95,7 @@ public struct PopoutConnectionContext: Sendable, Equatable {
         self.targetFPS = targetFPS
         self.bitrateKbps = bitrateKbps
         self.mapCommandToCtrl = mapCommandToCtrl
+        self.hideLocalCursor = hideLocalCursor
         self.audioEnabled = audioEnabled
         self.enableEdgeNavigationGestures = enableEdgeNavigationGestures
     }
@@ -122,72 +125,5 @@ public struct ApkInstallerContext: Identifiable, Sendable, Equatable {
         self.preloadedInfo = preloadedInfo
         self.remoteFilePath = remoteFilePath
         self.targetWindow = targetWindow
-    }
-}
-
-/// Mutually exclusive DeX floating panels anchored above the taskbar.
-public enum DeXOverlayPanel: Equatable, Sendable {
-    case none
-    case appDrawer
-    case quickSettings
-    case layoutPicker
-}
-
-/// High-level DeX desktop window layout modes presented in the Snap Layout picker.
-public enum DeXWindowMode: Equatable, Sendable {
-    case maximized
-    case centeredPhone
-    case tiling(OpalCastTilingTopology)
-}
-
-extension OpalCastTilingTopology {
-    public var slotCount: Int {
-        switch self {
-        case .split2H, .split2V: return 2
-        case .split3Master, .split3Cols: return 3
-        case .grid2x2: return 4
-        case .exit: return 0
-        }
-    }
-
-    public var systemImage: String {
-        switch self {
-        case .split2H: return "rectangle.split.2x1"
-        case .split2V: return "rectangle.split.1x2"
-        case .split3Master: return "rectangle.split.2x2"
-        case .split3Cols: return "rectangle.split.3x1"
-        case .grid2x2: return "square.grid.2x2"
-        case .exit: return "rectangle"
-        }
-    }
-
-    public func slotDisplayName(for index: Int) -> String {
-        switch self {
-        case .split2H:
-            return index == 0 ? OpalL10n.text("layout.slot.left") : OpalL10n.text("layout.slot.right")
-        case .split2V:
-            return index == 0 ? OpalL10n.text("layout.slot.top") : OpalL10n.text("layout.slot.bottom")
-        case .split3Master:
-            switch index {
-            case 0: return OpalL10n.text("layout.slot.left_main")
-            case 1: return OpalL10n.text("layout.slot.top_right")
-            default: return OpalL10n.text("layout.slot.bottom_right")
-            }
-        case .split3Cols:
-            switch index {
-            case 0: return OpalL10n.text("layout.slot.col_left")
-            case 1: return OpalL10n.text("layout.slot.col_mid")
-            default: return OpalL10n.text("layout.slot.col_right")
-            }
-        case .grid2x2:
-            switch index {
-            case 0: return OpalL10n.text("layout.slot.top_left")
-            case 1: return OpalL10n.text("layout.slot.top_right")
-            case 2: return OpalL10n.text("layout.slot.bottom_left")
-            default: return OpalL10n.text("layout.slot.bottom_right")
-            }
-        case .exit:
-            return OpalL10n.format("layout.slot.window_fmt", index + 1)
-        }
     }
 }

@@ -16,7 +16,7 @@ public final class FinderServicesProvider: NSObject {
     private let onPlainTextReceived: PlainTextReceivedHandler?
 
     public init(
-        temporaryDirectory: URL = FileManager.default.temporaryDirectory,
+        temporaryDirectory: URL = PasteboardFileExtractor.defaultFinderServicesTempDirectory,
         onFilesReceived: @escaping FilesReceivedHandler,
         onApkPackageReceived: ApkPackageReceivedHandler? = nil,
         onPlainTextReceived: PlainTextReceivedHandler? = nil

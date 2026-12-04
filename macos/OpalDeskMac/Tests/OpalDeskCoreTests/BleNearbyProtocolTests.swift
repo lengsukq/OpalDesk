@@ -232,4 +232,62 @@ struct BleNearbyProtocolTests {
         #expect(scanner.discoveredDevices.isEmpty)
         #expect(updates.withLock { $0.last?.isEmpty } == true)
     }
+
+    @Test("BleNearbyScanner throttles duplicate beacons with tiny RSSI jitter while emitting material changes immediately")
+    func scannerThrottlesDuplicateAdvertisements() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("opaldesk-ble-throttle-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let trustStore = TrustStore(storageURL: tempDir.appendingPathComponent("trust.json"))
+        let trustedFp = "aabbccdd11223344" + String(repeating: "ee", count: 24)
+        try trustStore.upsert(TrustedDevice(
+            id: "dev-ble-throttle",
+            deviceName: "Pixel 9 Pro",
+            certFingerprint: trustedFp,
+            authToken: "secret_token"
+        ))
+
+        let clock = OSAllocatedUnfairLock<Date>(initialState: Date(timeIntervalSince1970: 1_764_300_000))
+        let updateCount = OSAllocatedUnfairLock<Int>(initialState: 0)
+        let scanner = BleNearbyScanner(
+            trustStore: trustStore,
+            staleIntervalSeconds: 20.0,
+            snapshotThrottleIntervalSeconds: 1.0,
+            nowProvider: { clock.withLock { $0 } },
+            onDevicesChanged: { _ in updateCount.withLock { $0 += 1 } }
+        )
+
+        let baseMfg = BleNearbyProtocol.encodeManufacturerData(
+            BleAdvertisementPayload(flags: [.lanShareActive], fingerprintPrefix: trustedFp, wifiPort: 19878, batteryPercent: 80)
+        )
+
+        // Initial discovery emits immediately.
+        _ = scanner.ingestAdvertisement(peripheralId: "P1", manufacturerData: baseMfg, rssi: -50)
+        #expect(updateCount.withLock { $0 } == 1)
+
+        // Duplicate beacon 100ms later with 2 dBm jitter is suppressed from UI emission (lastSeenAt still refreshed).
+        clock.withLock { $0 = $0.addingTimeInterval(0.1) }
+        _ = scanner.ingestAdvertisement(peripheralId: "P1", manufacturerData: baseMfg, rssi: -52)
+        #expect(updateCount.withLock { $0 } == 1)
+
+        // Material battery change emits immediately even within throttle window.
+        clock.withLock { $0 = $0.addingTimeInterval(0.1) }
+        let batteryChangedMfg = BleNearbyProtocol.encodeManufacturerData(
+            BleAdvertisementPayload(flags: [.lanShareActive], fingerprintPrefix: trustedFp, wifiPort: 19878, batteryPercent: 79)
+        )
+        _ = scanner.ingestAdvertisement(peripheralId: "P1", manufacturerData: batteryChangedMfg, rssi: -52)
+        #expect(updateCount.withLock { $0 } == 2)
+
+        // Large RSSI delta (>= 6 dBm) emits immediately.
+        clock.withLock { $0 = $0.addingTimeInterval(0.1) }
+        _ = scanner.ingestAdvertisement(peripheralId: "P1", manufacturerData: batteryChangedMfg, rssi: -60)
+        #expect(updateCount.withLock { $0 } == 3)
+
+        // After throttle interval elapses (>= 1.0s), identical beacon emits again.
+        clock.withLock { $0 = $0.addingTimeInterval(1.1) }
+        _ = scanner.ingestAdvertisement(peripheralId: "P1", manufacturerData: batteryChangedMfg, rssi: -60)
+        #expect(updateCount.withLock { $0 } == 4)
+    }
 }

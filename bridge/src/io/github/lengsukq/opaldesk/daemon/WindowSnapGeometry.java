@@ -168,13 +168,20 @@ public final class WindowSnapGeometry {
     }
 
     public static IntRect computeWorkArea(int canvasW, int canvasH, int canvasDpi) {
-        return computeWorkArea(canvasW, canvasH, canvasDpi, DisplayGeometryUtil.DOCK_RESERVED_BOTTOM_DP);
+        return computeWorkArea(
+                canvasW, canvasH, canvasDpi, DisplayGeometryUtil.DOCK_RESERVED_BOTTOM_DP, DisplayGeometryUtil.TOP_BAR_HEIGHT_DP);
     }
 
     public static IntRect computeWorkArea(int canvasW, int canvasH, int canvasDpi, int dockInsetDp) {
+        return computeWorkArea(canvasW, canvasH, canvasDpi, dockInsetDp, DisplayGeometryUtil.TOP_BAR_HEIGHT_DP);
+    }
+
+    public static IntRect computeWorkArea(
+            int canvasW, int canvasH, int canvasDpi, int dockInsetDp, int topBarInsetDp) {
         int w = Math.max(360, canvasW);
         int h = Math.max(360, canvasH);
-        int topInset = DisplayGeometryUtil.dpToPx(DisplayGeometryUtil.TOP_BAR_HEIGHT_DP + 4, canvasDpi);
+        int safeTopDp = Math.max(0, topBarInsetDp);
+        int topInset = DisplayGeometryUtil.dpToPx(safeTopDp + 4, canvasDpi);
         int effectiveBottomDp = (dockInsetDp <= 0) ? 4 : dockInsetDp;
         int bottomInset = DisplayGeometryUtil.dpToPx(effectiveBottomDp, canvasDpi);
         int padX = DisplayGeometryUtil.dpToPx(6, canvasDpi);
@@ -185,12 +192,20 @@ public final class WindowSnapGeometry {
     public static IntRect computeInitialWindowFrame(
             WindowProfile profile, int cascadeIndex, int canvasW, int canvasH, int canvasDpi) {
         return computeInitialWindowFrame(
-                profile, cascadeIndex, canvasW, canvasH, canvasDpi, DisplayGeometryUtil.DOCK_RESERVED_BOTTOM_DP);
+                profile, cascadeIndex, canvasW, canvasH, canvasDpi,
+                DisplayGeometryUtil.DOCK_RESERVED_BOTTOM_DP, DisplayGeometryUtil.TOP_BAR_HEIGHT_DP);
     }
 
     public static IntRect computeInitialWindowFrame(
             WindowProfile profile, int cascadeIndex, int canvasW, int canvasH, int canvasDpi, int dockInsetDp) {
-        IntRect work = computeWorkArea(canvasW, canvasH, canvasDpi, dockInsetDp);
+        return computeInitialWindowFrame(
+                profile, cascadeIndex, canvasW, canvasH, canvasDpi, dockInsetDp, DisplayGeometryUtil.TOP_BAR_HEIGHT_DP);
+    }
+
+    public static IntRect computeInitialWindowFrame(
+            WindowProfile profile, int cascadeIndex, int canvasW, int canvasH, int canvasDpi,
+            int dockInsetDp, int topBarInsetDp) {
+        IntRect work = computeWorkArea(canvasW, canvasH, canvasDpi, dockInsetDp, topBarInsetDp);
         int workW = work.width();
         int workH = work.height();
         boolean portraitCanvas = workH > workW;
@@ -237,16 +252,21 @@ public final class WindowSnapGeometry {
 
         int left = baseLeft + (portraitCanvas ? 0 : step * offsetStepPx);
         int top = baseTop + step * offsetStepPx;
-        return clampWindowFrame(new IntRect(left, top, left + targetW, top + targetH), canvasW, canvasH, canvasDpi);
+        return clampWindowFrame(
+                new IntRect(left, top, left + targetW, top + targetH), canvasW, canvasH, canvasDpi, topBarInsetDp);
     }
 
     public static IntRect clampWindowFrame(IntRect raw, int canvasW, int canvasH, int canvasDpi) {
+        return clampWindowFrame(raw, canvasW, canvasH, canvasDpi, DisplayGeometryUtil.TOP_BAR_HEIGHT_DP);
+    }
+
+    public static IntRect clampWindowFrame(IntRect raw, int canvasW, int canvasH, int canvasDpi, int topBarInsetDp) {
+        int safeTopDp = Math.max(0, topBarInsetDp);
+        int minTop = DisplayGeometryUtil.dpToPx(safeTopDp, canvasDpi);
         int w = DisplayGeometryUtil.alignEven(raw.width(), DisplayGeometryUtil.MIN_WINDOW_EDGE_PX,
                 Math.max(DisplayGeometryUtil.MIN_WINDOW_EDGE_PX, canvasW));
         int h = DisplayGeometryUtil.alignEven(raw.height(), DisplayGeometryUtil.MIN_WINDOW_EDGE_PX,
-                Math.max(DisplayGeometryUtil.MIN_WINDOW_EDGE_PX,
-                        canvasH - DisplayGeometryUtil.dpToPx(DisplayGeometryUtil.TOP_BAR_HEIGHT_DP, canvasDpi)));
-        int minTop = DisplayGeometryUtil.dpToPx(DisplayGeometryUtil.TOP_BAR_HEIGHT_DP, canvasDpi);
+                Math.max(DisplayGeometryUtil.MIN_WINDOW_EDGE_PX, canvasH - minTop));
         int maxTop = Math.max(minTop, canvasH - DisplayGeometryUtil.dpToPx(DisplayGeometryUtil.WINDOW_CHROME_HEADER_DP + 24, canvasDpi));
         int minVisX = DisplayGeometryUtil.dpToPx(96, canvasDpi);
         int minLeft = -w + minVisX;
@@ -259,16 +279,23 @@ public final class WindowSnapGeometry {
 
     public static IntRect computeSnapFrame(String presentation, int canvasW, int canvasH, int canvasDpi) {
         return computeSnapFrame(
-                presentation, canvasW, canvasH, canvasDpi, DisplayGeometryUtil.DOCK_RESERVED_BOTTOM_DP);
+                presentation, canvasW, canvasH, canvasDpi,
+                DisplayGeometryUtil.DOCK_RESERVED_BOTTOM_DP, DisplayGeometryUtil.TOP_BAR_HEIGHT_DP);
     }
 
     public static IntRect computeSnapFrame(String presentation, int canvasW, int canvasH, int canvasDpi, int dockInsetDp) {
+        return computeSnapFrame(
+                presentation, canvasW, canvasH, canvasDpi, dockInsetDp, DisplayGeometryUtil.TOP_BAR_HEIGHT_DP);
+    }
+
+    public static IntRect computeSnapFrame(
+            String presentation, int canvasW, int canvasH, int canvasDpi, int dockInsetDp, int topBarInsetDp) {
         if (BridgeProtocol.PRES_FULLSCREEN.equals(presentation)) {
             int w = DisplayGeometryUtil.alignEven(Math.max(360, canvasW), 360, DisplayGeometryUtil.MAX_WINDOW_EDGE_PX);
             int h = DisplayGeometryUtil.alignEven(Math.max(360, canvasH), 360, DisplayGeometryUtil.MAX_WINDOW_EDGE_PX);
             return new IntRect(0, 0, w, h);
         }
-        IntRect work = computeWorkArea(canvasW, canvasH, canvasDpi, dockInsetDp);
+        IntRect work = computeWorkArea(canvasW, canvasH, canvasDpi, dockInsetDp, topBarInsetDp);
         int gap = DisplayGeometryUtil.dpToPx(DisplayGeometryUtil.SNAP_GAP_DP, canvasDpi);
         int midX = work.left + work.width() / 2;
         int midY = work.top + work.height() / 2;

@@ -151,6 +151,11 @@ public final class RemoteStreamSink implements DisplaySink {
         return DisplayGeometryUtil.selectPreferredProfileLevel(mime, profiles, levels);
     }
 
+    public static int resolveEncoderLevelForStream(
+            String mime, int maxSupportedLevel, int width, int height, float fps) {
+        return RemoteVideoEncoderConfig.resolveLevelForStream(mime, maxSupportedLevel, width, height, fps);
+    }
+
     /**
      * Starts or reconfigures the hardware encoder and returns the active input {@link Surface}.
      */
@@ -238,6 +243,11 @@ public final class RemoteStreamSink implements DisplaySink {
             }
         }
 
+        if (oldSession != null) {
+            // Silence oldSession's drain thread before starting nextSession so stale frames from
+            // the old encoder can never interleave after nextSession's VIDEO_CONFIG during surface swap.
+            oldSession.running = false;
+        }
         this.targetBitrateKbps = clampedTarget;
         this.currentBitrateKbps = clampedTarget;
         this.session = nextSession;
@@ -593,7 +603,7 @@ public final class RemoteStreamSink implements DisplaySink {
                                     frameFlags |= OpalCastProtocol.FLAG_VIDEO_CONFIG_INLINE;
                                 }
                             }
-                            if (listener != null && s.running) {
+                            if (listener != null && s.running && this.session == s) {
                                 listener.onVideoFrame(data, frameLen, frameFlags, ptsUs, framePool::release);
                             } else {
                                 framePool.release(data);
@@ -640,7 +650,7 @@ public final class RemoteStreamSink implements DisplaySink {
     }
 
     private void emitVideoConfig(EncoderSession s, byte[] csd, long ptsUs) {
-        if (listener == null || !s.running) return;
+        if (listener == null || !s.running || this.session != s) return;
         OpalCastProtocol.VideoConfig cfg = new OpalCastProtocol.VideoConfig(
                 s.codecId,
                 s.width,

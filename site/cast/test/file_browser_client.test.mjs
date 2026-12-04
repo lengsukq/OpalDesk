@@ -152,4 +152,79 @@ test('direct-open threshold policy defaults to 10 MB, respects overrides, and gu
   assert.equal(shouldDirectOpenEntry({ name: 'pkg.apk', isDir: false, size: 1024 }, 100), false);
   assert.equal(shouldDirectOpenEntry({ name: 'script.ps1', isDir: false, size: 512 }, 100), false);
   assert.equal(shouldDirectOpenEntry({ name: 'setup.exe', isDir: false, size: 2048 }, 100), false);
+  assert.equal(shouldDirectOpenEntry({ name: 'evil.lnk', isDir: false, size: 512 }, 100), false);
+  assert.equal(shouldDirectOpenEntry({ name: 'site.url', isDir: false, size: 512 }, 100), false);
+  assert.equal(shouldDirectOpenEntry({ name: 'driver.inf', isDir: false, size: 512 }, 100), false);
+  assert.equal(shouldDirectOpenEntry({ name: 'console.msc', isDir: false, size: 512 }, 100), false);
+  assert.equal(shouldDirectOpenEntry({ name: 'payload.jar', isDir: false, size: 512 }, 100), false);
+});
+
+test('OpalFileBrowserClient streams uploads via file.slice and handles send failures/resets without unhandled rejections', async () => {
+  const sent = [];
+  let failOnSecondFrame = false;
+  const client = new OpalFileBrowserClient({
+    sendFrame: (type, flags, payload) => {
+      sent.push({ type, flags, payload });
+      if (failOnSecondFrame && sent.length >= 2) return false;
+      return true;
+    },
+    timeoutMs: 1000,
+  });
+
+  // Streaming upload uses file.slice() and never calls whole-file arrayBuffer()
+  let sliceCalls = 0;
+  let wholeArrayBufferCalled = false;
+  const rawBytes = new Uint8Array(600 * 1024);
+  rawBytes.fill(0x41);
+  const streamingFile = {
+    name: 'large.bin',
+    size: rawBytes.byteLength,
+    slice(start, end) {
+      sliceCalls += 1;
+      const sub = rawBytes.subarray(start, end);
+      return {
+        async arrayBuffer() {
+          return sub.buffer.slice(sub.byteOffset, sub.byteOffset + sub.byteLength);
+        },
+      };
+    },
+    async arrayBuffer() {
+      wholeArrayBufferCalled = true;
+      return rawBytes.buffer;
+    },
+  };
+
+  const uploadPromise = client.uploadFile(streamingFile);
+  // Wait briefly for async slices to transmit, then emit FILE_TRANSFER_ACK
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(sliceCalls >= 3, `expected >= 3 slice calls, got ${sliceCalls}`);
+  assert.equal(wholeArrayBufferCalled, false);
+  const firstPayload = sent[0].payload;
+  const transferId = new DataView(firstPayload.buffer, firstPayload.byteOffset, firstPayload.byteLength).getInt32(0, false);
+  const ackBuf = new Uint8Array(5 + 10);
+  const av = new DataView(ackBuf.buffer);
+  av.setInt32(0, transferId, false);
+  av.setUint8(4, 0);
+  ackBuf.set(te.encode('/sdcard/ok'), 5);
+  client.handleFrame({ type: 0x13, payload: ackBuf });
+  const ackRes = await uploadPromise;
+  assert.equal(ackRes.remotePath, '/sdcard/ok');
+
+  // Mid-upload send failure rejects promptly (does not hang for 60s)
+  sent.length = 0;
+  failOnSecondFrame = true;
+  await assert.rejects(() => client.uploadFile(streamingFile), /连接已中断/);
+  assert.equal(client.activeUploads.size, 0);
+
+  // Pull failure (ok: false) cleans up activePulls cleanly without unhandled rejection
+  failOnSecondFrame = false;
+  sent.length = 0;
+  const failingPull = client.pullFile('/sdcard/missing.txt');
+  const pullReq = JSON.parse(td.decode(sent[0].payload));
+  client.handleFrame({
+    type: TYPE_FILE_OP_RESPONSE,
+    payload: te.encode(JSON.stringify({ requestId: pullReq.requestId, op: 'pull', ok: false, error: 'not found' })),
+  });
+  await assert.rejects(() => failingPull, /not found/);
+  assert.equal(client.activePulls.size, 0);
 });

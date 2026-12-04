@@ -140,20 +140,20 @@ struct OpalCastFrameTests {
         }
     }
 
-    @Test("IME_REQUEST 0x16 from Android decodes instead of aborting the session")
-    func imeRequestFrameDecodes() throws {
+    @Test("Legacy IME_REQUEST 0x16 from older peers is skipped cleanly without aborting the session")
+    func legacyImeRequestFrameIsSkippedCleanly() throws {
         let payload = Data(#"{"show":true,"inputType":1}"#.utf8)
         var wire = Data([0x4F, 0x50, 0x44, 0x31, 0x16, 0x00])
         var lenBE = UInt32(payload.count).bigEndian
         withUnsafeBytes(of: &lenBE) { wire.append(contentsOf: $0) }
         wire.append(Data(repeating: 0, count: 8))
         wire.append(payload)
+        wire.append(try OpalCastFrame.ping(77).encode())
 
-        var decoder = OpalCastStreamDecoder()
+        var decoder = OpalCastStreamDecoder(skipUnknownFrameTypes: true)
         decoder.append(wire)
         let frames = try decoder.decodeAvailableFrames()
-        #expect(frames.map(\.type) == [.imeRequest])
-        #expect(frames.first?.payload == payload)
+        #expect(frames.map(\.type) == [.ping])
     }
 
     @Test("Mic config/state/frame 0x2C/0x17/0x2D roundtrip cleanly")

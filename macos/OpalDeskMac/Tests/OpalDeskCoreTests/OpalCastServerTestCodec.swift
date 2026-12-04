@@ -407,38 +407,26 @@ extension FileTransferChunkPayload {
 extension WindowActionPayload {
     private struct WireDTO: Decodable {
         let action: WindowActionKind
-        let enabled: Bool?
-        let defaultWidthDp: Int?
         let pkg: String?
         let cls: String?
-        let widthPct: Int?
-        let remember: Bool?
         let mode: String?
         let slot: Int?
         let taskId: Int?
-        let topology: String?
-        let pkgs: [String]?
-        let ratios: [Int]?
         let backend: String?
+        let userId: Int?
     }
 
     static func decode(from data: Data) throws -> WindowActionPayload {
         let dto = try OpalCastJSONCodec.decode(WireDTO.self, from: data, context: "WINDOW_ACTION")
         return WindowActionPayload(
             action: dto.action,
-            enabled: dto.enabled,
-            defaultWidthDp: dto.defaultWidthDp,
             pkg: dto.pkg,
             cls: dto.cls,
-            widthPct: dto.widthPct,
-            remember: dto.remember,
             mode: dto.mode,
             slot: dto.slot,
             taskId: dto.taskId,
-            topology: dto.topology,
-            pkgs: dto.pkgs,
-            ratios: dto.ratios,
-            backend: dto.backend
+            backend: dto.backend,
+            userId: dto.userId
         )
     }
 }

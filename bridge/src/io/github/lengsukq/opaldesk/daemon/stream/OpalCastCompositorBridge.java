@@ -4,10 +4,13 @@ import android.hardware.display.VirtualDisplay;
 import android.os.Build;
 import android.view.Display;
 
+import io.github.lengsukq.opaldesk.daemon.BridgeBuildConfig;
 import io.github.lengsukq.opaldesk.daemon.DaemonConfig;
 import io.github.lengsukq.opaldesk.daemon.DisplayGeometryUtil;
 import io.github.lengsukq.opaldesk.daemon.compositor.CompositorEngine;
+import io.github.lengsukq.opaldesk.daemon.compositor.WindowSession;
 import io.github.lengsukq.opaldesk.daemon.input.ExternalMouseRouter;
+import io.github.lengsukq.opaldesk.daemon.input.ImeDisplayPolicyResolver;
 import io.github.lengsukq.opaldesk.daemon.input.InputBindingEngine;
 import io.github.lengsukq.opaldesk.daemon.input.MouseRoutingPolicy;
 import io.github.lengsukq.opaldesk.daemon.input.PerDisplayInputRouter;
@@ -24,12 +27,18 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 /**
@@ -67,6 +76,7 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
         public final String usbTetherIp;
         public final String usbTetherInterface;
         public final int tlsBindScope;
+        public final String standalonePackagesCsv;
 
         public RemoteStatusSnapshot(
                 boolean connected, int sinkType, String peerName,
@@ -76,7 +86,7 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
                 int desktopDisplayId) {
             this(connected, sinkType, peerName, width, height, fpsX100, bitrateKbps,
                     wifiEnabled, wifiPort, certFingerprint, activeSessionPermanent,
-                    trustedCount, lanIp, desktopDisplayId, "", "", BridgeProtocol.TLS_BIND_SCOPE_ALL);
+                    trustedCount, lanIp, desktopDisplayId, "", "", BridgeProtocol.TLS_BIND_SCOPE_ALL, "");
         }
 
         public RemoteStatusSnapshot(
@@ -86,6 +96,19 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
                 boolean activeSessionPermanent, int trustedCount, String lanIp,
                 int desktopDisplayId, String usbTetherIp, String usbTetherInterface,
                 int tlsBindScope) {
+            this(connected, sinkType, peerName, width, height, fpsX100, bitrateKbps,
+                    wifiEnabled, wifiPort, certFingerprint, activeSessionPermanent,
+                    trustedCount, lanIp, desktopDisplayId, usbTetherIp, usbTetherInterface,
+                    tlsBindScope, "");
+        }
+
+        public RemoteStatusSnapshot(
+                boolean connected, int sinkType, String peerName,
+                int width, int height, int fpsX100, int bitrateKbps,
+                boolean wifiEnabled, int wifiPort, String certFingerprint,
+                boolean activeSessionPermanent, int trustedCount, String lanIp,
+                int desktopDisplayId, String usbTetherIp, String usbTetherInterface,
+                int tlsBindScope, String standalonePackagesCsv) {
             this.connected = connected;
             this.sinkType = sinkType;
             this.peerName = peerName != null ? peerName : "";
@@ -105,6 +128,25 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
             this.tlsBindScope = (tlsBindScope == BridgeProtocol.TLS_BIND_SCOPE_USB_TETHER_ONLY)
                     ? BridgeProtocol.TLS_BIND_SCOPE_USB_TETHER_ONLY
                     : BridgeProtocol.TLS_BIND_SCOPE_ALL;
+            this.standalonePackagesCsv = standalonePackagesCsv != null ? standalonePackagesCsv : "";
+        }
+    }
+
+    static final class HeldKeyTarget {
+        final int keyCode;
+        final int windowId;
+        final int displayId;
+        final String uniqueId;
+        final int width;
+        final int height;
+
+        HeldKeyTarget(int keyCode, int windowId, int displayId, String uniqueId, int width, int height) {
+            this.keyCode = keyCode;
+            this.windowId = windowId;
+            this.displayId = displayId;
+            this.uniqueId = uniqueId != null ? uniqueId : "";
+            this.width = width;
+            this.height = height;
         }
     }
 
@@ -118,6 +160,8 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
         final int appUserId;
         final String clientPlatform;
         final Object lock = new Object();
+        final Object mediaTransitionLock = new Object();
+        final Object inputStateLock = new Object();
 
         volatile int width = 1920;
         volatile int height = 1080;
@@ -149,9 +193,21 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
         volatile long mouseDownTimeMs = 0L;
         volatile long touchDownTimeMs = 0L;
         volatile int mouseButtons = 0;
+        volatile float lastMouseX = 0f;
+        volatile float lastMouseY = 0f;
+        volatile int mouseTargetDisplayId = -1;
+        volatile String mouseTargetUniqueId = "";
+        volatile int mouseTargetWidth = 0;
+        volatile int mouseTargetHeight = 0;
+        volatile int touchTargetDisplayId = -1;
+        volatile String touchTargetUniqueId = "";
+        volatile int touchTargetWidth = 0;
+        volatile int touchTargetHeight = 0;
+        final Map<Integer, HeldKeyTarget> heldKeys = new LinkedHashMap<>();
+        final Map<Integer, float[]> activeTouchPointers = new LinkedHashMap<>();
         volatile int lastKeyMetaState = 0;
-        volatile int lastImeShowSeq = -1;
-        volatile long imeProbeGen = 0L;
+        final AtomicInteger lastImeShowSeq = new AtomicInteger(-1);
+        final AtomicLong imeProbeGen = new AtomicLong(0L);
         volatile String lastPushedFullscreenTitle = "";
         volatile boolean audioRequested = false;
         volatile boolean closed = false;
@@ -176,7 +232,9 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
         int inputTargetHeight() { return isMirror() ? Math.max(2, mirrorSourceHeight) : Math.max(2, height); }
     }
 
-    public interface DirectImeTextCommitter { boolean tryCommitText(String text); }
+    public interface DirectImeTextCommitter {
+        boolean tryCommitText(String text, int expectedDisplayId, String expectedPkg, boolean rejectSelfPackage);
+    }
     public interface NotificationActionConsumer { void accept(String op, String key, String replyText, int actionIndex); }
     public interface MediaActionConsumer { void accept(String op, long positionMs); }
     public interface CallActionConsumer { boolean dispatch(String op, String number, String smsText); }
@@ -203,11 +261,18 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
         t.setDaemon(true);
         return t;
     });
+    private final ExecutorService textAndClipboardWorker = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "OpalCastTextClip");
+        t.setDaemon(true);
+        return t;
+    });
 
     private final RemoteFileManager fileManager = new RemoteFileManager();
     private final RemoteApkInstaller apkInstaller = new RemoteApkInstaller();
     private final CompanionNotificationRelay notificationRelay;
     private final CompanionCallRelay callRelay;
+    private final Object sessionLifecycleLock = new Object();
+    private final Set<Integer> activeTransportSessionIds = new HashSet<>();
     private final Map<Integer, ActiveRemoteSession> sessions = new ConcurrentHashMap<>();
     private volatile byte[] lastMediaStatePayload = null;
     private volatile int desktopSessionId = -1;
@@ -221,6 +286,7 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
     private final OpalCastInputAdapter inputAdapter;
 
     private volatile Runnable remoteStateChangeListener;
+    private volatile Runnable syncRemoteImeCallback;
     private volatile DirectImeTextCommitter directImeCommitter;
     private volatile NotificationActionConsumer notificationActionConsumer;
     private volatile MediaActionConsumer mediaActionConsumer;
@@ -267,13 +333,37 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
         });
         this.wifiCoordinator = new OpalCastWifiUpgradeCoordinator(
                 config, trustStore, server, new HotspotController(), sessions,
-                () -> desktopSessionId, this::getActiveDesktopDisplayId, this::notifyRemoteStateChanged);
+                () -> desktopSessionId, this::getActiveDesktopDisplayId,
+                this::getActiveStandalonePackagesCsv, this::notifyRemoteStateChanged);
         this.sessionHandler = new OpalCastStandaloneSessionHandler(
                 services, config, compositor, displayDriver, inputRouter, mouseRouter,
                 server, mediaDevices, sessions, () -> desktopSessionId,
                 () -> localHostTextFieldFocused, this::isBridgeImeActive,
                 new OpalCastStandaloneSessionHandler.SessionCallbacks() {
-                    @Override public void onDesktopSessionAssigned(int sid) { desktopSessionId = sid; }
+                    @Override public boolean isSessionStillAlive(int sid) {
+                        synchronized (sessionLifecycleLock) {
+                            return activeTransportSessionIds.contains(sid);
+                        }
+                    }
+                    @Override public boolean commitSessionIfAlive(int sid, ActiveRemoteSession session) {
+                        synchronized (sessionLifecycleLock) {
+                            if (!activeTransportSessionIds.contains(sid)) {
+                                if (session != null) session.closed = true;
+                                return false;
+                            }
+                            sessions.put(sid, session);
+                            if (!session.standalone && !session.companion) {
+                                desktopSessionId = sid;
+                            }
+                            return true;
+                        }
+                    }
+                    @Override public void onSyncRemoteImeImmediate() {
+                        Runnable cb = syncRemoteImeCallback;
+                        if (cb != null) {
+                            try { cb.run(); } catch (RuntimeException ignored) {}
+                        }
+                    }
                     @Override public void onRegisterMirrorListener() { displayModeCoordinator.registerMirrorDisplayListener(); }
                     @Override public void onUnregisterMirrorListener() { displayModeCoordinator.unregisterMirrorDisplayListener(); }
                     @Override public void onRefreshHostTopApp() { refreshHostTopAppIfChanged(); }
@@ -299,11 +389,14 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
         this.inputAdapter = new OpalCastInputAdapter(
                 services, compositor, displayDriver, inputRouter, inputBindingEngine, server, mediaDevices, sessions,
                 () -> desktopSessionId, () -> localHostTextFieldFocused, this::isBridgeImeActive,
-                worker, this::pushDeviceState, displayModeCoordinator::switchDesktopDisplayMode,
+                worker, this::pushDeviceState, this::notifyRemoteStateChanged,
+                displayModeCoordinator::switchDesktopDisplayMode,
                 actionId -> {
                     InputActionConsumer consumer = this.inputActionConsumer;
                     return consumer != null && consumer.dispatch(actionId);
                 });
+        this.displayModeCoordinator.setReleaseHeldInputConsumer(
+                s -> inputAdapter.releaseSessionHeldInput(s, false));
         if (this.inputRouter != null) {
             this.inputRouter.setInjectStatusListener(newStatus -> worker.execute(() -> {
                 for (ActiveRemoteSession s : new ArrayList<>(sessions.values())) {
@@ -315,6 +408,8 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
     }
 
     public void setLocalHostTextFieldFocused(boolean focused) { this.localHostTextFieldFocused = focused; }
+
+    public void setSyncRemoteImeCallback(Runnable callback) { this.syncRemoteImeCallback = callback; }
 
     public void setPairingEventConsumer(Consumer<String> consumer) {
         if (consumer == null) {
@@ -423,13 +518,29 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
 
     public void shutdown() {
         displayModeCoordinator.unregisterMirrorDisplayListener();
+        inputAdapter.shutdown();
+        wifiCoordinator.shutdown();
+        textAndClipboardWorker.shutdownNow();
         mediaDevices.shutdown();
         if (mouseRouter != null) mouseRouter.releaseToLocal();
-        for (ActiveRemoteSession s : new ArrayList<>(sessions.values())) {
-            sessionHandler.closeSessionResources(s);
+        List<ActiveRemoteSession> openSessions;
+        synchronized (sessionLifecycleLock) {
+            activeTransportSessionIds.clear();
+            openSessions = new ArrayList<>(sessions.values());
+            sessions.clear();
+            desktopSessionId = -1;
+            localHostTextFieldFocused = false;
+            for (ActiveRemoteSession s : openSessions) {
+                if (s != null) s.closed = true;
+            }
         }
-        sessions.clear();
-        desktopSessionId = -1;
+        for (ActiveRemoteSession s : openSessions) {
+            if (s != null) {
+                inputAdapter.releaseSessionHeldInput(s, true);
+                sessionHandler.closeSessionResources(s);
+            }
+        }
+        inputBindingEngine.clearActiveHeldState();
         server.shutdown();
     }
 
@@ -444,6 +555,21 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
     }
 
     public void disconnectActiveClient() { server.disconnectActiveClient("user_requested"); }
+
+    public void disconnectDesktopSession(String reason) {
+        int sid = desktopSessionId;
+        if (sid > 0) {
+            server.disconnectSession(sid, (reason != null && !reason.isEmpty()) ? reason : "desktop_teardown");
+        }
+    }
+
+    public void onHostScreenPowerChanged() {
+        for (ActiveRemoteSession s : new ArrayList<>(sessions.values())) {
+            if (s != null && !s.closed && !s.companion) {
+                pushDeviceState(s);
+            }
+        }
+    }
 
     public boolean reconfigureActiveDesktop(int reqW, int reqH, float reqFps) {
         return displayModeCoordinator.reconfigureActiveDesktop(reqW, reqH, reqFps);
@@ -462,15 +588,53 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
         return false;
     }
 
+    /**
+     * Returns whether any active session should route text input through {@code OpalDeskImeService}.
+     * Non-blackout Mirror sessions leave the phone's own IME intact on Display 0; enabling blackout
+     * routes Mirror typing through the bridge IME cleanly.
+     */
+    public boolean hasAnyRemoteImeRoutedSession() {
+        boolean hostScreenOff = (services != null && services.isHostScreenOff());
+        for (ActiveRemoteSession s : sessions.values()) {
+            if (s == null || s.closed || s.companion) continue;
+            if (s.standalone || !s.isMirror() || hostScreenOff) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public Set<String> getActiveStandalonePackages() {
+        Set<String> pkgs = new LinkedHashSet<>();
+        for (ActiveRemoteSession s : sessions.values()) {
+            if (s != null && !s.closed && s.standalone && s.appPackage != null && !s.appPackage.isEmpty()) {
+                pkgs.add(s.appPackage);
+            }
+        }
+        return pkgs;
+    }
+
+    String getActiveStandalonePackagesCsv() {
+        Set<String> pkgs = getActiveStandalonePackages();
+        if (pkgs.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (String pkg : pkgs) {
+            if (sb.length() > 0) sb.append(',');
+            sb.append(pkg);
+        }
+        return sb.toString();
+    }
+
     public void syncRemoteDisplayImePolicies() {
         if (services == null || config == null) return;
         int mode = config.getDexImeDisplayMode();
         boolean muteHost = config.isMuteHostImeOnCast();
         boolean bridgeImeActive = isBridgeImeActive();
+        boolean lockedSystemIme = ImeDisplayPolicyResolver.hasLockedSystemIme(config);
         for (ActiveRemoteSession s : new ArrayList<>(sessions.values())) {
             if (s == null || s.closed || s.companion || s.isMirror() || s.displayId <= 0) continue;
-            int policy = MouseRoutingPolicy.resolveRemoteOuterDisplayImePolicy(
-                    mode, muteHost, s.vdTrusted, bridgeImeActive);
+            int policy = ImeDisplayPolicyResolver.resolveRemoteOuterDisplayImePolicy(
+                    mode, muteHost, s.vdTrusted, bridgeImeActive, lockedSystemIme);
             boolean ok = services.setDisplayImePolicy(s.displayId, policy);
             System.out.println("OPALDESK_REMOTE_VD_IME_POLICY sid=" + s.sessionId
                     + " displayId=" + s.displayId + " policy=" + policy
@@ -549,21 +713,45 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
     @Override
     public void onSessionConnected(
             int sessionId, int sinkType, String clientId, String clientName, OpalCastProtocol.HelloMsg hello) {
+        synchronized (sessionLifecycleLock) {
+            activeTransportSessionIds.add(sessionId);
+        }
+        if (hello == null || !hello.isCompanion()) {
+            wifiCoordinator.onSessionConnected();
+        }
         worker.execute(() -> sessionHandler.setupSession(sessionId, sinkType, hello));
     }
 
     @Override
     public void onSessionDisconnected(int sessionId, int sinkType, String sessionRole, String reason) {
-        ActiveRemoteSession s = sessions.remove(sessionId);
+        ActiveRemoteSession s;
+        boolean wasDesktop;
+        boolean noSessionsRemain;
+        synchronized (sessionLifecycleLock) {
+            activeTransportSessionIds.remove(sessionId);
+            s = sessions.remove(sessionId);
+            wasDesktop = (sessionId == desktopSessionId);
+            if (wasDesktop) {
+                desktopSessionId = -1;
+                localHostTextFieldFocused = false;
+            }
+            if (s != null) {
+                s.closed = true;
+            }
+            noSessionsRemain = sessions.isEmpty();
+        }
         boolean wasCompanion = (s != null && s.companion)
                 || OpalCastProtocol.SESSION_ROLE_COMPANION.equalsIgnoreCase(sessionRole);
+        if (s != null) {
+            inputAdapter.releaseSessionHeldInput(s, noSessionsRemain || wasDesktop);
+        }
         mediaDevices.onSessionDisconnected(sessionId);
-        if (sessionId == desktopSessionId) {
-            desktopSessionId = -1;
-            localHostTextFieldFocused = false;
+        if (wasDesktop) {
             displayModeCoordinator.unregisterMirrorDisplayListener();
             if (mouseRouter != null) mouseRouter.releaseToLocal();
-            if (services.isHostScreenOff()) services.setPrimaryPhysicalDisplayPower(true);
+            if (services != null && services.isHostScreenOff()) {
+                services.setPrimaryPhysicalDisplayPower(true);
+            }
         }
         if (s != null) {
             sessionHandler.closeSessionResources(s);
@@ -575,11 +763,14 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
                 });
             }
         }
-        if (sessions.isEmpty()) {
+        if (noSessionsRemain) {
             inputBindingEngine.clearActiveHeldState();
         }
-        if (!hasAnyActiveSession() && services != null && services.isHostScreenOff()) {
-            services.setPrimaryPhysicalDisplayPower(true);
+        if (!hasAnyActiveSession()) {
+            if (services != null && services.isHostScreenOff()) {
+                services.setPrimaryPhysicalDisplayPower(true);
+            }
+            wifiCoordinator.onAllSessionsDisconnected();
         }
         if (!wasCompanion) notifyRemoteStateChanged();
     }
@@ -614,20 +805,48 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
 
     @Override
     public void onTextEvent(int sessionId, OpalCastProtocol.TextEventMsg msg) {
-        ActiveRemoteSession s = sessions.get(sessionId);
-        if (s == null || msg == null || s.clipboard == null) return;
-        if (!s.companion && msg.mode == OpalCastProtocol.TEXT_MODE_COMMIT_PASTE
-                && msg.text != null && !msg.text.isEmpty()) {
-            DirectImeTextCommitter committer = this.directImeCommitter;
-            if (committer != null && committer.tryCommitText(msg.text)) return;
+        if (msg == null) return;
+        textAndClipboardWorker.execute(() -> {
+            ActiveRemoteSession s = sessions.get(sessionId);
+            if (s == null || s.closed || s.clipboard == null) return;
+            if (!s.companion && msg.mode == OpalCastProtocol.TEXT_MODE_COMMIT_PASTE
+                    && msg.text != null && !msg.text.isEmpty()
+                    && tryDirectImeCommitForSession(s, msg.text)) {
+                return;
+            }
+            s.clipboard.handleText(msg);
+        });
+    }
+
+    private boolean tryDirectImeCommitForSession(ActiveRemoteSession s, String text) {
+        DirectImeTextCommitter committer = this.directImeCommitter;
+        if (committer == null) return false;
+        if (s.standalone) {
+            return s.displayId > 0 && committer.tryCommitText(text, s.displayId, s.appPackage, true);
         }
-        s.clipboard.handleText(msg);
+        if (s.isMirror()) {
+            if (services == null || !services.isHostScreenOff()) return false;
+            return committer.tryCommitText(text, Display.DEFAULT_DISPLAY, "", false);
+        }
+        if (localHostTextFieldFocused) {
+            return committer.tryCommitText(text, s.displayId, BridgeBuildConfig.HELPER_PACKAGE, false);
+        }
+        WindowSession focused = (compositor != null) ? compositor.getFocusedLiveWindow() : null;
+        if (focused != null && focused.isLive() && focused.displayId > 0) {
+            return committer.tryCommitText(text, focused.displayId, focused.pkg, true);
+        }
+        return s.displayId > 0 && committer.tryCommitText(text, s.displayId, "", false);
     }
 
     @Override
     public void onImageClipboardEvent(int sessionId, OpalCastProtocol.ImageClipboardEventMsg msg) {
-        ActiveRemoteSession s = sessions.get(sessionId);
-        if (s != null && msg != null && s.clipboard != null) s.clipboard.handleImageClipboard(msg);
+        if (msg == null) return;
+        textAndClipboardWorker.execute(() -> {
+            ActiveRemoteSession s = sessions.get(sessionId);
+            if (s != null && !s.closed && s.clipboard != null) {
+                s.clipboard.handleImageClipboard(msg);
+            }
+        });
     }
 
     @Override

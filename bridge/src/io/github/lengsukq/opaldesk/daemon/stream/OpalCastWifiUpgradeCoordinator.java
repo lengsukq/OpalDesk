@@ -8,13 +8,21 @@ import io.github.lengsukq.opaldesk.daemon.sink.DisplaySink;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.function.IntSupplier;
+import java.util.function.Supplier;
 
 /**
- * Coordinates Wi-Fi TLS listener configuration, BLE Instant Hotspot HMAC trigger,
+ * Coordinates Wi-Fi TLS listener configuration, BLE Instant Hotspot HMAC trigger
+ * (with automatic temporary bind-scope / listener revert on timeout or disconnect),
  * pairing/trust-store queries, and remote status snapshot construction.
  */
 final class OpalCastWifiUpgradeCoordinator {
+    static final long BLE_UPGRADE_CONNECT_TIMEOUT_MS = 90_000L;
+
     private final DaemonConfig config;
     private final TrustStoreManager trustStore;
     private final RemoteStreamServer server;
@@ -22,7 +30,20 @@ final class OpalCastWifiUpgradeCoordinator {
     private final Map<Integer, OpalCastCompositorBridge.ActiveRemoteSession> sessions;
     private final IntSupplier desktopSessionIdSupplier;
     private final IntSupplier activeDesktopDisplayIdSupplier;
+    private final Supplier<String> standalonePackagesCsvSupplier;
     private final Runnable notifyRemoteStateChanged;
+
+    private final Object upgradeLock = new Object();
+    private final ScheduledExecutorService revertScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "OpalCastBleWifiRevert");
+        t.setDaemon(true);
+        return t;
+    });
+    private boolean bleTemporaryUpgradeActive = false;
+    private boolean prevWifiEnabled = false;
+    private int prevWifiPort = RemoteStreamServer.DEFAULT_WIFI_PORT;
+    private int prevWifiBindScope = BridgeProtocol.TLS_BIND_SCOPE_ALL;
+    private ScheduledFuture<?> pendingRevertFuture;
 
     OpalCastWifiUpgradeCoordinator(
             DaemonConfig config,
@@ -32,6 +53,7 @@ final class OpalCastWifiUpgradeCoordinator {
             Map<Integer, OpalCastCompositorBridge.ActiveRemoteSession> sessions,
             IntSupplier desktopSessionIdSupplier,
             IntSupplier activeDesktopDisplayIdSupplier,
+            Supplier<String> standalonePackagesCsvSupplier,
             Runnable notifyRemoteStateChanged) {
         this.config = config;
         this.trustStore = trustStore;
@@ -40,7 +62,9 @@ final class OpalCastWifiUpgradeCoordinator {
         this.sessions = sessions;
         this.desktopSessionIdSupplier = desktopSessionIdSupplier;
         this.activeDesktopDisplayIdSupplier = activeDesktopDisplayIdSupplier;
-        this.notifyRemoteStateChanged = notifyRemoteStateChanged;
+        this.standalonePackagesCsvSupplier = standalonePackagesCsvSupplier != null
+                ? standalonePackagesCsvSupplier : () -> "";
+        this.notifyRemoteStateChanged = notifyRemoteStateChanged != null ? notifyRemoteStateChanged : () -> {};
     }
 
     String triggerHotspotForBleClient(String clientId, String nonceHex, String hmacHex) {
@@ -52,12 +76,30 @@ final class OpalCastWifiUpgradeCoordinator {
                     + TrustStoreManager.sanitizeClientId(clientId));
             return HotspotController.HotspotResult.unauthorized(targetPort).toJson();
         }
-        if (!server.isWifiEnabled() || server.getWifiBindScope() != BridgeProtocol.TLS_BIND_SCOPE_ALL) {
-            RemoteStreamServer.WifiConfigStatus st = server.configureWifi(
-                    true, targetPort, BridgeProtocol.TLS_BIND_SCOPE_ALL);
-            if (st != null && st.port > 0) {
-                targetPort = st.port;
+        boolean temporarilyUpgraded = false;
+        synchronized (upgradeLock) {
+            boolean wasEnabled = server.isWifiEnabled();
+            int oldPort = server.getWifiPort() > 0 ? server.getWifiPort() : RemoteStreamServer.DEFAULT_WIFI_PORT;
+            int oldScope = server.getWifiBindScope();
+            if (!wasEnabled || oldScope != BridgeProtocol.TLS_BIND_SCOPE_ALL) {
+                if (!bleTemporaryUpgradeActive) {
+                    prevWifiEnabled = wasEnabled;
+                    prevWifiPort = oldPort;
+                    prevWifiBindScope = oldScope;
+                }
+                RemoteStreamServer.WifiConfigStatus st = server.configureWifi(
+                        true, targetPort, BridgeProtocol.TLS_BIND_SCOPE_ALL);
+                if (st != null && st.port > 0) {
+                    targetPort = st.port;
+                }
+                bleTemporaryUpgradeActive = true;
+                temporarilyUpgraded = true;
+                scheduleConnectTimeoutRevertLocked();
+            } else if (bleTemporaryUpgradeActive) {
+                scheduleConnectTimeoutRevertLocked();
             }
+        }
+        if (temporarilyUpgraded) {
             notifyRemoteStateChanged.run();
         }
         HotspotController.HotspotResult res = hotspotController.triggerHotspot(targetPort);
@@ -67,6 +109,67 @@ final class OpalCastWifiUpgradeCoordinator {
                 + " gw=" + res.gatewayIp
                 + " port=" + res.port);
         return res.toJson();
+    }
+
+    void onSessionConnected() {
+        synchronized (upgradeLock) {
+            cancelPendingRevertLocked();
+        }
+    }
+
+    void onAllSessionsDisconnected() {
+        revertTemporaryBleWifiUpgradeIfActive("all_sessions_disconnected");
+    }
+
+    void shutdown() {
+        synchronized (upgradeLock) {
+            cancelPendingRevertLocked();
+            bleTemporaryUpgradeActive = false;
+        }
+        revertScheduler.shutdownNow();
+    }
+
+    private void scheduleConnectTimeoutRevertLocked() {
+        cancelPendingRevertLocked();
+        try {
+            pendingRevertFuture = revertScheduler.schedule(
+                    () -> revertTemporaryBleWifiUpgradeIfActive("connect_timeout"),
+                    BLE_UPGRADE_CONNECT_TIMEOUT_MS,
+                    TimeUnit.MILLISECONDS);
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    private void cancelPendingRevertLocked() {
+        if (pendingRevertFuture != null) {
+            pendingRevertFuture.cancel(false);
+            pendingRevertFuture = null;
+        }
+    }
+
+    private void revertTemporaryBleWifiUpgradeIfActive(String reason) {
+        boolean shouldRevert;
+        boolean targetEnable;
+        int targetPort;
+        int targetScope;
+        synchronized (upgradeLock) {
+            cancelPendingRevertLocked();
+            if (!bleTemporaryUpgradeActive) return;
+            if ("connect_timeout".equals(reason) && server.hasActiveSession()) {
+                return;
+            }
+            bleTemporaryUpgradeActive = false;
+            shouldRevert = true;
+            targetEnable = prevWifiEnabled;
+            targetPort = prevWifiPort;
+            targetScope = prevWifiBindScope;
+        }
+        if (shouldRevert) {
+            System.out.println("OPALDESK_BLE_WIFI_REVERT reason=" + reason
+                    + " enable=" + targetEnable + " port=" + targetPort + " scope=" + targetScope);
+            server.configureWifi(targetEnable, targetPort, targetScope);
+            notifyRemoteStateChanged.run();
+        }
     }
 
     OpalCastCompositorBridge.RemoteStatusSnapshot getStatusSnapshot() {
@@ -92,6 +195,7 @@ final class OpalCastWifiUpgradeCoordinator {
         String lanIp = NetworkInterfaceClassifier.selectBestLanIp(nicSnapshots);
         NetworkInterfaceClassifier.Endpoint usbEp =
                 NetworkInterfaceClassifier.selectUsbTetherEndpoint(nicSnapshots);
+        String standaloneCsv = standalonePackagesCsvSupplier.get();
         return new OpalCastCompositorBridge.RemoteStatusSnapshot(
                 active,
                 active ? server.getActiveSinkType() : DisplaySink.SINK_NONE,
@@ -106,10 +210,15 @@ final class OpalCastWifiUpgradeCoordinator {
                 activeDesktopDisplayIdSupplier.getAsInt(),
                 usbEp.ipv4,
                 usbEp.interfaceName,
-                server.getWifiBindScope());
+                server.getWifiBindScope(),
+                standaloneCsv != null ? standaloneCsv : "");
     }
 
     RemoteStreamServer.WifiConfigStatus configureWifi(boolean enable, int port, int bindScope) {
+        synchronized (upgradeLock) {
+            cancelPendingRevertLocked();
+            bleTemporaryUpgradeActive = false;
+        }
         return server.configureWifi(enable, port > 0 ? port : RemoteStreamServer.DEFAULT_WIFI_PORT, bindScope);
     }
 

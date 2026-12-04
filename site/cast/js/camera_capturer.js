@@ -31,6 +31,7 @@ export class OpalCameraCapturer {
     this.timer = null;
     this.encoding = false;
     this.facing = 'front';
+    this.generation = 0;
   }
 
   async start(facing = this.facing) {
@@ -45,9 +46,24 @@ export class OpalCameraCapturer {
       return false;
     }
 
+    const gen = ++this.generation;
     const facingMode = normFacing === 'back' ? 'environment' : 'user';
+    let stream = null;
+    let video = null;
+
+    const disposeLocal = () => {
+      if (video) {
+        try { video.pause(); } catch {}
+        video.srcObject = null;
+      }
+      if (stream) {
+        for (const track of stream.getTracks()) {
+          try { track.stop(); } catch {}
+        }
+      }
+    };
+
     try {
-      let stream;
       try {
         stream = await navigator.mediaDevices.getUserMedia({
           video: {
@@ -59,6 +75,7 @@ export class OpalCameraCapturer {
           audio: false,
         });
       } catch {
+        if (gen !== this.generation) return false;
         stream = await navigator.mediaDevices.getUserMedia({
           video: {
             width: { ideal: this.width },
@@ -69,11 +86,21 @@ export class OpalCameraCapturer {
         });
       }
 
-      const video = document.createElement('video');
+      if (gen !== this.generation) {
+        disposeLocal();
+        return false;
+      }
+
+      video = document.createElement('video');
       video.srcObject = stream;
       video.muted = true;
       video.playsInline = true;
       await video.play();
+
+      if (gen !== this.generation) {
+        disposeLocal();
+        return false;
+      }
 
       const canvas = document.createElement('canvas');
       canvas.width = this.width;
@@ -91,11 +118,14 @@ export class OpalCameraCapturer {
       this.timer = setInterval(() => this.captureFrame(), intervalMs);
       return true;
     } catch (err) {
-      this.stop();
-      const msg = err?.name === 'NotAllowedError'
-        ? '摄像头权限被拒绝，请在浏览器地址栏允许摄像头访问'
-        : `无法启动摄像头：${err?.message || err}`;
-      this.onError?.(msg);
+      disposeLocal();
+      if (gen === this.generation) {
+        this.stop();
+        const msg = err?.name === 'NotAllowedError'
+          ? '摄像头权限被拒绝，请在浏览器地址栏允许摄像头访问'
+          : `无法启动摄像头：${err?.message || err}`;
+        this.onError?.(msg);
+      }
       return false;
     }
   }
@@ -127,6 +157,7 @@ export class OpalCameraCapturer {
   }
 
   stop() {
+    this.generation += 1;
     this.running = false;
     this.encoding = false;
     if (this.timer) {

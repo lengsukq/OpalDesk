@@ -288,10 +288,24 @@ private struct OpalDeskCommands: Commands {
 
     var body: some Commands {
         let _ = model.preferences.appLanguage
+        let _ = model.popoutManager.focusedControllerId
+        let activePopout = model.popoutManager.activeKeyController
+        let activeIsAuthenticated = activePopout?.isAuthenticated ?? model.isAuthenticated
+        let activeHasFrame = (activePopout?.videoMetrics.totalFramesDecoded ?? model.videoMetrics.totalFramesDecoded) > 0
+        let activeIsRecording = activePopout?.isRecording ?? model.isMainWindowRecording
+        let activeRecordingDuration = activePopout?.formattedRecordingDuration ?? model.formattedRecordingDuration
+        let activeIsAudioMuted = activePopout?.isAudioMuted ?? model.isAudioMuted
+
         CommandMenu(OpalL10n.text("menu.cast_controls")) {
-            Button(OpalL10n.text("menu.back")) { model.sendAndroidBack() }
-                .keyboardShortcut("[", modifiers: [.command])
-                .disabled(!model.isAuthenticated)
+            Button(OpalL10n.text("menu.back")) {
+                if let popout = model.popoutManager.activeKeyController {
+                    popout.sendAndroidBack()
+                } else {
+                    model.sendAndroidBack()
+                }
+            }
+            .keyboardShortcut("[", modifiers: [.command])
+            .disabled(!activeIsAuthenticated)
 
             Button(OpalL10n.text("menu.home")) { model.sendAndroidHome() }
                 .keyboardShortcut("h", modifiers: [.command, .shift])
@@ -302,15 +316,25 @@ private struct OpalDeskCommands: Commands {
 
             Divider()
 
-            Button(OpalL10n.text("menu.screenshot")) { model.captureMainWindowScreenshot() }
-                .keyboardShortcut("s", modifiers: [.command, .shift])
-                .disabled(!model.isAuthenticated || model.videoMetrics.totalFramesDecoded == 0)
+            Button(OpalL10n.text("menu.screenshot")) {
+                if let popout = model.popoutManager.activeKeyController {
+                    popout.captureScreenshot()
+                } else {
+                    model.captureMainWindowScreenshot()
+                }
+            }
+            .keyboardShortcut("s", modifiers: [.command, .shift])
+            .disabled(!activeIsAuthenticated || !activeHasFrame)
 
-            Button(model.isMainWindowRecording ? OpalL10n.format("menu.stop_recording_fmt", model.formattedRecordingDuration) : OpalL10n.text("menu.start_recording")) {
-                model.toggleMainWindowRecording()
+            Button(activeIsRecording ? OpalL10n.format("menu.stop_recording_fmt", activeRecordingDuration) : OpalL10n.text("menu.start_recording")) {
+                if let popout = model.popoutManager.activeKeyController {
+                    popout.toggleRecording()
+                } else {
+                    model.toggleMainWindowRecording()
+                }
             }
             .keyboardShortcut("v", modifiers: [.command, .shift])
-            .disabled(!model.isAuthenticated || (!model.isMainWindowRecording && model.videoMetrics.totalFramesDecoded == 0))
+            .disabled(!activeIsAuthenticated || (!activeIsRecording && !activeHasFrame))
 
             Divider()
 
@@ -339,8 +363,14 @@ private struct OpalDeskCommands: Commands {
 
             Divider()
 
-            Button(OpalL10n.text("menu.reload_dpi")) { model.reloadCurrentAppDPI() }
-                .disabled(!model.isAuthenticated || model.deviceState.topAppPackage.isEmpty)
+            Button(OpalL10n.text("menu.reload_dpi")) {
+                if let popout = model.popoutManager.activeKeyController {
+                    popout.reloadAppDPI()
+                } else {
+                    model.reloadCurrentAppDPI()
+                }
+            }
+            .disabled(activePopout != nil ? !activeIsAuthenticated : (!model.isAuthenticated || model.deviceState.topAppPackage.isEmpty))
 
             Divider()
 
@@ -348,9 +378,21 @@ private struct OpalDeskCommands: Commands {
                 .keyboardShortcut("b", modifiers: [.command, .shift])
                 .disabled(!model.isAuthenticated)
 
-            Button(model.isAudioMuted ? OpalL10n.text("menu.unmute") : OpalL10n.text("menu.mute")) { model.toggleAudio() }
-                .keyboardShortcut("m", modifiers: [.command, .shift])
-                .disabled(!model.isAuthenticated)
+            Button(model.isWindowFullscreen ? OpalL10n.text("menu.exit_fullscreen") : OpalL10n.text("menu.enter_fullscreen")) {
+                model.toggleMainWindowFullscreen()
+            }
+            .keyboardShortcut("f", modifiers: [.command, .control])
+            .disabled(!model.isShowingDisplayCanvas)
+
+            Button(activeIsAudioMuted ? OpalL10n.text("menu.unmute") : OpalL10n.text("menu.mute")) {
+                if let popout = model.popoutManager.activeKeyController {
+                    popout.toggleAudioMute()
+                } else {
+                    model.toggleAudio()
+                }
+            }
+            .keyboardShortcut("m", modifiers: [.command, .shift])
+            .disabled(!activeIsAuthenticated)
 
             Button(OpalL10n.text("menu.toggle_mode")) { model.toggleDisplayMode() }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
@@ -360,14 +402,26 @@ private struct OpalDeskCommands: Commands {
                 .keyboardShortcut("r", modifiers: [.command, .shift])
                 .disabled(!model.isAuthenticated)
 
-            Button(OpalL10n.text("menu.request_idr")) { model.requestIDR() }
-                .disabled(!model.isAuthenticated)
+            Button(OpalL10n.text("menu.request_idr")) {
+                if let popout = model.popoutManager.activeKeyController {
+                    popout.requestIDR()
+                } else {
+                    model.requestIDR()
+                }
+            }
+            .disabled(!activeIsAuthenticated)
 
             Divider()
 
-            Button(OpalL10n.text("menu.disconnect_home")) { model.forceDisconnectAndReturnHome() }
-                .keyboardShortcut("w", modifiers: [.command, .shift])
-                .disabled(model.activeConnection == nil && !model.isConnectingFlow)
+            Button(OpalL10n.text("menu.disconnect_home")) {
+                if let popout = model.popoutManager.activeKeyController {
+                    popout.close(sendDisconnect: true)
+                } else {
+                    model.forceDisconnectAndReturnHome()
+                }
+            }
+            .keyboardShortcut("w", modifiers: [.command, .shift])
+            .disabled(activePopout == nil && model.activeConnection == nil && !model.isConnectingFlow)
 
             Button(OpalL10n.text("menu.quit_opaldesk")) { model.forceTerminateApp() }
                 .keyboardShortcut("q", modifiers: [.command, .option])

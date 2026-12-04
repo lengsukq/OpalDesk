@@ -175,23 +175,11 @@ extension AppModel {
         }
     }
 
-    /// Non-blocking unmount invoked during `cleanupOnTerminate()` so `@MainActor` never stalls on exit.
+    /// Non-blocking unmount invoked during `cleanupOnTerminate()` so `@MainActor` never stalls on exit,
+    /// covering both `.mounted` and in-flight `.mounting` states.
     func detachFinderUnmountIfNeeded() {
-        guard let mountPoint = finderMountState.mountPoint ?? finderMountManager.currentState.mountPoint else {
-            return
-        }
         finderMountState = .unmounted
-        let mountPath = mountPoint.path
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/diskutil")
-        process.arguments = ["unmount", "force", mountPath]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-        } catch {
-            OpalDeskLog.file.warning("Failed to detach Finder unmount for \(mountPath, privacy: .public): \(error.localizedDescription, privacy: .public)")
-        }
+        finderMountManager.detachUnmountForTermination()
     }
 
     // MARK: - Quick Look Bounded Temp Cache & Preview
@@ -227,7 +215,9 @@ extension AppModel {
             toLocalURL: destinationURL
         )
         try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: entryDir.path)
-        Self.pruneQuickLookCacheIfNeeded(cacheRoot: cacheRoot, keepingDirName: keyHash)
+        Task.detached(priority: .utility) {
+            AppModel.pruneQuickLookCacheIfNeeded(cacheRoot: cacheRoot, keepingDirName: keyHash)
+        }
         return savedURL
     }
 
@@ -287,7 +277,14 @@ extension AppModel {
         }
     }
 
-    private static func quickLookCacheRootURL() -> URL {
+    static func purgeQuickLookCache() {
+        let root = quickLookCacheRootURL()
+        if FileManager.default.fileExists(atPath: root.path) {
+            try? FileManager.default.removeItem(at: root)
+        }
+    }
+
+    private nonisolated static func quickLookCacheRootURL() -> URL {
         FileManager.default.temporaryDirectory
             .appendingPathComponent("OpalDeskQuickLook", isDirectory: true)
     }
@@ -298,7 +295,7 @@ extension AppModel {
         return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func pruneQuickLookCacheIfNeeded(cacheRoot: URL, keepingDirName: String) {
+    private nonisolated static func pruneQuickLookCacheIfNeeded(cacheRoot: URL, keepingDirName: String) {
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(
             at: cacheRoot,

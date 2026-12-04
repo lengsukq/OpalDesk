@@ -508,6 +508,8 @@ fun OpalSegmentedRow(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    disabledIndices: Set<Int> = emptySet(),
+    onDisabledSelect: ((Int) -> Unit)? = null,
 ) {
     val colors = LocalOpalColors.current
     val shape = RoundedCornerShape(12.dp)
@@ -521,7 +523,8 @@ fun OpalSegmentedRow(
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         options.forEachIndexed { index, label ->
-            val selected = index == selectedIndex
+            val disabled = index in disabledIndices
+            val selected = !disabled && index == selectedIndex
             val pillShape = RoundedCornerShape(9.dp)
             Box(
                 modifier = Modifier
@@ -533,7 +536,13 @@ fun OpalSegmentedRow(
                         color = if (selected) colors.segmentedSelectedBorder else Color.Transparent,
                         shape = pillShape,
                     )
-                    .clickable { onSelect(index) }
+                    .then(
+                        when {
+                            !disabled -> Modifier.clickable { onSelect(index) }
+                            onDisabledSelect != null -> Modifier.clickable { onDisabledSelect(index) }
+                            else -> Modifier
+                        },
+                    )
                     .padding(vertical = 7.dp, horizontal = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -541,7 +550,11 @@ fun OpalSegmentedRow(
                     text = label,
                     fontSize = 12.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (selected) colors.textPrimary else colors.textSecondary,
+                    color = when {
+                        disabled -> colors.textMuted.copy(alpha = 0.48f)
+                        selected -> colors.textPrimary
+                        else -> colors.textSecondary
+                    },
                     maxLines = 1,
                 )
             }

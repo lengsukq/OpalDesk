@@ -32,8 +32,12 @@ import io.github.lengsukq.opaldesk.external.ExternalAutoLaunchState
 import io.github.lengsukq.opaldesk.external.ExternalDisplayPolicy
 import io.github.lengsukq.opaldesk.external.ExternalDisplayTransport
 import io.github.lengsukq.opaldesk.external.ExternalTrackpadBridge
+import io.github.lengsukq.opaldesk.external.ResolutionOutputChannel
+import io.github.lengsukq.opaldesk.external.SlotResolutionEvalInput
+import io.github.lengsukq.opaldesk.external.SlotResolutionPolicy
 import io.github.lengsukq.opaldesk.external.WirelessDisplayHelper
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
+import io.github.lengsukq.opaldesk.prefs.ProfileConfigStore
 import io.github.lengsukq.opaldesk.protocol.BridgeProtocol
 import io.github.lengsukq.opaldesk.protocol.PendingPairingRequest
 import io.github.lengsukq.opaldesk.service.BridgeServiceLifecyclePolicy
@@ -189,11 +193,15 @@ class BridgeService : Service() {
                 return
             }
             val isWireless = transport == ExternalDisplayTransport.WIRELESS_TV
+            val displayFlags = activeInstance?.displayManager?.let { dm ->
+                runCatching { dm.getDisplay(displayId)?.flags }.getOrNull()
+            } ?: if (isPresentationCapable) ExternalDisplayPolicy.FLAG_PRESENTATION else 0
             val preferPresentation = isPresentationCapable && (
-                forcePresentation || ExternalDisplayPolicy.shouldPreferPresentationMode(
+                forcePresentation || ExternalAutoLaunchState.stabilityTracker.shouldPreferPresentation(
                     transport = transport,
                     projectionModePref = AppPrefs.getExternalProjectionMode(ctx),
                     isPresentationCapable = isPresentationCapable,
+                    displayFlags = displayFlags,
                 )
             )
             val intent = Intent(ctx, ExternalDesktopActivity::class.java).apply {
@@ -389,7 +397,22 @@ class BridgeService : Service() {
     private var mediaRouter: MediaRouter? = null
     private var mediaRouterRegistered = false
     private var screenWakeReceiverRegistered = false
-    private var imePackageReceiverRegistered = false
+    private var pendingWiredAddScanRunnable: Runnable? = null
+
+    private fun scheduleDebouncedExternalDisplayAutoScan() {
+        pendingWiredAddScanRunnable?.let { handler.removeCallbacks(it) }
+        val task = Runnable {
+            pendingWiredAddScanRunnable = null
+            if (!sUserStopping && activeInstance === this) {
+                scanExternalDisplays(autoLaunchNew = true)
+            }
+        }
+        pendingWiredAddScanRunnable = task
+        handler.postDelayed(
+            task,
+            io.github.lengsukq.opaldesk.external.ExternalDisplayStabilityTracker.WIRED_DISPLAY_SETTLE_DEBOUNCE_MS,
+        )
+    }
 
     @Volatile
     private var foregroundPromoted = false
@@ -433,41 +456,20 @@ class BridgeService : Service() {
         }
     }
 
-    private val imePackageReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            val action = intent?.action ?: return
-            if (action != Intent.ACTION_PACKAGE_ADDED &&
-                action != Intent.ACTION_PACKAGE_REPLACED &&
-                action != Intent.ACTION_PACKAGE_REMOVED
-            ) {
-                return
-            }
-            val pkg = intent.data?.schemeSpecificPart?.trim().orEmpty()
-            if (pkg == BridgeProtocol.OPALDESK_IME_PLUGIN_PACKAGE ||
-                pkg.startsWith("com.yuyan.pinyin")
-            ) {
-                OpalLogStore.i("IME", "Detected IME package change ($action): $pkg -> syncing daemon IME state")
-                BridgeClient.notifyBridgeImeEventAsync(
-                    eventType = BridgeProtocol.BridgeImeEvent.PLUGIN_PKG_CHANGED,
-                    imeDisplayId = 0,
-                    inputType = 0,
-                    pkg = pkg,
-                )
-                handler.postDelayed({
-                    BridgeClient.refreshDexImeStateAsync()
-                }, 280L)
-            }
-        }
-    }
-
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) {
             val name = runCatching { displayManager?.getDisplay(displayId)?.name }.getOrNull()
             if (ExternalDisplayPolicy.isInternalOpalDisplayName(name)) return
-            scanExternalDisplays(autoLaunchNew = true)
+            scheduleDebouncedExternalDisplayAutoScan()
         }
         override fun onDisplayRemoved(displayId: Int) {
             ExternalAutoLaunchState.tracker.onDisplayRemoved(displayId)
+            if (ExternalAutoLaunchState.stabilityTracker.onExternalDisplayRemoved(displayId)) {
+                OpalLogStore.w(
+                    "OpalExtDesktop",
+                    "Detected premature external display teardown on displayId=$displayId -> latching standard Presentation mode",
+                )
+            }
             scanExternalDisplays(autoLaunchNew = false)
         }
         override fun onDisplayChanged(displayId: Int) {
@@ -513,20 +515,6 @@ class BridgeService : Service() {
                 registerReceiver(screenWakeReceiver, filter)
             }
             screenWakeReceiverRegistered = true
-        }
-        runCatching {
-            val pkgFilter = IntentFilter().apply {
-                addAction(Intent.ACTION_PACKAGE_ADDED)
-                addAction(Intent.ACTION_PACKAGE_REPLACED)
-                addAction(Intent.ACTION_PACKAGE_REMOVED)
-                addDataScheme("package")
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(imePackageReceiver, pkgFilter, Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                registerReceiver(imePackageReceiver, pkgFilter)
-            }
-            imePackageReceiverRegistered = true
         }
         senderWifiLowLatencyLock = WifiLowLatencyLock(this, "OpalDesk:WifiCastTx")
         AppPrefs.hydrateFlows(this)
@@ -584,6 +572,8 @@ class BridgeService : Service() {
     override fun onDestroy() {
         foregroundPromoted = false
         if (activeInstance === this) activeInstance = null
+        pendingWiredAddScanRunnable?.let { handler.removeCallbacks(it) }
+        pendingWiredAddScanRunnable = null
         serviceScope.cancel()
         runCatching { io.github.lengsukq.opaldesk.cast.BleNearbyService.stop() }
         runCatching { io.github.lengsukq.opaldesk.notifications.OpalCallControlBridge.stop(this) }
@@ -592,10 +582,6 @@ class BridgeService : Service() {
         if (screenWakeReceiverRegistered) {
             runCatching { unregisterReceiver(screenWakeReceiver) }
             screenWakeReceiverRegistered = false
-        }
-        if (imePackageReceiverRegistered) {
-            runCatching { unregisterReceiver(imePackageReceiver) }
-            imePackageReceiverRegistered = false
         }
         if (mediaRouterRegistered) {
             @Suppress("DEPRECATION")
@@ -715,43 +701,51 @@ class BridgeService : Service() {
             primary.displayId != ExternalAutoLaunchState.tracker.snapshotDismissedDisplayId() &&
             primary.displayId != ExternalAutoLaunchState.tracker.snapshotLastProjectedDisplayId()
         if (shouldInspectNewPrimary && BridgeClient.statusFlow.value.connected) {
-            when {
-                AppPrefs.isAutoCustomResolutionEnabled(this) -> {
-                    val pref = AppPrefs.getDefaultCustomResolution(this)
-                    if (pref.width != primary.width || pref.height != primary.height) {
-                        BridgeClient.setExternalDisplayModeAsync(
-                            primary.displayId,
-                            pref.width,
-                            pref.height,
-                            pref.fps.toFloat(),
-                        )
-                    }
-                }
-                AppPrefs.isExternalNative1To1Enabled(this) -> {
-                    BridgeClient.setExternalDisplayModeAsync(
-                        primary.displayId,
-                        primary.nativeWidth,
-                        primary.nativeHeight,
-                        0f,
-                        scalingMode = BridgeProtocol.ExternalScaling.NATIVE_1TO1,
-                    )
-                }
-                primary.hasAnisotropyDistortion || primary.logicalMirrorCollapsed -> {
+            ProfileConfigStore.hydrate(this)
+            val storeState = ProfileConfigStore.stateFlow.value
+            val activeSlot = if (storeState.autoMatchTargetSlot) {
+                val target = ProfileConfigStore.resolveDisplayTarget(
+                    isExternalMonitor = true,
+                    remoteConnected = false,
+                    externalDisplayName = primary.name,
+                    externalWidth = primary.width,
+                    externalHeight = primary.height,
+                    externalNativeWidth = primary.nativeWidth,
+                    externalNativeHeight = primary.nativeHeight,
+                )
+                val (matched, changed) = ProfileConfigStore.autoSelectSlotForTarget(this, target)
+                if (changed) {
                     OpalLogStore.i(
-                        "OpalExtDesktop",
-                        "Auto-normalizing external displayId=${primary.displayId} to native " +
-                            "${primary.nativeWidth}x${primary.nativeHeight} " +
-                            "(anisotropy=${primary.hasAnisotropyDistortion}, mirrorCollapsed=${primary.logicalMirrorCollapsed})",
+                        "Slots",
+                        "Auto-matched external display '${primary.name}' (${target.key}) -> Slot ${matched.id + 1} '${matched.name}'",
                     )
-                    BridgeClient.setExternalDisplayModeAsync(
-                        primary.displayId,
-                        primary.nativeWidth,
-                        primary.nativeHeight,
-                        0f,
-                        scalingMode = BridgeProtocol.ExternalScaling.SMART_AUTO,
-                    )
+                    BridgeClient.syncProfileToDaemonAsync(matched)
                 }
+                matched
+            } else {
+                storeState.workingConfig
             }
+            val action = SlotResolutionPolicy.evaluate(
+                SlotResolutionEvalInput(
+                    channel = ResolutionOutputChannel.EXTERNAL_DISPLAY,
+                    slot = activeSlot,
+                    currentWidth = primary.width,
+                    currentHeight = primary.height,
+                    currentFps = primary.refreshRateHz,
+                    nativeWidth = primary.nativeWidth,
+                    nativeHeight = primary.nativeHeight,
+                    isCustomSizeOverride = primary.isCustomSizeOverride,
+                    hasAnisotropyDistortion = primary.hasAnisotropyDistortion,
+                    mirrorCollapsed = primary.logicalMirrorCollapsed,
+                    restoreNativeIfUnset = false,
+                ),
+            )
+            BridgeClient.dispatchSlotResolutionAction(
+                targetDisplayId = primary.displayId,
+                action = action,
+                slotId = activeSlot.id,
+                reason = "external_connect",
+            )
             if (ExternalAutoLaunchState.tracker.shouldAutoProject(primary.displayId, autoExternalEnabled)) {
                 projectToExternalDisplay(this, primary.displayId, primary.transport, primary.isPresentationCapable)
             }

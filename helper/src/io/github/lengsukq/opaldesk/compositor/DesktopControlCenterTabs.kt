@@ -1,5 +1,6 @@
 package io.github.lengsukq.opaldesk.compositor
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,9 +18,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -27,15 +30,29 @@ import androidx.compose.ui.unit.sp
 import io.github.lengsukq.opaldesk.R
 import io.github.lengsukq.opaldesk.external.ExternalDisplayPolicy
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
+import io.github.lengsukq.opaldesk.prefs.DockCustomizationConfig
+import io.github.lengsukq.opaldesk.prefs.DockCustomizationStore
+import io.github.lengsukq.opaldesk.prefs.DockGlassStyle
+import io.github.lengsukq.opaldesk.prefs.DockPosition
+import io.github.lengsukq.opaldesk.prefs.DockSizePreset
+import io.github.lengsukq.opaldesk.protocol.BridgeProtocol
 import io.github.lengsukq.opaldesk.protocol.WindowTilingLayout
+import io.github.lengsukq.opaldesk.ui.ChromeGlyph
 import io.github.lengsukq.opaldesk.ui.OpalButton
+import io.github.lengsukq.opaldesk.ui.OpalGlyphIcon
 import io.github.lengsukq.opaldesk.ui.OpalPalette
 import io.github.lengsukq.opaldesk.ui.OpalSegmentedRow
+import io.github.lengsukq.opaldesk.ui.OpalStatusBadge
 import io.github.lengsukq.opaldesk.ui.OpalSwitchRow
 import io.github.lengsukq.opaldesk.ui.OpalText
 import io.github.lengsukq.opaldesk.ui.QuickSlotSwitcherStrip
+import io.github.lengsukq.opaldesk.ui.WiredDisplayRotationOptions
 import kotlin.math.abs
 
+/**
+ * Tab 1 (`Windows`) of the 4-Tab Workstation Control Center:
+ * Profile Slots 1..5, 10 Window Tiling presets, Expose/Minimize/Close All, and DPI/IME/Shortcuts.
+ */
 @Composable
 internal fun ControlCenterWindowsTab(
     totalWindows: Int,
@@ -44,6 +61,7 @@ internal fun ControlCenterWindowsTab(
     showMoreTiling: Boolean,
     onToggleMoreTiling: () -> Unit,
     onApplyTilingLayout: (WindowTilingLayout) -> Unit,
+    onOpenExpose: () -> Unit,
     onMinimizeAll: () -> Unit,
     onCloseAll: () -> Unit,
     onOpenDpiSettings: () -> Unit,
@@ -69,32 +87,17 @@ internal fun ControlCenterWindowsTab(
                 fontWeight = FontWeight.SemiBold,
                 color = OpalPalette.TextSecondary,
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                OpalText(
-                    text = stringResource(R.string.taskbar_cc_shortcuts),
-                    fontSize = 10.5.sp,
-                    color = OpalPalette.AccentBlue,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(OpalPalette.ChipActiveFill)
-                        .clickable(onClick = onOpenKeyboardShortcuts)
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                )
-                OpalText(
-                    text = stringResource(if (showMoreTiling) R.string.common_collapse else R.string.taskbar_cc_more_tiling),
-                    fontSize = 11.sp,
-                    color = OpalPalette.TextSecondary,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable(onClick = onToggleMoreTiling)
-                        .padding(horizontal = 5.dp, vertical = 2.dp),
-                )
-            }
+            OpalText(
+                text = stringResource(if (showMoreTiling) R.string.common_collapse else R.string.taskbar_cc_more_tiling),
+                fontSize = 11.sp,
+                color = OpalPalette.AccentBlue,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(OpalPalette.ChipActiveFill)
+                    .clickable(onClick = onToggleMoreTiling)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
         }
         val primaryTiles = listOf(
             WindowTilingLayout.SPLIT_2_COLS,
@@ -141,8 +144,16 @@ internal fun ControlCenterWindowsTab(
 
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        OpalButton(
+            label = stringResource(R.string.taskbar_recents),
+            compact = true,
+            filled = false,
+            accent = OpalPalette.AccentCyan,
+            onClick = onOpenExpose,
+            modifier = Modifier.weight(1f),
+        )
         OpalButton(
             label = stringResource(R.string.taskbar_cc_minimize_all),
             compact = true,
@@ -194,6 +205,10 @@ internal fun ControlCenterWindowsTab(
     }
 }
 
+/**
+ * Tab 2 (`Display`) of the 4-Tab Workstation Control Center:
+ * Resolution & Refresh Rate, Window Rendering Clarity, External UI Scale, Mouse Target, Auto-Blackout, and Wired Rotation.
+ */
 @Composable
 internal fun ControlCenterDisplayTab(
     canvasW: Int,
@@ -201,49 +216,22 @@ internal fun ControlCenterDisplayTab(
     targetFps: Int,
     actualRefreshHz: Int,
     maxSupportedRefreshHz: Int,
+    windowSupersampleMode: Int,
     isRemoteCast: Boolean,
     externalUiScale: Float,
-    themeMode: Int,
-    wallpaperPreset: Int,
     mouseTargetMode: Int,
     isExternalMonitor: Boolean,
     hostScreenOff: Boolean,
     autoBlackoutOnCast: Boolean,
     showHostScreenToggle: Boolean,
-    dockVisible: Boolean,
-    dockOpacity: Float,
-    dockScale: Float,
     infoCardShape: RoundedCornerShape,
     onSelectTargetFps: (Int) -> Unit,
+    onSelectWindowSupersample: (Int) -> Unit,
     onOpenResolutionSettings: (() -> Unit)?,
     onToggleAutoBlackout: (Boolean) -> Unit,
-    onToggleDockVisible: (Boolean) -> Unit,
-    onChangeDockOpacity: (Float) -> Unit,
-    onChangeDockScale: (Float) -> Unit,
-    onResetDockStyle: () -> Unit,
     onSelectUiScale: (Float) -> Unit,
     onSelectMouseTarget: (Int) -> Unit,
-    onSelectThemeMode: (Int) -> Unit,
-    onSelectWallpaper: (Int) -> Unit,
-    onPickCustomWallpaper: () -> Unit,
 ) {
-    val isDark = OpalPalette.isDark
-    val wallpaperColors = if (isDark) {
-        listOf(
-            Pair(stringResource(R.string.display_wp_dark_0), listOf(Color(0xFF142842), Color(0xFF2A9D8F))),
-            Pair(stringResource(R.string.display_wp_dark_1), listOf(Color(0xFF2B2752), Color(0xFFE07A5F))),
-            Pair(stringResource(R.string.display_wp_dark_2), listOf(Color(0xFF0E293D), Color(0xFF38BDF8))),
-            Pair(stringResource(R.string.display_wp_dark_3), listOf(Color(0xFF1C1F26), Color(0xFF4B5563))),
-        )
-    } else {
-        listOf(
-            Pair(stringResource(R.string.display_wp_light_0), listOf(Color(0xFFC8DEFB), Color(0xFF60A5FA))),
-            Pair(stringResource(R.string.display_wp_light_1), listOf(Color(0xFFFBDCE8), Color(0xFFF472B6))),
-            Pair(stringResource(R.string.display_wp_light_2), listOf(Color(0xFFBFE7F4), Color(0xFF38BDF8))),
-            Pair(stringResource(R.string.display_wp_light_3), listOf(Color(0xFFE9EEF6), Color(0xFFCBD5E1))),
-        )
-    }
-
     val effActualHz = actualRefreshHz.coerceAtLeast(24)
     val effMaxHz = maxSupportedRefreshHz.coerceAtLeast(effActualHz)
     val fpsReached = targetFps <= 0 || abs(effActualHz - targetFps) <= 2
@@ -347,24 +335,152 @@ internal fun ControlCenterDisplayTab(
             }
         }
 
-        if (showHostScreenToggle) {
-            Box(modifier = Modifier.fillMaxWidth().height(0.75.dp).background(OpalPalette.DividerColor))
-            OpalSwitchRow(
-                title = stringResource(R.string.display_auto_blackout_title),
-                subtitle = if (hostScreenOff) {
-                    stringResource(R.string.display_screen_off_sub_on)
-                } else {
-                    stringResource(R.string.display_auto_blackout_sub)
-                },
-                checked = autoBlackoutOnCast,
-                onCheckedChange = onToggleAutoBlackout,
-            )
-        }
+        Box(modifier = Modifier.fillMaxWidth().height(0.75.dp).background(OpalPalette.DividerColor))
+        OpalText(
+            text = stringResource(R.string.taskbar_cc_clarity),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = OpalPalette.TextSecondary,
+        )
+        OpalSegmentedRow(
+            options = listOf(
+                stringResource(R.string.taskbar_cc_clarity_compat),
+                stringResource(R.string.taskbar_cc_clarity_balanced),
+                stringResource(R.string.taskbar_cc_clarity_native),
+            ),
+            selectedIndex = windowSupersampleMode.coerceIn(
+                BridgeProtocol.WindowSupersample.COMPAT,
+                BridgeProtocol.WindowSupersample.NATIVE_1X,
+            ),
+            onSelect = onSelectWindowSupersample,
+        )
     }
 
+    if (isExternalMonitor || showHostScreenToggle) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(infoCardShape)
+                .background(OpalPalette.ChipFill)
+                .border(0.75.dp, OpalPalette.BorderHairline, infoCardShape)
+                .padding(horizontal = 11.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            if (isExternalMonitor) {
+                OpalText(
+                    text = stringResource(R.string.taskbar_cc_ui_scale),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = OpalPalette.TextSecondary,
+                )
+                val scaleOpts = listOf(1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+                val scaleIdx = scaleOpts.indexOfFirst { abs(it - externalUiScale) < 0.08f }.let { if (it >= 0) it else 1 }
+                OpalSegmentedRow(
+                    options = listOf("100%", "125%", "150%", "175%", "200%"),
+                    selectedIndex = scaleIdx,
+                    onSelect = { onSelectUiScale(scaleOpts[it]) },
+                )
+
+                OpalText(
+                    text = stringResource(R.string.taskbar_cc_mouse_target),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = OpalPalette.TextSecondary,
+                )
+                OpalSegmentedRow(
+                    options = listOf(
+                        stringResource(R.string.display_mouse_opt_local),
+                        stringResource(R.string.display_mouse_ext_short),
+                    ),
+                    selectedIndex = mouseTargetMode.coerceIn(AppPrefs.MOUSE_TARGET_LOCAL, AppPrefs.MOUSE_TARGET_EXTERNAL),
+                    onSelect = onSelectMouseTarget,
+                )
+
+                if (!isRemoteCast) {
+                    Box(modifier = Modifier.fillMaxWidth().height(0.75.dp).background(OpalPalette.DividerColor))
+                    WiredDisplayRotationOptions()
+                }
+            }
+
+            if (showHostScreenToggle) {
+                if (isExternalMonitor) {
+                    Box(modifier = Modifier.fillMaxWidth().height(0.75.dp).background(OpalPalette.DividerColor))
+                }
+                OpalSwitchRow(
+                    title = stringResource(R.string.display_auto_blackout_title),
+                    subtitle = if (hostScreenOff) {
+                        stringResource(R.string.display_screen_off_sub_on)
+                    } else {
+                        stringResource(R.string.display_auto_blackout_sub)
+                    },
+                    checked = autoBlackoutOnCast,
+                    onCheckedChange = onToggleAutoBlackout,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Tab 3 (`Desktop`) of the 4-Tab Workstation Control Center:
+ * Global Top Menu Bar toggle (applies across all 5 slots), Dock customization (single source of truth
+ * with DeX Settings, enforcing Top Bar <-> Top Dock exclusion), Widgets, Theme & Wallpapers.
+ */
+@Composable
+internal fun ControlCenterDesktopTab(
+    topBarVisible: Boolean,
+    dockVisible: Boolean,
+    dockCustom: DockCustomizationConfig,
+    isWidgetEditMode: Boolean,
+    themeMode: Int,
+    wallpaperPreset: Int,
+    infoCardShape: RoundedCornerShape,
+    onToggleTopBarVisible: (Boolean) -> Unit,
+    onToggleDockVisible: (Boolean) -> Unit,
+    onSelectDockPosition: (DockPosition) -> Unit,
+    onToggleDockOrbMode: (Boolean) -> Unit,
+    onToggleDockAutoHide: (Boolean) -> Unit,
+    onSelectDockSizePreset: (DockSizePreset) -> Unit,
+    onSelectDockGlassStyle: (DockGlassStyle) -> Unit,
+    onResetDockStyle: () -> Unit,
+    onOpenWidgetStore: () -> Unit,
+    onToggleWidgetEditMode: () -> Unit,
+    onSelectThemeMode: (Int) -> Unit,
+    onSelectWallpaper: (Int) -> Unit,
+    onPickCustomWallpaper: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val isDark = OpalPalette.isDark
+    val wallpaperColors = if (isDark) {
+        listOf(
+            Pair(stringResource(R.string.display_wp_dark_0), listOf(Color(0xFF142842), Color(0xFF2A9D8F))),
+            Pair(stringResource(R.string.display_wp_dark_1), listOf(Color(0xFF2B2752), Color(0xFFE07A5F))),
+            Pair(stringResource(R.string.display_wp_dark_2), listOf(Color(0xFF0E293D), Color(0xFF38BDF8))),
+            Pair(stringResource(R.string.display_wp_dark_3), listOf(Color(0xFF1C1F26), Color(0xFF4B5563))),
+        )
+    } else {
+        listOf(
+            Pair(stringResource(R.string.display_wp_light_0), listOf(Color(0xFFC8DEFB), Color(0xFF60A5FA))),
+            Pair(stringResource(R.string.display_wp_light_1), listOf(Color(0xFFFBDCE8), Color(0xFFF472B6))),
+            Pair(stringResource(R.string.display_wp_light_2), listOf(Color(0xFFBFE7F4), Color(0xFF38BDF8))),
+            Pair(stringResource(R.string.display_wp_light_3), listOf(Color(0xFFE9EEF6), Color(0xFFCBD5E1))),
+        )
+    }
+
+    val effectivePos = DockCustomizationStore.resolveEffectivePosition(
+        position = dockCustom.position,
+        orbMode = dockCustom.orbMode,
+        topBarVisible = topBarVisible,
+    )
+    val canChangePos = DockCustomizationStore.canChangePosition(dockVisible, dockCustom.orbMode)
     val isDefaultDock = dockVisible &&
-        DockAppearancePolicy.isDefaultOpacity(dockOpacity) &&
-        DockAppearancePolicy.isDefaultScale(dockScale)
+        !dockCustom.orbMode &&
+        !dockCustom.autoHide &&
+        dockCustom.position == DockPosition.BOTTOM &&
+        dockCustom.sizePreset == DockSizePreset.STANDARD &&
+        dockCustom.glassStyle == DockGlassStyle.BALANCED
+
+    // 1. Workstation Bars Card (Global Top Menu Bar + Dock)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -380,7 +496,7 @@ internal fun ControlCenterDisplayTab(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             OpalText(
-                text = stringResource(R.string.taskbar_cc_dock_custom),
+                text = stringResource(R.string.taskbar_cc_bars_title),
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = OpalPalette.TextPrimary,
@@ -404,67 +520,170 @@ internal fun ControlCenterDisplayTab(
         }
 
         OpalSwitchRow(
+            title = stringResource(R.string.topbar_switch_title),
+            subtitle = stringResource(R.string.topbar_switch_sub),
+            checked = topBarVisible,
+            onCheckedChange = onToggleTopBarVisible,
+        )
+
+        Box(modifier = Modifier.fillMaxWidth().height(0.75.dp).background(OpalPalette.DividerColor))
+        OpalSwitchRow(
             title = stringResource(R.string.taskbar_cc_dock_visible),
-            subtitle = stringResource(if (dockVisible) R.string.taskbar_cc_dock_visible_on else R.string.taskbar_cc_dock_visible_off),
+            subtitle = stringResource(
+                if (dockVisible) R.string.taskbar_cc_dock_visible_on else R.string.taskbar_cc_dock_visible_off,
+            ),
             checked = dockVisible,
             onCheckedChange = onToggleDockVisible,
         )
 
         if (dockVisible) {
             Box(modifier = Modifier.fillMaxWidth().height(0.75.dp).background(OpalPalette.DividerColor))
-            ControlCompactSliderRow(
-                label = stringResource(R.string.taskbar_cc_dock_opacity),
-                valueText = DockAppearancePolicy.formatOpacityLabel(dockOpacity),
-                actionLabel = stringResource(if (DockAppearancePolicy.isDefaultOpacity(dockOpacity)) R.string.common_default_checked else R.string.common_default),
-                actionActive = DockAppearancePolicy.isDefaultOpacity(dockOpacity),
-                actionAccent = OpalPalette.AccentBlue,
-                onActionClick = { onChangeDockOpacity(DockAppearancePolicy.DEFAULT_OPACITY) },
-                value = dockOpacity,
-                valueRange = DockAppearancePolicy.MIN_OPACITY..DockAppearancePolicy.MAX_OPACITY,
-                onValueChange = onChangeDockOpacity,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                OpalText(
+                    text = stringResource(R.string.dock_edge_label),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (canChangePos) OpalPalette.TextSecondary else OpalPalette.TextMuted,
+                )
+                if (!canChangePos) {
+                    OpalStatusBadge(
+                        label = stringResource(R.string.dock_edge_orb_locked),
+                        color = OpalPalette.AccentAmber,
+                    )
+                } else if (topBarVisible) {
+                    OpalStatusBadge(
+                        label = stringResource(R.string.topbar_blocks_top_dock_badge),
+                        color = OpalPalette.AccentCyan,
+                    )
+                }
+            }
+            val topIndex = DockPosition.entries.indexOf(DockPosition.TOP)
+            val disabledPosIndices = when {
+                !canChangePos -> DockPosition.entries.indices.toSet()
+                topBarVisible -> setOf(topIndex)
+                else -> emptySet()
+            }
+            Box(modifier = Modifier.fillMaxWidth().alpha(if (canChangePos) 1f else 0.45f)) {
+                OpalSegmentedRow(
+                    options = listOf(
+                        stringResource(R.string.dock_edge_bottom),
+                        stringResource(R.string.dock_edge_top),
+                        stringResource(R.string.dock_edge_left),
+                        stringResource(R.string.dock_edge_right),
+                    ),
+                    selectedIndex = DockPosition.entries.indexOf(effectivePos).coerceAtLeast(0),
+                    disabledIndices = disabledPosIndices,
+                    onDisabledSelect = { idx ->
+                        if (canChangePos && topBarVisible && idx == topIndex) {
+                            Toast.makeText(
+                                ctx,
+                                ctx.getString(R.string.topbar_blocks_top_dock_toast),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    },
+                    onSelect = { idx ->
+                        val pos = DockPosition.entries.getOrElse(idx) { DockPosition.BOTTOM }
+                        onSelectDockPosition(pos)
+                    },
+                )
+            }
+
+            OpalSwitchRow(
+                title = stringResource(R.string.dock_orb_mode_title),
+                subtitle = "",
+                checked = dockCustom.orbMode,
+                onCheckedChange = onToggleDockOrbMode,
             )
+            if (!dockCustom.orbMode) {
+                OpalSwitchRow(
+                    title = stringResource(R.string.dock_auto_hide_title),
+                    subtitle = "",
+                    checked = dockCustom.autoHide,
+                    onCheckedChange = onToggleDockAutoHide,
+                )
+            }
 
             Box(modifier = Modifier.fillMaxWidth().height(0.75.dp).background(OpalPalette.DividerColor))
-            ControlCompactSliderRow(
-                label = stringResource(R.string.taskbar_cc_dock_scale),
-                valueText = DockAppearancePolicy.formatScaleLabel(dockScale),
-                actionLabel = stringResource(if (DockAppearancePolicy.isDefaultScale(dockScale)) R.string.common_default_checked else R.string.common_default),
-                actionActive = DockAppearancePolicy.isDefaultScale(dockScale),
-                actionAccent = OpalPalette.AccentBlue,
-                onActionClick = { onChangeDockScale(DockAppearancePolicy.DEFAULT_SCALE) },
-                value = dockScale,
-                valueRange = DockAppearancePolicy.MIN_SCALE..DockAppearancePolicy.MAX_SCALE,
-                onValueChange = onChangeDockScale,
+            OpalText(
+                text = stringResource(R.string.taskbar_cc_dock_scale),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = OpalPalette.TextSecondary,
             )
-        }
-    }
-
-    if (isExternalMonitor) {
-        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            OpalText(text = stringResource(R.string.taskbar_cc_ui_scale), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = OpalPalette.TextSecondary)
-            val scaleOpts = listOf(1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
-            val scaleIdx = scaleOpts.indexOfFirst { abs(it - externalUiScale) < 0.08f }.let { if (it >= 0) it else 1 }
-            OpalSegmentedRow(
-                options = listOf("100%", "125%", "150%", "175%", "200%"),
-                selectedIndex = scaleIdx,
-                onSelect = { onSelectUiScale(scaleOpts[it]) },
-            )
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            OpalText(text = stringResource(R.string.taskbar_cc_mouse_target), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = OpalPalette.TextSecondary)
             OpalSegmentedRow(
                 options = listOf(
-                    stringResource(R.string.display_mouse_opt_local),
-                    stringResource(R.string.display_mouse_ext_short),
+                    stringResource(R.string.dock_size_compact),
+                    stringResource(R.string.dock_size_standard),
+                    stringResource(R.string.dock_size_large),
                 ),
-                selectedIndex = mouseTargetMode.coerceIn(AppPrefs.MOUSE_TARGET_LOCAL, AppPrefs.MOUSE_TARGET_EXTERNAL),
-                onSelect = onSelectMouseTarget,
+                selectedIndex = DockSizePreset.entries.indexOf(dockCustom.sizePreset).coerceAtLeast(1),
+                onSelect = { idx ->
+                    onSelectDockSizePreset(DockSizePreset.entries.getOrElse(idx) { DockSizePreset.STANDARD })
+                },
+            )
+
+            OpalText(
+                text = stringResource(R.string.dock_glass_style_label),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = OpalPalette.TextSecondary,
+            )
+            OpalSegmentedRow(
+                options = listOf(
+                    stringResource(R.string.dock_glass_clear),
+                    stringResource(R.string.dock_glass_balanced),
+                    stringResource(R.string.dock_glass_frosted),
+                ),
+                selectedIndex = DockGlassStyle.entries.indexOf(dockCustom.glassStyle).coerceAtLeast(1),
+                onSelect = { idx ->
+                    onSelectDockGlassStyle(DockGlassStyle.entries.getOrElse(idx) { DockGlassStyle.BALANCED })
+                },
             )
         }
     }
 
+    // 2. Desktop Widgets & Layout Edit Quick Tiles
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        ControlBentoTile(
+            title = stringResource(R.string.topbar_menu_widget_store),
+            subtitle = "",
+            active = false,
+            accent = OpalPalette.AccentBlue,
+            iconContent = { tint ->
+                OpalGlyphIcon(glyph = ChromeGlyph.APPS_GRID, tint = tint, size = 14.dp)
+            },
+            onClick = onOpenWidgetStore,
+            modifier = Modifier.weight(1f),
+        )
+        ControlBentoTile(
+            title = stringResource(R.string.topbar_menu_edit_desktop),
+            subtitle = if (isWidgetEditMode) stringResource(R.string.desktop_editing_badge) else "",
+            active = isWidgetEditMode,
+            accent = OpalPalette.AccentEmerald,
+            iconContent = { tint ->
+                OpalGlyphIcon(glyph = ChromeGlyph.HOME_DESKTOP, tint = tint, size = 14.dp)
+            },
+            onClick = onToggleWidgetEditMode,
+            modifier = Modifier.weight(1f),
+        )
+    }
+
+    // 3. Appearance Theme & Wallpaper Presets
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        OpalText(text = stringResource(R.string.taskbar_cc_theme), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = OpalPalette.TextSecondary)
+        OpalText(
+            text = stringResource(R.string.taskbar_cc_theme),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = OpalPalette.TextSecondary,
+        )
         OpalSegmentedRow(
             options = listOf(
                 stringResource(R.string.common_light),
@@ -482,7 +701,12 @@ internal fun ControlCenterDisplayTab(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            OpalText(text = stringResource(R.string.taskbar_cc_wallpaper), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = OpalPalette.TextSecondary)
+            OpalText(
+                text = stringResource(R.string.taskbar_cc_wallpaper),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = OpalPalette.TextSecondary,
+            )
             OpalText(
                 text = stringResource(R.string.taskbar_cc_pick_gallery),
                 fontSize = 11.sp,

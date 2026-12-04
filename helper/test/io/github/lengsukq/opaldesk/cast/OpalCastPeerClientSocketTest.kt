@@ -214,15 +214,10 @@ class OpalCastPeerClientSocketTest {
     }
 
     @Test
-    fun scalesBitrateAndTransportHintForHighRefreshAndUsbTethering() {
+    fun computesAudioTrackBufferTransportHintAndFlushesSysDisconnectBeforeClose() {
         assertEquals(OpalCastPeerClient.TRANSPORT_HINT_WIFI_TLS, OpalCastPeerClient.resolveTransportHint(false))
         assertEquals(OpalCastPeerClient.TRANSPORT_HINT_USB_TETHER, OpalCastPeerClient.resolveTransportHint(true))
-
-        // 2560x1600 @ 120Hz wireless gets balanced 22 Mbps (crisp HEVC without Wi-Fi burst thrashing).
-        val wifi2k120 = OpalCastPeerClient.computeTargetBitrateKbps(
-            width = 2560, height = 1600, fps = 120, isStandalone = false, isUsbTether = false,
-        )
-        assertEquals(22_000, wifi2k120)
+        assertEquals(20_000, OpalCastPeerClient.AUTHENTICATED_SO_TIMEOUT_MS)
 
         // Jitter-resilient AudioTrack buffer (~120ms, at least 2x minBuf) prevents Wi-Fi underrun clicks.
         val audioBuf = OpalCastPeerClient.computeAudioTrackBufferBytes(
@@ -236,21 +231,39 @@ class OpalCastPeerClientSocketTest {
         )
         assertEquals(32_768, oemMinBuf)
 
-        // USB Tethering boosts headroom significantly above Wi-Fi.
-        val usb2k120 = OpalCastPeerClient.computeTargetBitrateKbps(
-            width = 2560, height = 1600, fps = 120, isStandalone = false, isUsbTether = true,
+        // Item 17: stop() must flush TYPE_SYSTEM_ACTION(SYS_DISCONNECT) BEFORE marking closed & tearing down.
+        val captured = java.io.ByteArrayOutputStream()
+        var flushed = false
+        val trackingOut = object : java.io.OutputStream() {
+            override fun write(b: Int) { captured.write(b) }
+            override fun write(b: ByteArray, off: Int, len: Int) { captured.write(b, off, len) }
+            override fun flush() { flushed = true }
+        }
+        val client = OpalCastPeerClient(
+            host = "127.0.0.1",
+            port = 19878,
+            savedAuthToken = "",
+            clientId = "test-client",
+            reqWidth = 1280,
+            reqHeight = 720,
+            reqDpi = 240,
+            reqFps = 60,
+            listener = object : OpalCastPeerClient.Listener {
+                override fun onAuthenticated(peerName: String, authToken: String, permanent: Boolean, certFingerprint: String) {}
+                override fun onVideoSizeChanged(width: Int, height: Int, fps: Int) {}
+                override fun onError(message: String) {}
+                override fun onDisconnected(reason: String) {}
+            },
         )
-        assertTrue(usb2k120 > wifi2k120)
-        assertTrue(usb2k120 <= OpalCastPeerClient.MAX_USB_TETHER_BITRATE_KBPS)
+        val txThread = client.startSendLoopForTest(trackingOut)
+        client.stop()
+        txThread.join(500L)
 
-        // Standalone floating windows stay lightweight on Wi-Fi and boost cleanly on USB Tethering.
-        val wifiStandalone = OpalCastPeerClient.computeTargetBitrateKbps(
-            width = 800, height = 1440, fps = 60, isStandalone = true, isUsbTether = false,
-        )
-        val usbStandalone = OpalCastPeerClient.computeTargetBitrateKbps(
-            width = 800, height = 1440, fps = 60, isStandalone = true, isUsbTether = true,
-        )
-        assertEquals(9_000, wifiStandalone)
-        assertEquals(13_500, usbStandalone)
+        assertTrue("Expected SYS_DISCONNECT frame to be flushed before stop() returned", flushed)
+        val raw = captured.toByteArray()
+        assertTrue("Expected OPD1 header + 5-byte SYS_DISCONNECT payload, got ${raw.size} bytes", raw.size >= 23)
+        val rx = OpalCastPeerFrameCodec("Test").readFrame(java.io.ByteArrayInputStream(raw))
+        assertEquals(0x27, rx?.type)
+        assertEquals(OpalCastPeerClient.SYS_DISCONNECT, rx?.payload?.get(0)?.toInt()?.and(0xFF))
     }
 }

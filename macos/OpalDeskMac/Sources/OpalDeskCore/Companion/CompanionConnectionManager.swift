@@ -170,8 +170,6 @@ public final class CompanionConnectionManager: Sendable {
         var hostTopApp = HostTopAppState()
         var backoffByFingerprint: [String: BackoffRecord] = [:]
         var authRejectedTokenByFingerprint: [String: String] = [:]
-        var lastRemoteClipboardSeq: Int64 = 0
-        var lastClipboardDigest: String = ""
         var externalFrameRouter: (@Sendable (OpalCastFrame) -> Bool)?
         var callbacks = Callbacks()
     }
@@ -310,12 +308,6 @@ public final class CompanionConnectionManager: Sendable {
     /// never duplicate clipboard reads or writes.
     public func setMainSessionActive(_ active: Bool) {
         state.withLock { $0.isMainSessionActive = active }
-    }
-
-    /// Seeds the deduplication digest when handing clipboard ownership back from the main session.
-    public func recordExternalClipboardDigest(_ digest: String) {
-        guard !digest.isEmpty else { return }
-        state.withLock { $0.lastClipboardDigest = digest }
     }
 
     /// Feeds updated Bonjour discovery results (`_opaldesk._tcp`) and triggers silent auto-connect if eligible.
@@ -498,36 +490,26 @@ public final class CompanionConnectionManager: Sendable {
         sendFrame(.listApps())
     }
 
-    /// Sends Mac local clipboard text over the companion link unless suppressed by the main cast session or deduped.
+    /// Sends Mac local clipboard text over the companion link unless suppressed by the main cast session.
+    /// Sequence and SHA-256 loop deduplication are owned centrally by `ClipboardSyncManager`.
     @discardableResult
     public func sendClipboardText(seq: Int64, text: String) -> Bool {
         guard !text.isEmpty else { return false }
-        let digest = ClipboardSyncManager.textDigest(text)
         let allowed: Bool = state.withLock { s in
-            guard s.isAuthenticated, s.clipboardSyncEnabled, !s.isMainSessionActive else {
-                return false
-            }
-            guard s.lastClipboardDigest != digest else { return false }
-            s.lastClipboardDigest = digest
-            return true
+            s.isAuthenticated && s.clipboardSyncEnabled && !s.isMainSessionActive
         }
         guard allowed else { return false }
         transport.send(.inputText(InputTextPayload(mode: .setClipboardOnly, seq: seq, text: text)), allowDropOnCongestion: false)
         return true
     }
 
-    /// Sends Mac local clipboard PNG image over the companion link unless suppressed by the main cast session or deduped.
+    /// Sends Mac local clipboard PNG image over the companion link unless suppressed by the main cast session.
+    /// Sequence and SHA-256 loop deduplication are owned centrally by `ClipboardSyncManager`.
     @discardableResult
     public func sendClipboardImage(seq: Int64, pngData: Data) -> Bool {
         guard !pngData.isEmpty, pngData.count <= OpalCastProtocol.maxClipboardImageBytes else { return false }
-        let digest = ClipboardSyncManager.imageDigest(pngData)
         let allowed: Bool = state.withLock { s in
-            guard s.isAuthenticated, s.clipboardSyncEnabled, !s.isMainSessionActive else {
-                return false
-            }
-            guard s.lastClipboardDigest != digest else { return false }
-            s.lastClipboardDigest = digest
-            return true
+            s.isAuthenticated && s.clipboardSyncEnabled && !s.isMainSessionActive
         }
         guard allowed else { return false }
         do {

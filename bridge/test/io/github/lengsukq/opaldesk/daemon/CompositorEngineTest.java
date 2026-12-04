@@ -32,7 +32,7 @@ public class CompositorEngineTest {
     @Rule
     public TemporaryFolder tmpDir = new TemporaryFolder();
 
-    private static final class RecordingDriver implements VirtualDisplayPool.DisplayDriver {
+    private static class RecordingDriver implements VirtualDisplayPool.DisplayDriver {
         final AtomicInteger nextDisplayId = new AtomicInteger(200);
         final List<String> events = new ArrayList<>();
         int resizeCount = 0;
@@ -765,7 +765,7 @@ public class CompositorEngineTest {
     }
 
     @Test
-    public void testSwitchingToAndFromTabletProfileColdRelaunchesOnSw600dpDisplayAndSkipsSettings() throws Exception {
+    public void testSwitchingToAndFromTabletProfileHotResizesOnSw600dpDisplayWithoutForceStop() throws Exception {
         File confF = new File(tmpDir.getRoot(), "tablet_dual_main.conf");
         File profF = new File(tmpDir.getRoot(), "tablet_dual_prof.conf");
         DaemonConfig cfg = new DaemonConfig(confF, profF);
@@ -778,7 +778,7 @@ public class CompositorEngineTest {
         FakeRuntime runtime = new FakeRuntime(driver.events);
         CompositorEngine engine = new CompositorEngine(cfg, pool, runtime, null);
 
-        // 1. Third-party app starts in PORTRAIT -> switch to TABLET triggers sw600dp resize + cold relaunch
+        // 1. Third-party app starts in PORTRAIT -> switch to TABLET resizes live to sw600dp without force-stop
         int w1 = engine.openOrFocusWindow("com.tencent.mm", "", BridgeProtocol.PROFILE_PORTRAIT, 0, 0, 0, 0);
         int d1 = engine.attachWindowSurface(w1, new Object(), 720, 1440, 280, 60f);
         int oldTid = engine.getWindowSnapshot(w1).taskId;
@@ -789,23 +789,24 @@ public class CompositorEngineTest {
         assertTrue(engine.performWindowAction(w1, BridgeProtocol.WIN_ACTION_SET_PROFILE_TABLET, null));
         WindowSession tabletWs = engine.getWindowSnapshot(w1);
         assertEquals(WindowProfile.TABLET, tabletWs.profile);
-        assertEquals("VirtualDisplay must stay alive across TABLET profile cold relaunch", d1, tabletWs.displayId);
+        assertEquals("VirtualDisplay must stay alive across TABLET profile hot resize", d1, tabletWs.displayId);
         float swDp = (Math.min(tabletWs.contentWidth, tabletWs.contentHeight) * 160f) / tabletWs.contentDpi;
         assertTrue("TABLET profile must guarantee sw >= 600dp even at 130% DPI scale, got " + swDp, swDp >= 600f);
-        assertTrue("Entering TABLET profile must remove old task", runtime.removedTasks.contains(oldTid));
-        assertTrue("Entering TABLET profile must force-stop to clear cached phone layout",
+        assertFalse("Entering TABLET profile must keep existing task alive (hot resize)",
+                runtime.removedTasks.contains(oldTid));
+        assertFalse("Entering TABLET profile must NOT force-stop so active chat/page stack is preserved",
                 runtime.forceStoppedPackages.contains("com.tencent.mm"));
-        assertEquals("Entering TABLET profile must relaunch fresh on the sw600dp VirtualDisplay",
-                launchesBefore + 1, runtime.launchCount);
+        assertEquals("Entering TABLET profile must NOT cold-relaunch by default",
+                launchesBefore, runtime.launchCount);
 
-        // 2. Switching away from TABLET to PORTRAIT also cold-relaunches cleanly
+        // 2. Switching away from TABLET to PORTRAIT also resizes live without force-stop
         runtime.forceStoppedPackages.clear();
         int launchesBeforePortrait = runtime.launchCount;
         assertTrue(engine.performWindowAction(w1, BridgeProtocol.WIN_ACTION_SET_PROFILE_PORTRAIT, null));
         assertEquals(WindowProfile.PORTRAIT, engine.getWindowSnapshot(w1).profile);
-        assertTrue("Leaving TABLET profile must force-stop so app exits tablet mode cleanly",
+        assertFalse("Leaving TABLET profile must NOT force-stop",
                 runtime.forceStoppedPackages.contains("com.tencent.mm"));
-        assertEquals(launchesBeforePortrait + 1, runtime.launchCount);
+        assertEquals(launchesBeforePortrait, runtime.launchCount);
 
         // 3. Switching PORTRAIT -> DESKTOP (non-TABLET) must NOT force-stop or cold-relaunch
         runtime.forceStoppedPackages.clear();
@@ -824,5 +825,120 @@ public class CompositorEngineTest {
         assertEquals(WindowProfile.TABLET, engine.getWindowSnapshot(wSettings).profile);
         assertFalse("com.android.settings must never be force-stopped on TABLET profile switch",
                 runtime.forceStoppedPackages.contains("com.android.settings"));
+    }
+
+    @Test
+    public void repeatedProfileSwitchesDuringOffSurfaceResizeTransientNeverAutoMinimize() throws Exception {
+        File confF = new File(tmpDir.getRoot(), "profile_switch_grace_main.conf");
+        File profF = new File(tmpDir.getRoot(), "profile_switch_grace_prof.conf");
+        DaemonConfig cfg = new DaemonConfig(confF, profF);
+        cfg.updateRuntimeConfig(BridgeProtocol.INPUT_BACKEND_AUTO, 4, 1920, 1200, 240);
+
+        RecordingDriver driver = new RecordingDriver();
+        VirtualDisplayPool pool = new VirtualDisplayPool(driver, 4, false);
+        FakeRuntime runtime = new FakeRuntime(driver.events);
+        CompositorEngine engine = new CompositorEngine(cfg, pool, runtime, null);
+
+        int wSettings = engine.openOrFocusWindow("com.android.settings", "", BridgeProtocol.PROFILE_PORTRAIT, 0, 0, 0, 0);
+        int dSettings = engine.attachWindowSurface(wSettings, new Object(), 618, 1274, 240, 60f);
+        WindowSession ws = engine.getWindowSnapshot(wSettings);
+        int tid = ws.taskId;
+
+        // Simulate window already past initial launch grace period
+        long now = System.currentTimeMillis();
+        ws.lastLaunchAtMs = now - 10_000L;
+        ws.lastActiveAtMs = now - 5_000L;
+
+        // Simulate consecutive mode switches where TaskStackObserver fires reconcile while
+        // off-surface resize momentarily drops the visible task (runningBg remains true).
+        int[] actions = new int[] {
+                BridgeProtocol.WIN_ACTION_SET_PROFILE_DESKTOP,
+                BridgeProtocol.WIN_ACTION_SET_PROFILE_TABLET,
+                BridgeProtocol.WIN_ACTION_SET_PROFILE_PORTRAIT,
+                BridgeProtocol.WIN_ACTION_SET_PROFILE_TABLET
+        };
+        for (int i = 0; i < actions.length; i++) {
+            assertTrue(engine.performWindowAction(wSettings, actions[i], null));
+            long resizeTs = engine.getWindowSnapshot(wSettings).lastResizeAtMs;
+            assertTrue("Profile switch must record lastResizeAtMs", resizeTs > 0L);
+            assertEquals(0, engine.getWindowSnapshot(wSettings).emptyDisplayTicks);
+            assertEquals(0L, engine.getWindowSnapshot(wSettings).emptySinceMs);
+
+            runtime.visibleTaskByDisplay.remove(dSettings);
+            runtime.runningBgTasks.add(tid);
+            engine.reconcileWithSystemTasks(resizeTs + 100L);
+            engine.reconcileWithSystemTasks(resizeTs + CompositorEngine.EMPTY_DISPLAY_SETTLE_MS + 100L);
+
+            WindowSession after = engine.getWindowSnapshot(wSettings);
+            assertNotNull("Repeated profile switch must never close window", after);
+            assertEquals("Repeated profile switch must never auto-minimize during resize grace window",
+                    BridgeProtocol.STATE_LIVE, after.state);
+            assertEquals(0, after.emptyDisplayTicks);
+        }
+
+        // Once well past resize grace period, a genuine background move still minimizes after settle
+        long afterGrace = engine.getWindowSnapshot(wSettings).lastResizeAtMs + CompositorEngine.RESIZE_RECONCILE_GRACE_MS + 500L;
+        engine.reconcileWithSystemTasks(afterGrace);
+        engine.reconcileWithSystemTasks(afterGrace + CompositorEngine.EMPTY_DISPLAY_SETTLE_MS + 50L);
+        assertEquals(BridgeProtocol.STATE_MINIMIZED, engine.getWindowSnapshot(wSettings).state);
+    }
+
+    @Test
+    public void slowVirtualDisplayResizeDoesNotBlockSceneQueriesOrPoolReads() throws Exception {
+        java.util.concurrent.CountDownLatch resizeEntered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch allowResizeFinish = new java.util.concurrent.CountDownLatch(1);
+        RecordingDriver blockingDriver = new RecordingDriver() {
+            @Override
+            public void resizeVirtualDisplay(Object handle, int width, int height, int dpi) {
+                super.resizeVirtualDisplay(handle, width, height, dpi);
+                resizeEntered.countDown();
+                try {
+                    allowResizeFinish.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        };
+        FakeRuntime runtime = new FakeRuntime();
+        File confF = new File(tmpDir.getRoot(), "resize_nonblock_main.conf");
+        File profF = new File(tmpDir.getRoot(), "resize_nonblock_prof.conf");
+        DaemonConfig cfg = new DaemonConfig(confF, profF);
+        cfg.updateRuntimeConfig(BridgeProtocol.INPUT_BACKEND_AUTO, 4, 1920, 1200, 240);
+        VirtualDisplayPool pool = new VirtualDisplayPool(blockingDriver, 4, false);
+        CompositorEngine engine = new CompositorEngine(cfg, pool, runtime, null);
+
+        int w1 = engine.openOrFocusWindow("com.tencent.mm", "", BridgeProtocol.PROFILE_DESKTOP, 0, 0, 0, 0);
+        assertTrue(engine.attachWindowSurface(w1, new Object(), 1000, 700, 240, 60f) > 0);
+
+        java.util.concurrent.atomic.AtomicBoolean resizeResult = new java.util.concurrent.atomic.AtomicBoolean(false);
+        Thread resizer = new Thread(() -> {
+            resizeResult.set(engine.performWindowAction(w1, BridgeProtocol.WIN_ACTION_TOGGLE_MAXIMIZE, null));
+        }, "TestSlowResizer");
+        resizer.start();
+
+        assertTrue("Resize thread must enter driver.resizeVirtualDisplay",
+                resizeEntered.await(3, java.util.concurrent.TimeUnit.SECONDS));
+
+        // While driver.resizeVirtualDisplay is blocked mid-flight, another thread MUST be able to
+        // read scene JSON, window snapshots, and active display count immediately without blocking!
+        java.util.concurrent.CountDownLatch readerDone = new java.util.concurrent.CountDownLatch(1);
+        Thread reader = new Thread(() -> {
+            String json = engine.toSceneJson();
+            WindowSession snap = engine.getWindowSnapshot(w1);
+            int activeCount = engine.getActiveDisplayCount();
+            if (json != null && !json.isEmpty() && snap != null && activeCount == 1) {
+                readerDone.countDown();
+            }
+        }, "TestSceneReader");
+        reader.start();
+
+        try {
+            assertTrue("Scene queries & pool reads MUST NOT block while VirtualDisplay resize is in flight",
+                    readerDone.await(2, java.util.concurrent.TimeUnit.SECONDS));
+        } finally {
+            allowResizeFinish.countDown();
+        }
+        resizer.join(3000L);
+        assertTrue(resizeResult.get());
     }
 }

@@ -72,6 +72,7 @@ fun CompositorWindowFrameNode(
     canvasW: Int,
     canvasH: Int,
     dockInsetDp: Float = CompositorGeometry.DOCK_INSET_DP,
+    topBarDp: Float = CompositorGeometry.TOP_BAR_DP,
     occludedByFullscreen: Boolean = false,
     onSnapPreviewChanged: (WindowRect?) -> Unit,
     modifier: Modifier = Modifier,
@@ -86,6 +87,7 @@ fun CompositorWindowFrameNode(
     val currentWin by rememberUpdatedState(window)
     val currentWindowInteraction by rememberUpdatedState(onWindowInteraction)
     val currentDockInsetDp by rememberUpdatedState(dockInsetDp)
+    val currentTopBarDp by rememberUpdatedState(topBarDp)
 
     var isInteracting by remember(window.windowId) { mutableStateOf(false) }
     var liveFrame by remember(window.windowId) { mutableStateOf(window.frame) }
@@ -242,7 +244,7 @@ fun CompositorWindowFrameNode(
                                             val l = (startRoot.x.roundToInt() - w / 2)
                                                 .coerceIn(10, (canvasW - w - 10).coerceAtLeast(10))
                                             val t = (currentWin.frame.top + 6).coerceAtLeast(
-                                                CompositorGeometry.dpToPx(CompositorGeometry.TOP_BAR_DP, densityVal),
+                                                CompositorGeometry.dpToPx(currentTopBarDp, densityVal),
                                             )
                                             WindowRect(l, t, l + w, t + h)
                                         } else {
@@ -268,6 +270,7 @@ fun CompositorWindowFrameNode(
                                                 canvasW,
                                                 canvasH,
                                                 densityVal,
+                                                currentTopBarDp,
                                             )
                                             lastLive = next
                                             liveFrame = next
@@ -278,12 +281,13 @@ fun CompositorWindowFrameNode(
                                                 canvasW,
                                                 canvasH,
                                                 densityVal,
+                                                currentTopBarDp,
                                             )
                                             activeSnap = snap
                                             onSnapPreviewChanged(
                                                 snap?.let {
                                                     CompositorGeometry.computeSnapPreviewRect(
-                                                        it, canvasW, canvasH, densityVal, currentDockInsetDp,
+                                                        it, canvasW, canvasH, densityVal, currentDockInsetDp, currentTopBarDp,
                                                     )
                                                 },
                                             )
@@ -292,7 +296,7 @@ fun CompositorWindowFrameNode(
                                             val snap = activeSnap
                                             val finalFrame = if (snap != null) {
                                                 CompositorGeometry.computeSnapPreviewRect(
-                                                    snap, canvasW, canvasH, densityVal, currentDockInsetDp,
+                                                    snap, canvasW, canvasH, densityVal, currentDockInsetDp, currentTopBarDp,
                                                 )
                                             } else {
                                                 lastLive
@@ -386,7 +390,7 @@ fun CompositorWindowFrameNode(
                                 })
                                 fun snap(presentation: String) {
                                     val rect = CompositorGeometry.computeSnapPreviewRect(
-                                        presentation, canvasW, canvasH, densityVal, currentDockInsetDp,
+                                        presentation, canvasW, canvasH, densityVal, currentDockInsetDp, currentTopBarDp,
                                     )
                                     armResizeBridge(shrinking = rect.width < currentWin.frame.width || rect.height < currentWin.frame.height)
                                     BridgeClient.updateWindowFrameAsync(currentWin.windowId, rect.left, rect.top, rect.right, rect.bottom, presentation)
@@ -571,14 +575,14 @@ fun CompositorWindowFrameNode(
             }
 
             val getFrameCoords = { frameCoords }
-            ResizeHandleZone(ResizeEdge.E, Alignment.CenterEnd, Modifier.width(14.dp).height((frameHeightDp - 52.dp).coerceAtLeast(36.dp)), currentWin, headerHeightPx, getFrameCoords, canvasW, canvasH, densityVal, onStart, { liveFrame = it }, onCommit, onCancel)
-            ResizeHandleZone(ResizeEdge.W, Alignment.CenterStart, Modifier.width(14.dp).height((frameHeightDp - 52.dp).coerceAtLeast(36.dp)), currentWin, headerHeightPx, getFrameCoords, canvasW, canvasH, densityVal, onStart, { liveFrame = it }, onCommit, onCancel)
-            ResizeHandleZone(ResizeEdge.S, Alignment.BottomCenter, Modifier.height(14.dp).width((frameWidthDp - 52.dp).coerceAtLeast(36.dp)), currentWin, headerHeightPx, getFrameCoords, canvasW, canvasH, densityVal, onStart, { liveFrame = it }, onCommit, onCancel)
-            ResizeHandleZone(ResizeEdge.N, Alignment.TopCenter, Modifier.height(5.dp).width((frameWidthDp - 180.dp).coerceAtLeast(36.dp)), currentWin, headerHeightPx, getFrameCoords, canvasW, canvasH, densityVal, onStart, { liveFrame = it }, onCommit, onCancel)
-            ResizeHandleZone(ResizeEdge.SE, Alignment.BottomEnd, Modifier.size(26.dp), currentWin, headerHeightPx, getFrameCoords, canvasW, canvasH, densityVal, onStart, { liveFrame = it }, onCommit, onCancel, showGrip = true)
-            ResizeHandleZone(ResizeEdge.SW, Alignment.BottomStart, Modifier.size(26.dp), currentWin, headerHeightPx, getFrameCoords, canvasW, canvasH, densityVal, onStart, { liveFrame = it }, onCommit, onCancel)
-            ResizeHandleZone(ResizeEdge.NE, Alignment.TopEnd, Modifier.size(16.dp), currentWin, headerHeightPx, getFrameCoords, canvasW, canvasH, densityVal, onStart, { liveFrame = it }, onCommit, onCancel)
-            ResizeHandleZone(ResizeEdge.NW, Alignment.TopStart, Modifier.size(16.dp), currentWin, headerHeightPx, getFrameCoords, canvasW, canvasH, densityVal, onStart, { liveFrame = it }, onCommit, onCancel)
+            ResizeHandleZone(ResizeEdge.E, Alignment.CenterEnd, Modifier.width(14.dp).height((frameHeightDp - 52.dp).coerceAtLeast(36.dp)), currentWin, headerHeightPx, getFrameCoords, canvasW, canvasH, densityVal, onStart, { liveFrame = it }, onCommit, onCancel, topBarDp = currentTopBarDp)
+            ResizeHandleZone(ResizeEdge.W, Alignment.CenterStart, Modifier.width(14.dp).height((frameHeightDp - 52.dp).coerceAtLeast(36.dp)), currentWin, headerHeightPx, getFrameCoords, canvasW, canvasH, densityVal, onStart, { liveFrame = it }, onCommit, onCancel, topBarDp = currentTopBarDp)
+            ResizeHandleZone(ResizeEdge.S, Alignment.BottomCenter, Modifier.height(14.dp).width((frameWidthDp - 52.dp).coerceAtLeast(36.dp)), currentWin, headerHeightPx, getFrameCoords, canvasW, canvasH, densityVal, onStart, { liveFrame = it }, onCommit, onCancel, topBarDp = currentTopBarDp)
+            ResizeHandleZone(ResizeEdge.N, Alignment.TopCenter, Modifier.height(5.dp).width((frameWidthDp - 180.dp).coerceAtLeast(36.dp)), currentWin, headerHeightPx, getFrameCoords, canvasW, canvasH, densityVal, onStart, { liveFrame = it }, onCommit, onCancel, topBarDp = currentTopBarDp)
+            ResizeHandleZone(ResizeEdge.SE, Alignment.BottomEnd, Modifier.size(26.dp), currentWin, headerHeightPx, getFrameCoords, canvasW, canvasH, densityVal, onStart, { liveFrame = it }, onCommit, onCancel, showGrip = true, topBarDp = currentTopBarDp)
+            ResizeHandleZone(ResizeEdge.SW, Alignment.BottomStart, Modifier.size(26.dp), currentWin, headerHeightPx, getFrameCoords, canvasW, canvasH, densityVal, onStart, { liveFrame = it }, onCommit, onCancel, topBarDp = currentTopBarDp)
+            ResizeHandleZone(ResizeEdge.NE, Alignment.TopEnd, Modifier.size(16.dp), currentWin, headerHeightPx, getFrameCoords, canvasW, canvasH, densityVal, onStart, { liveFrame = it }, onCommit, onCancel, topBarDp = currentTopBarDp)
+            ResizeHandleZone(ResizeEdge.NW, Alignment.TopStart, Modifier.size(16.dp), currentWin, headerHeightPx, getFrameCoords, canvasW, canvasH, densityVal, onStart, { liveFrame = it }, onCommit, onCancel, topBarDp = currentTopBarDp)
         }
     }
 }

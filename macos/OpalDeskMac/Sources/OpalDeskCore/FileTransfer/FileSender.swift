@@ -73,6 +73,10 @@ public final class FileSender: Sendable {
         state.withLock { $0.activeTransfers.count }
     }
 
+    var trackedTaskCount: Int {
+        state.withLock { $0.activeTasks.count }
+    }
+
     public init(chunkSize: Int = OpalCastProtocol.defaultFileChunkSize) {
         self.chunkSize = max(chunkSize, Self.minimumChunkSize)
     }
@@ -132,7 +136,16 @@ public final class FileSender: Sendable {
             )
         }
 
-        state.withLock { $0.activeTasks[transferId] = task }
+        let shouldCancelImmediately: Bool = state.withLock { s in
+            guard s.activeTransfers[transferId]?.status == .sending else {
+                return true
+            }
+            s.activeTasks[transferId] = task
+            return false
+        }
+        if shouldCancelImmediately {
+            task.cancel()
+        }
         return transferId
     }
 
@@ -154,6 +167,34 @@ public final class FileSender: Sendable {
         sendAbortSync(transferId: transferId, sendFrame: sendFrame)
         if let updated {
             onProgress(updated)
+        }
+    }
+
+    /// Cancels all active transfers (e.g., on disconnect or app termination), clearing tracked state
+    /// and cancelling every background file-streaming task.
+    public func cancelAll(
+        sendFrame: (@Sendable (OpalCastFrame) -> Void)? = nil,
+        onProgress: (@Sendable (FileTransferProgress) -> Void)? = nil
+    ) {
+        let drained: (tasks: [Task<Void, Never>], cancelled: [FileTransferProgress]) = state.withLock { s in
+            let tasks = Array(s.activeTasks.values)
+            let cancelled = s.activeTransfers.values.map { progress -> FileTransferProgress in
+                var copy = progress
+                copy.status = .cancelled
+                return copy
+            }
+            s.activeTasks.removeAll()
+            s.activeTransfers.removeAll()
+            return (tasks, cancelled)
+        }
+        for task in drained.tasks {
+            task.cancel()
+        }
+        for progress in drained.cancelled {
+            if let sendFrame {
+                sendAbortSync(transferId: progress.transferId, sendFrame: sendFrame)
+            }
+            onProgress?(progress)
         }
     }
 

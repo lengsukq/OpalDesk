@@ -1,5 +1,9 @@
 package io.github.lengsukq.opaldesk.daemon.platform;
 
+import io.github.lengsukq.opaldesk.daemon.util.AtomicFiles;
+
+import java.io.File;
+import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.Collections;
@@ -59,15 +63,40 @@ public final class HostAudioRouteHelper {
     }
 
     private final AudioRouteBackend backend;
+    private volatile File backupFile;
     private volatile boolean forcePhoneSpeakerActive = false;
     private volatile boolean routeModified = false;
 
     public HostAudioRouteHelper() {
-        this(new ReflectionAudioRouteBackend());
+        this(new ReflectionAudioRouteBackend(), null);
     }
 
     public HostAudioRouteHelper(AudioRouteBackend backend) {
+        this(backend, null);
+    }
+
+    public HostAudioRouteHelper(AudioRouteBackend backend, File backupFile) {
         this.backend = (backend != null) ? backend : new ReflectionAudioRouteBackend();
+        this.backupFile = backupFile;
+    }
+
+    public synchronized void setBackupFile(File backupFile) {
+        this.backupFile = backupFile;
+        if (backupFile != null && routeModified) {
+            writeDirtyBackupLocked();
+        }
+    }
+
+    /**
+     * Restores system default media audio routing on startup if a dirty backup marker was left
+     * behind by a previously crashed / killed daemon.
+     */
+    public synchronized boolean recoverFromPreviousCrashIfNeeded() {
+        File file = backupFile;
+        if (file == null || !file.isFile()) return false;
+        RouteResult res = applyForcePhoneSpeaker(false, false);
+        System.out.println("OPALDESK_AUDIO_ROUTE_RECOVERED method=" + res.method + " ok=" + res.ok);
+        return true;
     }
 
     public boolean isForcePhoneSpeakerActive() {
@@ -106,6 +135,7 @@ public final class HostAudioRouteHelper {
     synchronized RouteResult applyForcePhoneSpeaker(boolean enabled, boolean isReapply) {
         String suffix = isReapply ? "_reapply" : "";
         if (enabled) {
+            writeDirtyBackupLocked();
             boolean strategyOk = safeCall("setPreferredSpeakerForMediaStrategy",
                     backend::setPreferredSpeakerForMediaStrategy);
             boolean forceUseOk = safeCall("setForceUse(FOR_MEDIA,FORCE_SPEAKER)",
@@ -125,6 +155,8 @@ public final class HostAudioRouteHelper {
             forcePhoneSpeakerActive = true;
             if (ok) {
                 routeModified = true;
+            } else if (!routeModified) {
+                deleteBackupQuietlyLocked();
             }
             logRoute(true, method, ok);
             return new RouteResult(true, method, ok);
@@ -137,8 +169,26 @@ public final class HostAudioRouteHelper {
             String method = formatRestoreMethod(strategyCleared, forceCleared);
             forcePhoneSpeakerActive = false;
             routeModified = false;
+            deleteBackupQuietlyLocked();
             logRoute(false, method, ok);
             return new RouteResult(false, method, ok);
+        }
+    }
+
+    private void writeDirtyBackupLocked() {
+        File file = backupFile;
+        if (file == null) return;
+        try {
+            AtomicFiles.writeAtomicUtf8(file, "forcePhoneSpeaker=1\n", AtomicFiles.MODE_OWNER_RW);
+        } catch (IOException e) {
+            System.err.println("OPALDESK_AUDIO_BACKUP_SAVE_WARN: " + e.getMessage());
+        }
+    }
+
+    private void deleteBackupQuietlyLocked() {
+        File file = backupFile;
+        if (file != null && file.exists() && !file.delete()) {
+            System.err.println("OPALDESK_AUDIO_BACKUP_DELETE_WARN path=" + file.getAbsolutePath());
         }
     }
 

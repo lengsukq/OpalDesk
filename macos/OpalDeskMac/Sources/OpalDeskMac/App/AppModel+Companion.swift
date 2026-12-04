@@ -239,6 +239,8 @@ extension AppModel {
         notificationBridge.isEnabled = preferences.notificationsSyncEnabled
         notificationBridge.autoCopyOtpToClipboard = preferences.autoCopyOtpEnabled
         mediaBridge.isEnabled = preferences.mediaRemoteControlEnabled
+        popoutManager.updateMapCommandToCtrl(preferences.mapCommandToCtrl)
+        popoutManager.updateHideLocalCursor(preferences.hideLocalCursor)
         popoutManager.updateEdgeNavigationGestures(preferences.enableEdgeNavigationGestures)
         discovery.setBleScanningEnabled(preferences.bleNearbyDiscoveryEnabled)
 
@@ -289,6 +291,7 @@ extension AppModel {
     func notifyMainSessionAuthChanged(_ authenticated: Bool) {
         mainSessionAuthLock.withLock { $0 = authenticated }
         companionManager.setMainSessionActive(authenticated)
+        clipboardSync.resetRemoteSequence()
 
         if authenticated {
             bleHotspotProbeTask?.cancel()
@@ -328,7 +331,6 @@ extension AppModel {
             onLocalChange: { [weak self] seq, text in
                 guard let self else { return }
                 if self.isAuthenticated {
-                    self.companionManager.recordExternalClipboardDigest(ClipboardSyncManager.textDigest(text))
                     self.session.send(.inputText(InputTextPayload(mode: .setClipboardOnly, seq: seq, text: text)))
                 } else if self.companionManager.isAuthenticated {
                     _ = self.companionManager.sendClipboardText(seq: seq, text: text)
@@ -337,7 +339,6 @@ extension AppModel {
             onLocalImageChange: { [weak self] seq, pngData in
                 guard let self else { return }
                 if self.isAuthenticated {
-                    self.companionManager.recordExternalClipboardDigest(ClipboardSyncManager.imageDigest(pngData))
                     let payload = InputImagePayload(mode: .setClipboardImageOnly, seq: seq, pngData: pngData)
                     do {
                         self.session.send(try OpalCastFrame.inputImage(payload))
@@ -687,18 +688,18 @@ extension AppModel {
     public func sendPlainTextToRemoteClipboard(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        let seq = nextCompanionClipboardSeq
-        nextCompanionClipboardSeq += 1
+        let seq = clipboardSync.nextSequence()
 
         if isAuthenticated {
-            companionManager.recordExternalClipboardDigest(ClipboardSyncManager.textDigest(trimmed))
+            clipboardSync.recordCommittedText(trimmed)
             session.send(.inputText(InputTextPayload(mode: .setClipboardOnly, seq: seq, text: trimmed)))
             showToast(OpalL10n.format("app.clipboard.sent_fmt", activeChannelDeviceName))
         } else if companionManager.isAuthenticated {
+            clipboardSync.recordCommittedText(trimmed)
             if companionManager.sendClipboardText(seq: seq, text: trimmed) {
                 showToast(OpalL10n.format("app.clipboard.sent_companion_fmt", activeChannelDeviceName))
             } else {
-                // Even if deduped against identical digest, force push explicitly requested by user action.
+                // Explicit user action succeeds even when background clipboard auto-sync is disabled.
                 _ = companionManager.sendFrame(
                     .inputText(InputTextPayload(mode: .setClipboardOnly, seq: seq, text: trimmed)),
                     allowDropOnCongestion: false
@@ -747,6 +748,9 @@ extension AppModel {
             bleHotspotProbeTask?.cancel()
             bleHotspotProbeTask = nil
             bleHotspotBanner = nil
+            if !isAuthenticated {
+                clipboardSync.resetRemoteSequence()
+            }
             ensureSharedBridgesStarted()
             _ = companionManager.requestAppList()
             updateClipboardSyncLifecycle()
@@ -782,6 +786,10 @@ extension AppModel {
         mediaState = nil
         hostTopApp = HostTopAppState()
         cachedCompanionApps = []
+        fileSender.cancelAll(onProgress: { [weak self] progress in
+            Task { @MainActor [weak self] in self?.handleFileSenderProgress(progress) }
+        })
+        fileBrowserUploadTransferMap.removeAll()
         cancelPendingFileTransferWaiters(reason: reason)
         Task { await self.unmountFinderIfNeeded(showToastOnSuccess: false) }
     }

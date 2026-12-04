@@ -462,4 +462,96 @@ public class AndroidDisplayPowerHelperTest {
         assertFalse(detector.onEvent(VolumeKeyWakeDetector.EV_KEY, DoubleTapWakeDetector.KEY_POWER, 1, 4000L));
         assertFalse(detector.onEvent(DoubleTapWakeDetector.EV_ABS, VolumeKeyWakeDetector.KEY_VOLUMEUP, 1, 4050L));
     }
+
+    @Test
+    public void externalDisplayOverrideJournalPersistsShutdownDrainsAndRecoversAfterCrash() throws Exception {
+        java.io.File tmpDir = java.nio.file.Files.createTempDirectory("opal_ext_disp_journal_test").toFile();
+        java.io.File backup = new java.io.File(tmpDir, "opaldesk_ext_display_backup.conf");
+
+        ExternalDisplayOverrideJournal crashed = new ExternalDisplayOverrideJournal(backup);
+        crashed.markScaling(2, true);
+        crashed.markSize(2, true);
+        crashed.markPreferredMode(2, true);
+        crashed.markRotation(3, true);
+        assertTrue("Override journal must persist while overrides are active", backup.isFile());
+        assertTrue(crashed.hasScalingOverride(2));
+
+        // Simulate daemon restart after crash: recovers all 4 categories and removes backup file
+        List<String> recoveredOps = new ArrayList<>();
+        ExternalDisplayOverrideJournal restarted = new ExternalDisplayOverrideJournal(backup);
+        int recovered = restarted.recoverFromPreviousCrash(new ExternalDisplayOverrideJournal.OverrideResetter() {
+            @Override public void resetScaling(int displayId) { recoveredOps.add("scaling:" + displayId); }
+            @Override public void resetSize(int displayId) { recoveredOps.add("size:" + displayId); }
+            @Override public void resetPreferredMode(int displayId) { recoveredOps.add("edid:" + displayId); }
+            @Override public void resetRotation(int displayId) { recoveredOps.add("rotation:" + displayId); }
+        });
+        assertEquals(4, recovered);
+        assertEquals(java.util.Arrays.asList("scaling:2", "size:2", "edid:2", "rotation:3"), recoveredOps);
+        assertFalse("Journal file must be deleted after crash recovery", backup.exists());
+
+        // Second startup without stale journal is a clean no-op
+        recoveredOps.clear();
+        assertEquals(0, restarted.recoverFromPreviousCrash(new ExternalDisplayOverrideJournal.OverrideResetter() {
+            @Override public void resetScaling(int displayId) { recoveredOps.add("scaling:" + displayId); }
+            @Override public void resetSize(int displayId) { recoveredOps.add("size:" + displayId); }
+            @Override public void resetPreferredMode(int displayId) { recoveredOps.add("edid:" + displayId); }
+            @Override public void resetRotation(int displayId) { recoveredOps.add("rotation:" + displayId); }
+        }));
+        assertTrue(recoveredOps.isEmpty());
+
+        // Clean shutdown drain returns all tracked overrides and deletes journal file
+        restarted.markSize(4, true);
+        restarted.markRotation(4, true);
+        assertTrue(backup.isFile());
+        ExternalDisplayOverrideJournal.Snapshot drained = restarted.drainAll();
+        assertFalse(backup.exists());
+        ExternalDisplayOverrideJournal.applySnapshot(drained, new ExternalDisplayOverrideJournal.OverrideResetter() {
+            @Override public void resetScaling(int displayId) { recoveredOps.add("scaling:" + displayId); }
+            @Override public void resetSize(int displayId) { recoveredOps.add("size:" + displayId); }
+            @Override public void resetPreferredMode(int displayId) { recoveredOps.add("edid:" + displayId); }
+            @Override public void resetRotation(int displayId) { recoveredOps.add("rotation:" + displayId); }
+        });
+        assertEquals(java.util.Arrays.asList("size:4", "rotation:4"), recoveredOps);
+    }
+
+    @Test
+    public void blackoutJournalPersistsAcrossCrashAndRecoversBrightnessOnRestart() throws Exception {
+        java.io.File tmpDir = java.nio.file.Files.createTempDirectory("opaldesk_blackout_journal_").toFile();
+        java.io.File backup = new java.io.File(tmpDir, "opaldesk_blackout_backup.conf");
+        try {
+            FakeDisplayPowerBackend backend1 = new FakeDisplayPowerBackend();
+            backend1.capturedBrightness = new DisplayBrightnessRestorer.BrightnessSnapshot(204, 0.8f);
+            List<Boolean> stateChanges = new ArrayList<>();
+            HostScreenWakeMonitor monitor1 = new HostScreenWakeMonitor((gen, onWake) -> {});
+            AndroidDisplayPowerHelper crashedSession = new AndroidDisplayPowerHelper(null, backend1, monitor1);
+            crashedSession.setBlackoutBackupFile(backup);
+            crashedSession.setHostScreenPowerChangeListener(stateChanges::add);
+
+            assertTrue(crashedSession.setPrimaryPhysicalDisplayPower(false));
+            assertTrue("Blackout journal must be persisted before/during blackout", backup.isFile());
+            assertEquals(java.util.Collections.singletonList(true), stateChanges);
+
+            // Simulate daemon crash & restart with a fresh helper instance
+            FakeDisplayPowerBackend backend2 = new FakeDisplayPowerBackend();
+            HostScreenWakeMonitor monitor2 = new HostScreenWakeMonitor((gen, onWake) -> {});
+            AndroidDisplayPowerHelper restartedSession = new AndroidDisplayPowerHelper(null, backend2, monitor2);
+            restartedSession.setBlackoutBackupFile(backup);
+
+            assertTrue("Startup crash recovery must wake primary display",
+                    restartedSession.recoverHostBlackoutFromPreviousCrash());
+            assertFalse(restartedSession.isHostScreenOff());
+            assertEquals(1, backend2.surfaceOnCalls);
+            assertEquals(1, backend2.restoreScBrightnessCalls);
+            assertEquals(0.8f, backend2.lastRestoredBrightness, 0.01f);
+            assertNotNull(backend2.lastRefreshedSnapshot);
+            assertEquals(204, backend2.lastRefreshedSnapshot.rawSetting);
+            assertFalse("Blackout journal must be deleted after recovery", backup.exists());
+
+            // Second recovery without stale journal is a clean no-op
+            assertFalse(restartedSession.recoverHostBlackoutFromPreviousCrash());
+        } finally {
+            backup.delete();
+            tmpDir.delete();
+        }
+    }
 }

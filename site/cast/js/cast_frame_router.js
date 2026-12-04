@@ -42,18 +42,33 @@ import { t } from './i18n.js';
 const $ = (id) => document.getElementById(id);
 
 export function handleRemoteClipboardText(app, text) {
-  if (document.hasFocus() && navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(text).then(
-      () => app.showToast(t('cast.clipboardSyncedToast')),
-      () => app.showToast(t('cast.clipboardReceivedToast'), t('cast.clipboardCopyAction'), () => app.copyText(text, t('cast.clipboardCopiedToast')))
-    );
-  } else {
+  const showFallbackToast = () => {
     app.showToast(t('cast.clipboardReceivedToast'), t('cast.clipboardCopyAction'), () => app.copyText(text, t('cast.clipboardCopiedToast')));
+  };
+  if (app.desktop?.enabled && typeof app.desktop.writeClipboardText === 'function') {
+    app.desktop.writeClipboardText(text).then(
+      (ok) => {
+        if (ok) {
+          app.showToast(t('cast.clipboardSyncedToast'));
+        } else if (document.hasFocus() && navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(text).then(() => app.showToast(t('cast.clipboardSyncedToast')), showFallbackToast);
+        } else {
+          showFallbackToast();
+        }
+      },
+      showFallbackToast
+    );
+    return;
+  }
+  if (document.hasFocus() && navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(() => app.showToast(t('cast.clipboardSyncedToast')), showFallbackToast);
+  } else {
+    showFallbackToast();
   }
 }
 
 export function handleRemoteClipboardImage(app, pngData) {
-  const writeImg = () => {
+  const writeImgWeb = () => {
     if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) {
       app.showToast(t('cast.clipboardImgUnsupportedToast'));
       return;
@@ -61,13 +76,28 @@ export function handleRemoteClipboardImage(app, pngData) {
     const blob = new Blob([pngData], { type: 'image/png' });
     navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]).then(
       () => app.showToast(t('cast.clipboardImgSyncedToast')),
-      () => app.showToast(t('cast.clipboardImgReceivedToast'), t('cast.clipboardImgCopyAction'), () => writeImg())
+      () => app.showToast(t('cast.clipboardImgReceivedToast'), t('cast.clipboardImgCopyAction'), () => writeImgWeb())
     );
   };
+  if (app.desktop?.enabled && typeof app.desktop.writeClipboardImagePng === 'function') {
+    app.desktop.writeClipboardImagePng(pngData).then(
+      (ok) => {
+        if (ok) {
+          app.showToast(t('cast.clipboardImgSyncedToast'));
+        } else if (document.hasFocus() && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+          writeImgWeb();
+        } else {
+          app.showToast(t('cast.clipboardImgReceivedToast'), t('cast.clipboardImgCopyAction'), () => writeImgWeb());
+        }
+      },
+      () => app.showToast(t('cast.clipboardImgReceivedToast'), t('cast.clipboardImgCopyAction'), () => writeImgWeb())
+    );
+    return;
+  }
   if (document.hasFocus() && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
-    writeImg();
+    writeImgWeb();
   } else {
-    app.showToast(t('cast.clipboardImgReceivedToast'), t('cast.clipboardImgCopyAction'), () => writeImg());
+    app.showToast(t('cast.clipboardImgReceivedToast'), t('cast.clipboardImgCopyAction'), () => writeImgWeb());
   }
 }
 

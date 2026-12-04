@@ -18,21 +18,20 @@ import io.github.lengsukq.opaldesk.input.normalizeAndroidMetaState
 import io.github.lengsukq.opaldesk.protocol.BridgeProtocol
 import io.github.lengsukq.opaldesk.protocol.CompositorGeometry
 import io.github.lengsukq.opaldesk.protocol.CompositorWindow
-import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Intercepts Compose [PointerEventType.Scroll] and unpressed mouse hover directly:
+ * Intercepts Compose [PointerEventType.Scroll] and unpressed mouse/stylus hover directly:
  * `AndroidComposeView` intercepts `GenericMotionEvent` (`ACTION_SCROLL` & `ACTION_HOVER_MOVE`)
  * into Compose `PointerInput` rather than `AndroidView.onGenericMotionListener` whenever
  * ancestor `pointerInput` modifiers exist. Forwarding hover here keeps the VirtualDisplay
- * cursor continuously synchronized before every USB mouse click.
+ * cursor and stylus hover state synchronized before press transitions.
  */
 internal fun Modifier.windowSurfaceHoverAndScrollInput(
     windowId: Int,
     getCurrentWindow: () -> CompositorWindow,
     getCurrentHeaderPx: () -> Int,
     getCurrentCropTopPx: () -> Int,
-    lastHoverEventTime: AtomicLong,
+    hoverInputState: WindowHoverInputState,
 ): Modifier = pointerInput(windowId, "mouse_hover_and_scroll") {
     awaitPointerEventScope {
         while (true) {
@@ -74,62 +73,78 @@ internal fun Modifier.windowSurfaceHoverAndScrollInput(
                         )
                     }
                 }
-            } else if (
-                change.type == PointerType.Mouse &&
-                !change.pressed &&
-                !change.previousPressed &&
-                (ev.type == PointerEventType.Move ||
-                    ev.type == PointerEventType.Enter ||
-                    ev.type == PointerEventType.Exit)
-            ) {
-                val win = getCurrentWindow()
-                if (win.isLive && win.displayId > 0 && size.width > 0 && size.height > 0) {
-                    val canvasX = win.frame.left + change.position.x
-                    val canvasY = win.frame.top + getCurrentHeaderPx() + change.position.y
-                    val occluded = ev.type != PointerEventType.Exit && CompositorGeometry.isPointOccludedByHigherWindow(
-                        target = win,
-                        canvasX = canvasX,
-                        canvasY = canvasY,
-                        visibleWindows = BridgeClient.sceneFlow.value.visibleWindows,
-                    )
-                    val evtTime = change.uptimeMillis.takeIf { it > 0L } ?: SystemClock.uptimeMillis()
-                    val isHoverMove = ev.type == PointerEventType.Move
-                    val prevHoverTime = lastHoverEventTime.get()
-                    val hoverAllowed = !occluded && prevHoverTime != evtTime &&
-                        (!isHoverMove || (evtTime - prevHoverTime) >= 16L)
-                    if (hoverAllowed && lastHoverEventTime.compareAndSet(prevHoverTime, evtTime)) {
+            } else {
+                val isStylusOrEraser = change.type == PointerType.Stylus || change.type == PointerType.Eraser
+                if ((change.type == PointerType.Mouse || isStylusOrEraser) &&
+                    !change.pressed &&
+                    !change.previousPressed &&
+                    (ev.type == PointerEventType.Move ||
+                        ev.type == PointerEventType.Enter ||
+                        ev.type == PointerEventType.Exit)
+                ) {
+                    val win = getCurrentWindow()
+                    if (win.isLive && win.displayId > 0 && size.width > 0 && size.height > 0) {
+                        val canvasX = win.frame.left + change.position.x
+                        val canvasY = win.frame.top + getCurrentHeaderPx() + change.position.y
+                        val occluded = ev.type != PointerEventType.Exit && CompositorGeometry.isPointOccludedByHigherWindow(
+                            target = win,
+                            canvasX = canvasX,
+                            canvasY = canvasY,
+                            visibleWindows = BridgeClient.sceneFlow.value.visibleWindows,
+                        )
                         val hoverAction = when (ev.type) {
                             PointerEventType.Enter -> MotionEvent.ACTION_HOVER_ENTER
                             PointerEventType.Exit -> MotionEvent.ACTION_HOVER_EXIT
                             else -> MotionEvent.ACTION_HOVER_MOVE
                         }
-                        val mappedX = CompositorGeometry.mapViewToDisplayCoord(
-                            change.position.x,
-                            size.width,
-                            win.contentWidth.coerceAtLeast(2),
-                        )
-                        val mappedY = mapViewYToDisplayY(
-                            change.position.y,
-                            size.height,
-                            win.contentHeight.coerceAtLeast(2),
-                            getCurrentCropTopPx(),
-                        )
-                        BridgeClient.injectWindowMotionOneway(
-                            windowId = win.windowId,
-                            action = hoverAction,
-                            downTime = evtTime,
-                            eventTime = evtTime,
-                            source = InputDevice.SOURCE_MOUSE,
-                            buttonState = 0,
-                            actionButton = 0,
-                            hScroll = 0f,
-                            vScroll = 0f,
-                            pointerIds = intArrayOf(0),
-                            toolTypes = intArrayOf(MotionEvent.TOOL_TYPE_MOUSE),
-                            xs = floatArrayOf(mappedX),
-                            ys = floatArrayOf(mappedY),
-                            pressures = floatArrayOf(0f),
-                        )
+                        val evtTime = change.uptimeMillis.takeIf { it > 0L } ?: SystemClock.uptimeMillis()
+                        if (!occluded && hoverInputState.tryClaimHover(isStylusOrEraser, hoverAction, evtTime)) {
+                            val mappedX = CompositorGeometry.mapViewToDisplayCoord(
+                                change.position.x,
+                                size.width,
+                                win.contentWidth.coerceAtLeast(2),
+                            )
+                            val mappedY = mapViewYToDisplayY(
+                                change.position.y,
+                                size.height,
+                                win.contentHeight.coerceAtLeast(2),
+                                getCurrentCropTopPx(),
+                            )
+                            val toolType = when (change.type) {
+                                PointerType.Eraser -> MotionEvent.TOOL_TYPE_ERASER
+                                PointerType.Stylus -> MotionEvent.TOOL_TYPE_STYLUS
+                                else -> MotionEvent.TOOL_TYPE_MOUSE
+                            }
+                            val toolTypes = intArrayOf(toolType)
+                            if (isStylusOrEraser) {
+                                if (hoverAction == MotionEvent.ACTION_HOVER_EXIT) {
+                                    hoverInputState.activeStylusHover.set(null)
+                                } else {
+                                    hoverInputState.activeStylusHover.set(
+                                        StylusHoverSnapshot(0, toolType, mappedX, mappedY, evtTime),
+                                    )
+                                }
+                            }
+                            BridgeClient.injectWindowMotionOneway(
+                                windowId = win.windowId,
+                                action = hoverAction,
+                                downTime = evtTime,
+                                eventTime = evtTime,
+                                source = WindowStylusInputPolicy.resolveMotionSource(
+                                    isMouse = change.type == PointerType.Mouse,
+                                    toolTypes = toolTypes,
+                                ),
+                                buttonState = 0,
+                                actionButton = 0,
+                                hScroll = 0f,
+                                vScroll = 0f,
+                                pointerIds = intArrayOf(0),
+                                toolTypes = toolTypes,
+                                xs = floatArrayOf(mappedX),
+                                ys = floatArrayOf(mappedY),
+                                pressures = floatArrayOf(0f),
+                            )
+                        }
                     }
                 }
             }
@@ -189,7 +204,7 @@ internal fun handleGenericMotionForWindow(
     win: CompositorWindow,
     headerHeightPx: Int,
     cropTopDisplayPx: Int,
-    lastHoverEventTime: AtomicLong,
+    hoverInputState: WindowHoverInputState,
     onFocusRequested: () -> Unit,
 ): Boolean {
     if (ev == null || viewW <= 0 || viewH <= 0) return false
@@ -235,18 +250,49 @@ internal fun handleGenericMotionForWindow(
         masked == MotionEvent.ACTION_HOVER_MOVE ||
         masked == MotionEvent.ACTION_HOVER_EXIT
     ) {
-        val prevHoverTime = lastHoverEventTime.get()
-        val isMove = masked == MotionEvent.ACTION_HOVER_MOVE
-        if (prevHoverTime == ev.eventTime || (isMove && (ev.eventTime - prevHoverTime) in 0L..15L)) {
+        val tool0 = if (ev.pointerCount > 0) ev.getToolType(0) else MotionEvent.TOOL_TYPE_UNKNOWN
+        val isStylusOrEraser = WindowStylusInputPolicy.isStylusToolType(tool0)
+        if (!hoverInputState.tryClaimHover(isStylusOrEraser, masked, ev.eventTime)) {
             return true
         }
-        lastHoverEventTime.set(ev.eventTime)
-        return forwardMotionEventToWindow(viewW, viewH, ev, win, headerHeightPx, cropTopDisplayPx, onFocusRequested)
+        return forwardMotionEventToWindow(
+            viewW, viewH, ev, win, headerHeightPx, cropTopDisplayPx, onFocusRequested, hoverInputState,
+        )
     }
     if (masked == MotionEvent.ACTION_SCROLL) {
-        return forwardMotionEventToWindow(viewW, viewH, ev, win, headerHeightPx, cropTopDisplayPx, onFocusRequested)
+        return forwardMotionEventToWindow(
+            viewW, viewH, ev, win, headerHeightPx, cropTopDisplayPx, onFocusRequested, hoverInputState,
+        )
     }
     return false
+}
+
+internal fun flushStylusHoverExitIfActive(
+    win: CompositorWindow,
+    hoverInputState: WindowHoverInputState?,
+    eventTimeMs: Long = SystemClock.uptimeMillis(),
+) {
+    val snapshot = hoverInputState?.activeStylusHover?.getAndSet(null) ?: return
+    if (!win.isLive || win.displayId <= 0) return
+    val exitTime = eventTimeMs.coerceAtLeast(snapshot.eventTimeMs)
+    hoverInputState.tryClaimHover(isStylus = true, actionMasked = MotionEvent.ACTION_HOVER_EXIT, eventTimeMs = exitTime)
+    val toolTypes = intArrayOf(snapshot.toolType)
+    BridgeClient.injectWindowMotionOneway(
+        windowId = win.windowId,
+        action = MotionEvent.ACTION_HOVER_EXIT,
+        downTime = exitTime,
+        eventTime = exitTime,
+        source = WindowStylusInputPolicy.resolveMotionSource(isMouse = false, toolTypes = toolTypes),
+        buttonState = 0,
+        actionButton = 0,
+        hScroll = 0f,
+        vScroll = 0f,
+        pointerIds = intArrayOf(snapshot.pointerId),
+        toolTypes = toolTypes,
+        xs = floatArrayOf(snapshot.mappedX),
+        ys = floatArrayOf(snapshot.mappedY),
+        pressures = floatArrayOf(0f),
+    )
 }
 
 internal fun forwardMotionEventToWindow(
@@ -257,6 +303,7 @@ internal fun forwardMotionEventToWindow(
     headerHeightPx: Int,
     cropTopDisplayPx: Int,
     onFocusRequested: () -> Unit,
+    hoverInputState: WindowHoverInputState? = null,
 ): Boolean {
     if (ev == null || viewW <= 0 || viewH <= 0) return false
     val masked = ev.actionMasked
@@ -296,19 +343,6 @@ internal fun forwardMotionEventToWindow(
     }
     if (masked == MotionEvent.ACTION_DOWN) {
         WindowSmoothScrollDispatcher.cancelWindow(win.windowId)
-        val isMouseDown = isMouseMotionEvent(ev)
-        io.github.lengsukq.opaldesk.ime.OpalDeskImeChannel.recordWindowPointerDown(
-            windowId = win.windowId,
-            displayId = win.displayId,
-            canvasX = canvasX,
-            canvasY = canvasY,
-            modality = if (isMouseDown) {
-                io.github.lengsukq.opaldesk.ime.InputModality.MOUSE
-            } else {
-                io.github.lengsukq.opaldesk.ime.InputModality.TOUCH
-            },
-            uptimeMs = ev.eventTime.takeIf { it > 0L } ?: SystemClock.uptimeMillis(),
-        )
     }
     if (!win.isLive || win.displayId <= 0) {
         if (!win.focused && masked == MotionEvent.ACTION_DOWN) {
@@ -323,23 +357,45 @@ internal fun forwardMotionEventToWindow(
     val xs = FloatArray(count)
     val ys = FloatArray(count)
     val pressures = FloatArray(count)
+    val touchMajors = FloatArray(count)
+    val touchMinors = FloatArray(count)
 
     val cw = win.contentWidth.coerceAtLeast(2)
     val ch = win.contentHeight.coerceAtLeast(2)
+    val avgScale = ((cw.toFloat() / viewW.coerceAtLeast(1).toFloat()) +
+        (ch.toFloat() / viewH.coerceAtLeast(1).toFloat())) * 0.5f
     for (i in 0 until count) {
         ids[i] = ev.getPointerId(i)
-        toolTypes[i] = ev.getToolType(i)
+        val tt = ev.getToolType(i)
+        toolTypes[i] = tt
         xs[i] = CompositorGeometry.mapViewToDisplayCoord(ev.getX(i), viewW, cw)
         ys[i] = mapViewYToDisplayY(ev.getY(i), viewH, ch, cropTopDisplayPx)
         pressures[i] = ev.getPressure(i)
+        touchMajors[i] = WindowStylusInputPolicy.scaleTouchAxisForDisplay(
+            ev.getTouchMajor(i), tt, masked, avgScale,
+        )
+        touchMinors[i] = WindowStylusInputPolicy.scaleTouchAxisForDisplay(
+            ev.getTouchMinor(i), tt, masked, avgScale,
+        )
     }
 
     val isMouse = isMouseMotionEvent(ev)
-    val effSource = when {
-        isMouse -> InputDevice.SOURCE_MOUSE
-        toolTypes[0] == MotionEvent.TOOL_TYPE_STYLUS -> InputDevice.SOURCE_STYLUS
-        else -> InputDevice.SOURCE_TOUCHSCREEN
+    val hasStylus = WindowStylusInputPolicy.hasStylusTool(toolTypes)
+    if ((masked == MotionEvent.ACTION_HOVER_ENTER || masked == MotionEvent.ACTION_HOVER_MOVE) && hasStylus) {
+        hoverInputState?.activeStylusHover?.set(
+            StylusHoverSnapshot(ids[0], toolTypes[0], xs[0], ys[0], ev.eventTime),
+        )
+    } else if (masked == MotionEvent.ACTION_HOVER_EXIT && hasStylus) {
+        hoverInputState?.activeStylusHover?.set(null)
+    } else if (masked == MotionEvent.ACTION_DOWN) {
+        if (hasStylus) {
+            hoverInputState?.activeStylusHover?.set(null)
+        } else if (!isMouse) {
+            flushStylusHoverExitIfActive(win, hoverInputState, ev.eventTime)
+        }
     }
+    val effSource = WindowStylusInputPolicy.resolveMotionSource(isMouse, toolTypes)
+    val motionFlags = WindowStylusInputPolicy.sanitizeForwardedMotionFlags(ev.flags)
     val normButtonState = if (
         isMouse &&
         (masked == MotionEvent.ACTION_DOWN || masked == MotionEvent.ACTION_MOVE) &&
@@ -377,6 +433,9 @@ internal fun forwardMotionEventToWindow(
         xs = xs,
         ys = ys,
         pressures = pressures,
+        motionFlags = motionFlags,
+        touchMajors = touchMajors,
+        touchMinors = touchMinors,
     )
     return true
 }

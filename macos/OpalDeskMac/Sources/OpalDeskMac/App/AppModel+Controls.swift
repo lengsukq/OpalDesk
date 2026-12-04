@@ -8,34 +8,11 @@ import os
 extension AppModel {
     // MARK: - Window Layout & Input Engine Controls (`0x2B WINDOW_ACTION`)
 
-    public func setAdaptiveSingle(enabled: Bool, defaultWidthDp: Int) {
-        let clampedDp = DisplayPresets.clampSingleWidthDp(defaultWidthDp)
-        preferences.adaptiveSingleEnabled = enabled
-        preferences.defaultSingleWidthDp = clampedDp
-        deviceState.adaptiveSingleEnabled = enabled
-        deviceState.defaultSingleWidthDp = clampedDp
-        streamBridge.sendWindowAction(.setAdaptiveSingle(enabled: enabled, defaultWidthDp: clampedDp), isAuthenticated: isAuthenticated)
-    }
-
-    public func setSingleWidthPreset(widthPct: Int, remember: Bool = true) {
-        let clampedPct = DisplayPresets.clampSingleWidthPct(widthPct)
-        streamBridge.sendWindowAction(
-            .setSingleWidth(pkg: deviceState.topAppPackage, widthPct: clampedPct, remember: remember),
-            isAuthenticated: isAuthenticated
-        )
-        showToast(OpalL10n.format("app.controls.width_fmt", clampedPct))
-    }
-
     public func launchApp(_ app: RemoteAppInfo, mode: OpalCastLaunchMode = .adaptive, slot: Int = 0) {
         streamBridge.sendWindowAction(
             .launchApp(pkg: app.pkg, cls: app.cls, mode: mode, slot: slot, userId: app.userId),
             isAuthenticated: isAuthenticated
         )
-    }
-
-    public func setTilingTopology(_ topology: OpalCastTilingTopology, pkgs: [String] = [], ratios: [Int]? = nil) {
-        streamBridge.sendWindowAction(.setTiling(topology: topology, pkgs: pkgs, ratios: ratios), isAuthenticated: isAuthenticated)
-        showToast(topology == .exit ? OpalL10n.text("app.controls.exit_split") : OpalL10n.format("app.controls.switched_layout_fmt", topology.displayName))
     }
 
     public func reloadCurrentAppDPI() {
@@ -62,10 +39,29 @@ extension AppModel {
         lastCanvasSize = viewSize
         lastBackingScale = backingScale
 
-        guard isAuthenticated, selectedPreset == .matchWindow else { return }
+        guard isAuthenticated,
+              DisplayResizePolicy.shouldFollowCanvasSize(
+                  preset: selectedPreset,
+                  isWindowFullscreen: isWindowFullscreen,
+                  isFullscreenTransitioning: isFullscreenTransitioning,
+                  displayMode: displayMode
+              )
+        else {
+            return
+        }
         resizeDebounceTask?.cancel()
         resizeDebounceTask = Task { [weak self] in
             guard await sleepCancellable(nanoseconds: Tuning.resizeDebounceNs), let self else { return }
+            guard self.isAuthenticated,
+                  DisplayResizePolicy.shouldFollowCanvasSize(
+                      preset: self.selectedPreset,
+                      isWindowFullscreen: self.isWindowFullscreen,
+                      isFullscreenTransitioning: self.isFullscreenTransitioning,
+                      displayMode: self.displayMode
+                  )
+            else {
+                return
+            }
             let target = CoordinateMapper.aspectExactAdaptiveResolution(
                 viewSize: viewSize,
                 backingScale: backingScale,
@@ -75,18 +71,53 @@ extension AppModel {
         }
     }
 
+    public func toggleMainWindowFullscreen() {
+        guard let window = resolvedMainDisplayWindow() else { return }
+        window.toggleFullScreen(nil)
+    }
+
+    public func handleMainWindowFullscreenTransition(_ isTransitioning: Bool) {
+        fullscreenTransitionSafetyTask?.cancel()
+        fullscreenTransitionSafetyTask = nil
+        isFullscreenTransitioning = isTransitioning
+        guard isTransitioning else { return }
+        resizeDebounceTask?.cancel()
+        fullscreenTransitionSafetyTask = Task { [weak self] in
+            guard await sleepCancellable(nanoseconds: Tuning.fullscreenTransitionSafetyNs), let self else { return }
+            self.isFullscreenTransitioning = false
+            self.fullscreenTransitionSafetyTask = nil
+        }
+    }
+
+    public func handleMainWindowFullscreenChange(_ isFullscreen: Bool) {
+        fullscreenTransitionSafetyTask?.cancel()
+        fullscreenTransitionSafetyTask = nil
+        isFullscreenTransitioning = false
+        resizeDebounceTask?.cancel()
+        guard isWindowFullscreen != isFullscreen else { return }
+        isWindowFullscreen = isFullscreen
+        guard isAuthenticated else { return }
+        if DisplayResizePolicy.shouldAdaptWindowFrameOnSync(preset: selectedPreset, isWindowFullscreen: isFullscreen) {
+            adaptMainWindowToPresetIfNeeded(selectedPreset)
+        }
+        let target = resolveCurrentTargetDimensions()
+        sendResizeIfNeeded(width: target.width, height: target.height, dpi: selectedDPI, force: false)
+    }
+
     public func selectResolutionPreset(_ preset: DisplayResolutionPreset) {
         selectedPreset = preset
         preferences.resolutionPreset = preset
+        resizeDebounceTask?.cancel()
         adaptMainWindowToPresetIfNeeded(preset)
         guard isAuthenticated else { return }
         let target = resolveCurrentTargetDimensions()
-        sendResizeIfNeeded(width: target.width, height: target.height, dpi: selectedDPI, force: true)
+        sendResizeIfNeeded(width: target.width, height: target.height, dpi: selectedDPI, force: false)
     }
 
     public func selectDPI(_ dpi: Int) {
         selectedDPI = dpi
         preferences.defaultDPI = dpi
+        resizeDebounceTask?.cancel()
         guard isAuthenticated else { return }
         let target = resolveCurrentTargetDimensions()
         sendResizeIfNeeded(width: target.width, height: target.height, dpi: dpi, force: false)
@@ -94,6 +125,7 @@ extension AppModel {
 
     public func applyTargetFPS(_ fps: Int) {
         preferences.targetFPS = fps
+        resizeDebounceTask?.cancel()
         guard isAuthenticated else { return }
         let target = resolveCurrentTargetDimensions()
         sendResizeIfNeeded(width: target.width, height: target.height, dpi: selectedDPI, force: false)
@@ -101,12 +133,14 @@ extension AppModel {
 
     public func applyBitrateKbps(_ bitrateKbps: Int) {
         preferences.bitrateKbps = DisplayPresets.clampBitrateKbps(bitrateKbps)
+        resizeDebounceTask?.cancel()
         guard isAuthenticated else { return }
         let target = resolveCurrentTargetDimensions()
         sendResizeIfNeeded(width: target.width, height: target.height, dpi: selectedDPI, force: true)
     }
 
     public func toggleDisplayMode() {
+        resizeDebounceTask?.cancel()
         let nextMode: OpalCastDisplayMode = (displayMode == .dex) ? .mirror : .dex
         displayMode = nextMode
         streamBridge.sendSystemAction(.toggleDisplayMode, arg: Int32(nextMode.rawValue), isAuthenticated: isAuthenticated)
@@ -132,14 +166,23 @@ extension AppModel {
             disableMicrophone(notifyServer: true)
             return
         }
-        Task { [weak self] in
+        guard !isTogglingMicrophone else { return }
+        isTogglingMicrophone = true
+        let sessionGeneration = activeSessionGeneration
+        Task { @MainActor [weak self] in
             guard let self else { return }
+            defer { self.isTogglingMicrophone = false }
             let granted = await MicrophoneStreamCapturer.requestPermission()
             guard granted else {
                 self.showToast(OpalL10n.text("app.controls.mic_perm"))
                 return
             }
-            guard self.isAuthenticated else { return }
+            guard self.isAuthenticated,
+                  self.activeSessionGeneration == sessionGeneration,
+                  !self.isMicEnabled
+            else {
+                return
+            }
             do {
                 let activeSession = self.session
                 try self.micCapturer.start(sampleRate: MicrophoneStreamCapturer.defaultSampleRate) { pcmData in
@@ -176,14 +219,23 @@ extension AppModel {
             disableCamera(notifyServer: true)
             return
         }
-        Task { [weak self] in
+        guard !isTogglingCamera else { return }
+        isTogglingCamera = true
+        let sessionGeneration = activeSessionGeneration
+        Task { @MainActor [weak self] in
             guard let self else { return }
+            defer { self.isTogglingCamera = false }
             let granted = await CameraStreamCapturer.requestPermission()
             guard granted else {
                 self.showToast(OpalL10n.text("app.controls.cam_perm"))
                 return
             }
-            guard self.isAuthenticated else { return }
+            guard self.isAuthenticated,
+                  self.activeSessionGeneration == sessionGeneration,
+                  !self.isCameraEnabled
+            else {
+                return
+            }
             do {
                 let activeSession = self.session
                 try self.cameraCapturer.start(fps: CameraStreamCapturer.defaultFps) { jpegData in
@@ -236,6 +288,7 @@ extension AppModel {
 
     public func sendFiles(_ urls: [URL], remoteDirectory: String? = nil) {
         guard isAnyChannelConnected else {
+            Self.unlinkEphemeralFinderServiceFiles(urls)
             let msg = OpalL10n.text("app.controls.file_disconnected")
             bannerError = msg
             showToast(msg)
@@ -249,7 +302,7 @@ extension AppModel {
                 overrideName = nil
             }
             do {
-                try fileSender.sendFile(
+                let transferId = try fileSender.sendFile(
                     at: url,
                     remoteFileNameOverride: overrideName,
                     sendFrame: { [weak self] frame in
@@ -260,7 +313,13 @@ extension AppModel {
                         Task { @MainActor [weak self] in self?.handleFileSenderProgress(progress) }
                     }
                 )
+                if Self.isEphemeralFinderServiceFile(url) {
+                    ephemeralTempFilesByTransferId[transferId] = url
+                }
             } catch {
+                if Self.isEphemeralFinderServiceFile(url) {
+                    try? FileManager.default.removeItem(at: url)
+                }
                 OpalDeskLog.file.error("Failed to start file transfer for \(url.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)")
                 bannerError = error.localizedDescription
             }
@@ -293,16 +352,19 @@ extension AppModel {
 
     func syncCanvasSizeAfterAuth() {
         guard isAuthenticated else { return }
-        if selectedPreset != .matchWindow {
+        if DisplayResizePolicy.shouldAdaptWindowFrameOnSync(preset: selectedPreset, isWindowFullscreen: isWindowFullscreen) {
             adaptMainWindowToPresetIfNeeded(selectedPreset)
             return
         }
-        guard lastCanvasSize.width >= Tuning.minCanvasDimension, lastCanvasSize.height >= Tuning.minCanvasDimension else { return }
-        let target = CoordinateMapper.aspectExactAdaptiveResolution(
-            viewSize: lastCanvasSize,
-            backingScale: lastBackingScale,
-            maxLongEdge: effectiveAdaptiveMaxLongEdge()
-        )
+        if DisplayResizePolicy.shouldFollowCanvasSize(
+            preset: selectedPreset,
+            isWindowFullscreen: isWindowFullscreen,
+            isFullscreenTransitioning: isFullscreenTransitioning,
+            displayMode: displayMode
+        ) {
+            guard lastCanvasSize.width >= Tuning.minCanvasDimension, lastCanvasSize.height >= Tuning.minCanvasDimension else { return }
+        }
+        let target = resolveCurrentTargetDimensions()
         sendResizeIfNeeded(width: target.width, height: target.height, dpi: selectedDPI, force: false)
     }
 
@@ -325,12 +387,11 @@ extension AppModel {
             width: max(visible.width - edgePadding * 2, minContentSize.width),
             height: max(visible.height - edgePadding * 2 - titlebarHeight, minContentSize.height)
         )
-        let dockTrayHeight = effectiveDockTrayHeight
         let targetContentSize = CoordinateMapper.adaptedWindowContentSize(
             currentCanvasSize: lastCanvasSize,
             targetVideoWidth: fixed.width,
             targetVideoHeight: fixed.height,
-            taskbarHeight: dockTrayHeight,
+            taskbarHeight: 0,
             maxContentSize: maxContentSize,
             minContentSize: minContentSize
         )
@@ -352,12 +413,10 @@ extension AppModel {
         window.setFrame(NSRect(origin: newOrigin, size: targetFrameSize), display: true, animate: true)
         lastCanvasSize = CGSize(
             width: targetContentSize.width,
-            height: max(targetContentSize.height - dockTrayHeight, 1)
+            height: max(targetContentSize.height, 1)
         )
         lastBackingScale = window.backingScaleFactor
     }
-
-    var effectiveDockTrayHeight: CGFloat { 0 }
 
     private func resolvedMainDisplayWindow() -> NSWindow? {
         if let mainDisplayWindow { return mainDisplayWindow }
@@ -382,9 +441,11 @@ extension AppModel {
     }
 
     func resolveCurrentTargetDimensions() -> (width: Int, height: Int) {
-        if let fixed = selectedPreset.fixedSize { return fixed }
-        return CoordinateMapper.aspectExactAdaptiveResolution(
-            viewSize: lastCanvasSize,
+        DisplayResizePolicy.resolveTargetDimensions(
+            preset: selectedPreset,
+            isWindowFullscreen: isWindowFullscreen,
+            displayMode: displayMode,
+            canvasSize: lastCanvasSize,
             backingScale: lastBackingScale,
             maxLongEdge: effectiveAdaptiveMaxLongEdge()
         )

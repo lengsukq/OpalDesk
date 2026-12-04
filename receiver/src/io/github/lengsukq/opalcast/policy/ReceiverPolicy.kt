@@ -372,6 +372,7 @@ class UplinkFrame(
     val flags: Int,
     val tsUs: Long,
     val payload: ByteArray,
+    val onFlushed: (() -> Unit)? = null,
 )
 
 object UplinkCoalescer {

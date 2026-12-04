@@ -43,6 +43,10 @@ public struct PopoutAppWindowView: View {
                     videoWidth: controller.currentVideoWidth,
                     videoHeight: controller.currentVideoHeight,
                     mapCommandToCtrl: controller.mapCommandToCtrl,
+                    isCanvasInteractive: controller.isAuthenticated
+                        && !controller.isShowingLoadingOverlay
+                        && !isOpacityPopoverShown,
+                    hideLocalCursor: controller.hideLocalCursor,
                     enableEdgeNavigationGestures: controller.enableEdgeNavigationGestures
                 ),
                 callbacks: controller.streamBridge.makeCanvasCallbacks(

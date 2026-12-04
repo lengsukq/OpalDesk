@@ -65,6 +65,7 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
         var formatDescription: CMVideoFormatDescription?
         var awaitingKeyframe: Bool = true
         var pendingDecodeFrames: Int = 0
+        var streamGeneration: UInt64 = 0
         var lastIDRRequestNs: UInt64 = 0
         var metrics = VideoRendererMetrics()
         var windowFrameCount: Int = 0
@@ -196,16 +197,21 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
         // Request an IDR keyframe and wait briefly for a clean single-frame decode.
         let clampedTimeoutNs = UInt64(max(timeoutSeconds, 0.05) * 1_000_000_000)
         let receivedSample: VideoEncodedFrameSample? = await withCheckedContinuation { continuation in
-            let gate = OSAllocatedUnfairLock<(resumed: Bool, token: UUID?)>(initialState: (false, nil))
+            let gate = OSAllocatedUnfairLock<(resumed: Bool, token: UUID?, timeoutTask: Task<Void, Never>?)>(
+                initialState: (false, nil, nil)
+            )
 
             let finish: @Sendable (VideoEncodedFrameSample?) -> Void = { [weak self] sample in
-                let result: (shouldResume: Bool, token: UUID?) = gate.withLock { g in
-                    guard !g.resumed else { return (false, nil) }
+                let result: (shouldResume: Bool, token: UUID?, timeoutTask: Task<Void, Never>?) = gate.withLock { g in
+                    guard !g.resumed else { return (false, nil, nil) }
                     g.resumed = true
                     let tok = g.token
+                    let task = g.timeoutTask
                     g.token = nil
-                    return (true, tok)
+                    g.timeoutTask = nil
+                    return (true, tok, task)
                 }
+                result.timeoutTask?.cancel()
                 if let tokenToRemove = result.token {
                     self?.removeEncodedFrameTap(tokenToRemove)
                 }
@@ -230,12 +236,27 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
                 return
             }
 
-            self.requestIDR(bypassThrottle: true)
-
-            Task.detached(priority: .utility) {
-                try? await Task.sleep(nanoseconds: clampedTimeoutNs)
+            let timeoutTask = Task.detached(priority: .utility) {
+                do {
+                    try await Task.sleep(nanoseconds: clampedTimeoutNs)
+                } catch {
+                    return
+                }
                 finish(nil)
             }
+            let finishedBeforeTimeoutInstall: Bool = gate.withLock { g in
+                if g.resumed {
+                    return true
+                }
+                g.timeoutTask = timeoutTask
+                return false
+            }
+            if finishedBeforeTimeoutInstall {
+                timeoutTask.cancel()
+                return
+            }
+
+            self.requestIDR(bypassThrottle: true)
         }
 
         if let receivedSample {
@@ -251,30 +272,42 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
     }
 
     public func reset() {
+        let resetGeneration: UInt64 = state.withLock { s in
+            s.streamGeneration &+= 1
+            s.pendingDecodeFrames = 0
+            s.awaitingKeyframe = true
+            s.cachedGopSamples.removeAll(keepingCapacity: false)
+            s.cachedGopByteCount = 0
+            s.cachedGopFormatDescription = nil
+            s.cachedGopComplete = false
+            return s.streamGeneration
+        }
         decodeQueue.async { [weak self] in
             guard let self else { return }
-            self.state.withLock { s in
+            let stillCurrent: Bool = self.state.withLock { s in
+                guard s.streamGeneration == resetGeneration else { return false }
                 s.parameterSets = ExtractedParameterSets()
                 s.formatDescription = nil
                 s.awaitingKeyframe = true
-                s.pendingDecodeFrames = 0
                 s.windowFrameCount = 0
                 s.windowByteCount = 0
                 s.windowStartNs = DispatchTime.now().uptimeNanoseconds
                 s.metrics = VideoRendererMetrics()
-                s.cachedGopSamples.removeAll(keepingCapacity: false)
-                s.cachedGopByteCount = 0
-                s.cachedGopFormatDescription = nil
-                s.cachedGopComplete = false
+                return true
             }
-            self.sampleRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+            if stillCurrent {
+                self.sampleRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+            }
         }
     }
 
     /// Processes an incoming `0x01 VIDEO_CONFIG` payload containing codec metadata and Annex-B CSD.
     public func configure(_ config: VideoConfigPayload) {
+        let configGeneration = state.withLock { $0.streamGeneration }
         decodeQueue.async { [weak self] in
             guard let self else { return }
+            guard self.state.withLock({ $0.streamGeneration == configGeneration }) else { return }
+
             let units = AnnexBParser.splitNALUnits(from: config.csd, codec: config.codec)
             let extracted = AnnexBParser.extractParameterSets(from: units, codec: config.codec)
 
@@ -290,7 +323,8 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
                 createdFormat = nil
             }
 
-            let metricsSnapshot: VideoRendererMetrics = self.state.withLock { s in
+            let metricsSnapshot: VideoRendererMetrics? = self.state.withLock { s in
+                guard s.streamGeneration == configGeneration else { return nil }
                 s.codec = config.codec
                 s.parameterSets = extracted
                 s.formatDescription = createdFormat
@@ -305,6 +339,7 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
                 s.cachedGopComplete = false
                 return s.metrics
             }
+            guard let metricsSnapshot else { return }
 
             // Flush previous stream geometry cleanly so VideoToolbox accepts the new format description.
             self.sampleRenderer.flush()
@@ -316,26 +351,36 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
     /// Applies low-latency backlog shedding so `decodeQueue` never builds up multi-frame lag.
     public func enqueueFrame(payload: Data, flags: OpalCastVideoFrameFlags, timestampUs: Int64) {
         let isMarkedKey = flags.contains(.keyframe)
-        let shouldDropBacklog: Bool = state.withLock { s in
+        let (shouldDropBacklog, generation): (Bool, UInt64) = state.withLock { s in
+            let gen = s.streamGeneration
             if s.pendingDecodeFrames >= Self.maxPendingDecodeFrames && !isMarkedKey {
                 s.metrics.droppedFrames += 1
-                s.awaitingKeyframe = true
-                return true
+                return (true, gen)
             }
             s.pendingDecodeFrames += 1
-            return false
+            return (false, gen)
         }
         if shouldDropBacklog {
+            // Defer `awaitingKeyframe = true` onto `decodeQueue` in FIFO order so already-queued
+            // continuous frames ahead of this dropped P-frame still decode cleanly.
+            decodeQueue.async { [weak self] in
+                guard let self else { return }
+                self.state.withLock { s in
+                    guard s.streamGeneration == generation else { return }
+                    s.awaitingKeyframe = true
+                }
+            }
             requestIDRThrottled()
             return
         }
         decodeQueue.async { [weak self] in
             guard let self else { return }
-            defer {
-                self.state.withLock { s in
-                    s.pendingDecodeFrames = max(0, s.pendingDecodeFrames - 1)
-                }
+            let stillCurrent: Bool = self.state.withLock { s in
+                guard s.streamGeneration == generation else { return false }
+                s.pendingDecodeFrames = max(0, s.pendingDecodeFrames - 1)
+                return true
             }
+            guard stillCurrent else { return }
             self.processVideoFrame(payload: payload, flags: flags, timestampUs: timestampUs)
         }
     }

@@ -67,6 +67,7 @@ object AppPrefs {
     val audioRouteModeFlow: StateFlow<Int> = CastAndCompanionPrefs.audioRouteModeFlow
     val forcePhoneSpeakerFlow: StateFlow<Boolean> = CastAndCompanionPrefs.forcePhoneSpeakerFlow
     val dockVisibleFlow: StateFlow<Boolean> = DisplayAndInputPrefs.dockVisibleFlow
+    val topBarVisibleFlow: StateFlow<Boolean> = DisplayAndInputPrefs.topBarVisibleFlow
     val dockOpacityFlow: StateFlow<Float> = DisplayAndInputPrefs.dockOpacityFlow
     val dockScaleFlow: StateFlow<Float> = DisplayAndInputPrefs.dockScaleFlow
     val globalShortcutsEnabledFlow: StateFlow<Boolean> = DisplayAndInputPrefs.globalShortcutsEnabledFlow
@@ -74,9 +75,6 @@ object AppPrefs {
     val showDesktopGuideIconFlow: StateFlow<Boolean> = DisplayAndInputPrefs.showDesktopGuideIconFlow
     val swapWindowHeaderButtonsFlow: StateFlow<Boolean> = DisplayAndInputPrefs.swapWindowHeaderButtonsFlow
     val customResolutionPresetsFlow: StateFlow<List<CustomResolutionSpec>> = DisplayAndInputPrefs.customResolutionPresetsFlow
-    val autoCustomResolutionEnabledFlow: StateFlow<Boolean> = DisplayAndInputPrefs.autoCustomResolutionEnabledFlow
-    val externalNative1To1Flow: StateFlow<Boolean> = DisplayAndInputPrefs.externalNative1To1Flow
-    val defaultCustomResolutionFlow: StateFlow<CustomResolutionSpec> = DisplayAndInputPrefs.defaultCustomResolutionFlow
     val usbTetherCastEnabledFlow: StateFlow<Boolean> = CastAndCompanionPrefs.usbTetherCastEnabledFlow
     val dexImeDisplayModeFlow: StateFlow<Int> = DisplayAndInputPrefs.dexImeDisplayModeFlow
     val dexLockedImeIdFlow: StateFlow<String> = DisplayAndInputPrefs.dexLockedImeIdFlow
@@ -184,6 +182,10 @@ object AppPrefs {
     fun toggleDesktopShortcut(ctx: Context?, pkg: String): Boolean =
         DisplayAndInputPrefs.toggleDesktopShortcut(ctx, pkg)
 
+    /** Idempotently removes [pkg] from the desktop shortcut grid; returns true if removed. */
+    fun removeDesktopShortcut(ctx: Context?, pkg: String): Boolean =
+        DisplayAndInputPrefs.removeDesktopShortcut(ctx, pkg)
+
     fun getDockPinnedPackages(ctx: Context?): List<String> =
         DisplayAndInputPrefs.getDockPinnedPackages(ctx)
 
@@ -215,6 +217,10 @@ object AppPrefs {
      */
     fun toggleDockPin(ctx: Context?, pkg: String): DockPinResult =
         DisplayAndInputPrefs.toggleDockPin(ctx, pkg)
+
+    /** Idempotently removes [pkg] from the bottom Dock pinned strip; returns true if removed. */
+    fun removeDockPin(ctx: Context?, pkg: String): Boolean =
+        DisplayAndInputPrefs.removeDockPin(ctx, pkg)
 
     fun setCustomWallpaperPath(ctx: Context?, path: String) =
         DisplayAndInputPrefs.setCustomWallpaperPath(ctx, path)
@@ -324,6 +330,12 @@ object AppPrefs {
     fun isGlobalShortcutsEnabled(ctx: Context?): Boolean =
         DisplayAndInputPrefs.isGlobalShortcutsEnabled(ctx)
 
+    fun isTopBarVisible(ctx: Context?): Boolean =
+        DisplayAndInputPrefs.isTopBarVisible(ctx)
+
+    fun setTopBarVisible(ctx: Context?, visible: Boolean) =
+        DisplayAndInputPrefs.setTopBarVisible(ctx, visible)
+
     fun setGlobalShortcutsEnabled(ctx: Context?, enabled: Boolean) =
         DisplayAndInputPrefs.setGlobalShortcutsEnabled(ctx, enabled)
 
@@ -359,24 +371,6 @@ object AppPrefs {
 
     fun removeCustomResolutionPreset(ctx: Context?, key: String) =
         DisplayAndInputPrefs.removeCustomResolutionPreset(ctx, key)
-
-    fun isAutoCustomResolutionEnabled(ctx: Context?): Boolean =
-        DisplayAndInputPrefs.isAutoCustomResolutionEnabled(ctx)
-
-    fun setAutoCustomResolutionEnabled(ctx: Context?, enabled: Boolean) =
-        DisplayAndInputPrefs.setAutoCustomResolutionEnabled(ctx, enabled)
-
-    fun isExternalNative1To1Enabled(ctx: Context?): Boolean =
-        DisplayAndInputPrefs.isExternalNative1To1Enabled(ctx)
-
-    fun setExternalNative1To1Enabled(ctx: Context?, enabled: Boolean) =
-        DisplayAndInputPrefs.setExternalNative1To1Enabled(ctx, enabled)
-
-    fun getDefaultCustomResolution(ctx: Context?): CustomResolutionSpec =
-        DisplayAndInputPrefs.getDefaultCustomResolution(ctx)
-
-    fun setDefaultCustomResolution(ctx: Context?, spec: CustomResolutionSpec) =
-        DisplayAndInputPrefs.setDefaultCustomResolution(ctx, spec)
 
     fun isUsbTetherCastEnabled(ctx: Context?): Boolean =
         CastAndCompanionPrefs.isUsbTetherCastEnabled(ctx)

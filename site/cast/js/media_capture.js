@@ -2,7 +2,13 @@
  * OpalDesk 1-Click Screenshot & Screen Recording Engine.
  * Works across Windows Tauri Desktop (saves directly to Desktop + Reveal in Explorer + Clipboard PNG)
  * and Web browsers (Clipboard PNG + browser download).
+ * On Desktop, screen recordings stream directly to disk chunk-by-chunk via Tauri raw binary IPC
+ * so long recordings never accumulate in WebView2 RAM or blow JSON IPC limits.
  */
+
+const RECORDING_TIMESLICE_MS = 1000;
+const RECORDING_VIDEO_BPS = 8_000_000;
+const RECORDING_FPS = 30;
 
 function formatFileStamp(date = new Date()) {
   const pad = (n) => String(n).padStart(2, '0');
@@ -10,6 +16,12 @@ function formatFileStamp(date = new Date()) {
     `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}_` +
     `${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
   );
+}
+
+function buildSafeFilePrefix(label) {
+  return String(label || 'OpalDesk')
+    .replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, '_')
+    .slice(0, 28) || 'OpalDesk';
 }
 
 function triggerBrowserDownload(blob, fileName) {
@@ -66,8 +78,17 @@ export async function captureCanvasScreenshot(canvas, { desktop = null, label = 
     canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('无法导出 PNG 截图'))), 'image/png');
   });
 
+  let bytes = null;
   let copiedToClipboard = false;
-  if (navigator.clipboard && typeof window.ClipboardItem === 'function') {
+  if (desktop?.enabled && typeof desktop.writeClipboardImagePng === 'function') {
+    bytes = new Uint8Array(await blob.arrayBuffer());
+    try {
+      copiedToClipboard = Boolean(await desktop.writeClipboardImagePng(bytes));
+    } catch {
+      copiedToClipboard = false;
+    }
+  }
+  if (!copiedToClipboard && navigator.clipboard && typeof window.ClipboardItem === 'function') {
     try {
       await navigator.clipboard.write([new window.ClipboardItem({ 'image/png': blob })]);
       copiedToClipboard = true;
@@ -76,12 +97,11 @@ export async function captureCanvasScreenshot(canvas, { desktop = null, label = 
     }
   }
 
-  const safePrefix = String(label || 'OpalDesk').replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, '_').slice(0, 28) || 'OpalDesk';
-  const fileName = `${safePrefix}_${formatFileStamp()}.png`;
+  const fileName = `${buildSafeFilePrefix(label)}_${formatFileStamp()}.png`;
   let savedPath = '';
 
   if (desktop?.enabled && typeof desktop.saveBinaryFile === 'function') {
-    const bytes = new Uint8Array(await blob.arrayBuffer());
+    if (!bytes) bytes = new Uint8Array(await blob.arrayBuffer());
     const res = await desktop.saveBinaryFile({ fileName, bytes, targetDir: 'desktop' });
     savedPath = res?.savedPath || '';
   } else {
@@ -109,10 +129,20 @@ export class OpalScreenRecorder {
     this.startedAtMs = 0;
     this.tickTimer = null;
     this.mimeType = '';
+    this._streamCtx = null;
   }
 
   get isRecording() {
     return Boolean(this.recorder && this.recorder.state === 'recording');
+  }
+
+  _canStreamNative() {
+    return Boolean(
+      this.desktop?.enabled
+      && typeof this.desktop.beginFileDownload === 'function'
+      && typeof this.desktop.writeFileDownloadChunk === 'function'
+      && typeof this.desktop.finishFileDownload === 'function'
+    );
   }
 
   toggle() {
@@ -137,33 +167,104 @@ export class OpalScreenRecorder {
 
     try {
       this.mimeType = selectPreferredRecordingMimeType();
-      this.stream = canvas.captureStream(30);
-      const opts = { videoBitsPerSecond: 8_000_000 };
+      this.stream = canvas.captureStream(RECORDING_FPS);
+      const opts = { videoBitsPerSecond: RECORDING_VIDEO_BPS };
       if (this.mimeType) opts.mimeType = this.mimeType;
       this.recorder = new MediaRecorder(this.stream, opts);
       this.chunks = [];
       this.startedAtMs = Date.now();
 
+      const mime = this.mimeType || 'video/webm';
+      const ext = mime.includes('mp4') ? 'mp4' : 'webm';
+      const fileName = `${buildSafeFilePrefix(this.getLabel?.())}_Rec_${formatFileStamp()}.${ext}`;
+      const streamCtx = this._canStreamNative()
+        ? {
+            fileName,
+            ext,
+            sessionId: '',
+            bytesWritten: 0,
+            aborted: false,
+            error: null,
+            chain: Promise.resolve(),
+          }
+        : null;
+      this._streamCtx = streamCtx;
+
       this.recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) this.chunks.push(ev.data);
+        if (!ev.data || ev.data.size <= 0) return;
+        if (streamCtx) {
+          this._enqueueNativeChunk(streamCtx, ev.data);
+        } else {
+          this.chunks.push(ev.data);
+        }
       };
       this.recorder.onerror = () => {
+        if (streamCtx) {
+          this._abortNativeStream(streamCtx);
+          this._streamCtx = null;
+        }
         this._cleanupStream();
         this._emitState(false);
         this.onError?.('录屏过程中发生编码错误');
       };
       this.recorder.onstop = () => {
-        void this._finalizeRecording();
+        void this._finalizeRecording(streamCtx, fileName, ext);
       };
 
-      this.recorder.start(1000);
+      this.recorder.start(RECORDING_TIMESLICE_MS);
       this._emitState(true);
       this.tickTimer = setInterval(() => this._emitState(true), 500);
     } catch (err) {
+      if (this._streamCtx) {
+        this._abortNativeStream(this._streamCtx);
+        this._streamCtx = null;
+      }
       this._cleanupStream();
       this._emitState(false);
       this.onError?.(err?.message || '启动录屏失败');
     }
+  }
+
+  _enqueueNativeChunk(ctx, chunkBlob) {
+    ctx.chain = ctx.chain.then(async () => {
+      if (ctx.aborted || ctx.error) return;
+      try {
+        if (!ctx.sessionId) {
+          const begun = await this.desktop.beginFileDownload({
+            fileName: ctx.fileName,
+            subdir: 'desktop',
+          });
+          ctx.sessionId = begun.sessionId;
+          if (ctx.aborted) {
+            await this.desktop.abortFileDownload?.({ sessionId: ctx.sessionId }).catch(() => {});
+            ctx.sessionId = '';
+            return;
+          }
+        }
+        const bytes = new Uint8Array(await chunkBlob.arrayBuffer());
+        if (bytes.byteLength === 0 || ctx.aborted) return;
+        await this.desktop.writeFileDownloadChunk({ sessionId: ctx.sessionId, bytes });
+        ctx.bytesWritten += bytes.byteLength;
+      } catch (err) {
+        ctx.error = err;
+        if (ctx.sessionId) {
+          const sid = ctx.sessionId;
+          ctx.sessionId = '';
+          await this.desktop.abortFileDownload?.({ sessionId: sid }).catch(() => {});
+        }
+      }
+    });
+  }
+
+  _abortNativeStream(ctx) {
+    ctx.aborted = true;
+    ctx.chain = ctx.chain.then(async () => {
+      if (ctx.sessionId) {
+        const sid = ctx.sessionId;
+        ctx.sessionId = '';
+        await this.desktop.abortFileDownload?.({ sessionId: sid }).catch(() => {});
+      }
+    });
   }
 
   stop() {
@@ -183,6 +284,10 @@ export class OpalScreenRecorder {
   abort() {
     clearInterval(this.tickTimer);
     this.tickTimer = null;
+    if (this._streamCtx) {
+      this._abortNativeStream(this._streamCtx);
+      this._streamCtx = null;
+    }
     if (this.recorder) {
       this.recorder.onstop = null;
       try {
@@ -196,14 +301,44 @@ export class OpalScreenRecorder {
     this._emitState(false);
   }
 
-  async _finalizeRecording() {
+  async _finalizeRecording(streamCtx, fileName, ext) {
     clearInterval(this.tickTimer);
     this.tickTimer = null;
     const chunks = this.chunks;
     const mime = this.mimeType || 'video/webm';
     this.chunks = [];
+    this._streamCtx = null;
     this._cleanupStream();
     this._emitState(false);
+
+    if (streamCtx) {
+      try {
+        await streamCtx.chain;
+        if (streamCtx.aborted) return;
+        if (streamCtx.error) throw streamCtx.error;
+        if (!streamCtx.sessionId || streamCtx.bytesWritten <= 0) {
+          if (streamCtx.sessionId) {
+            await this.desktop.abortFileDownload?.({ sessionId: streamCtx.sessionId }).catch(() => {});
+          }
+          this.onError?.('录屏时长过短，未生成视频文件');
+          return;
+        }
+        const done = await this.desktop.finishFileDownload({ sessionId: streamCtx.sessionId });
+        streamCtx.sessionId = '';
+        this.onSaved?.({
+          fileName,
+          savedPath: done?.savedPath || '',
+          sizeBytes: done?.bytesWritten || streamCtx.bytesWritten,
+          ext,
+        });
+      } catch (err) {
+        if (streamCtx.sessionId) {
+          await this.desktop.abortFileDownload?.({ sessionId: streamCtx.sessionId }).catch(() => {});
+        }
+        this.onError?.(err?.message || '保存录屏文件失败');
+      }
+      return;
+    }
 
     if (!chunks.length) {
       this.onError?.('录屏时长过短，未生成视频文件');
@@ -212,22 +347,8 @@ export class OpalScreenRecorder {
 
     try {
       const blob = new Blob(chunks, { type: mime });
-      const ext = mime.includes('mp4') ? 'mp4' : 'webm';
-      const safePrefix = String(this.getLabel?.() || 'OpalDesk')
-        .replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, '_')
-        .slice(0, 28) || 'OpalDesk';
-      const fileName = `${safePrefix}_Rec_${formatFileStamp()}.${ext}`;
-      let savedPath = '';
-
-      if (this.desktop?.enabled && typeof this.desktop.saveBinaryFile === 'function') {
-        const bytes = new Uint8Array(await blob.arrayBuffer());
-        const res = await this.desktop.saveBinaryFile({ fileName, bytes, targetDir: 'desktop' });
-        savedPath = res?.savedPath || '';
-      } else {
-        triggerBrowserDownload(blob, fileName);
-      }
-
-      this.onSaved?.({ fileName, savedPath, sizeBytes: blob.size, ext });
+      triggerBrowserDownload(blob, fileName);
+      this.onSaved?.({ fileName, savedPath: '', sizeBytes: blob.size, ext });
     } catch (err) {
       this.onError?.(err?.message || '保存录屏文件失败');
     }

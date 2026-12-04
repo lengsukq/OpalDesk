@@ -7,62 +7,74 @@ extension CompanionConnectionManager {
     func evaluateAutoConnect() {
         let now = nowProvider()
 
-        let candidate: CompanionTargetDevice? = state.withLock { s in
+        struct AutoConnectSnapshot {
+            let discoveredDevices: [DiscoveredBonjourDevice]
+            let authRejectedTokenByFingerprint: [String: String]
+            let backoffByFingerprint: [String: BackoffRecord]
+            let preferredDeviceFingerprint: String?
+        }
+
+        let snapshot: AutoConnectSnapshot? = state.withLock { s in
             guard s.autoConnectEnabled,
                   !s.isManuallyDisconnected,
                   !s.connectionState.isActiveOrAttempting
             else {
                 return nil
             }
-
-            var eligible: [(device: DiscoveredBonjourDevice, trusted: TrustedDevice)] = []
-            for bonjour in s.discoveredDevices {
-                guard let trusted = trustStore.find(byFingerprint: bonjour.fingerprintPrefix),
-                      !trusted.authToken.isEmpty
-                else {
-                    continue
-                }
-                let fp = trusted.certFingerprint
-                if let rejectedToken = s.authRejectedTokenByFingerprint[fp], rejectedToken == trusted.authToken {
-                    continue
-                }
-                if let backoff = s.backoffByFingerprint[fp], now < backoff.nextAllowedAttempt {
-                    continue
-                }
-                eligible.append((bonjour, trusted))
-            }
-
-            guard !eligible.isEmpty else { return nil }
-
-            let chosen: (device: DiscoveredBonjourDevice, trusted: TrustedDevice)
-            if let preferred = s.preferredDeviceFingerprint,
-               let match = eligible.first(where: { $0.trusted.certFingerprint == preferred })
-            {
-                chosen = match
-            } else {
-                chosen = eligible.max(by: { $0.trusted.lastConnectedAt < $1.trusted.lastConnectedAt }) ?? eligible[0]
-            }
-
-            let endpoint = OpalCastEndpoint(
-                target: .bonjour(serviceName: chosen.device.serviceName, domain: chosen.device.domain),
-                security: .tlsPinned(expectedFingerprint: chosen.trusted.certFingerprint),
-                autoReconnect: true
-            )
-            return CompanionTargetDevice(
-                deviceId: chosen.trusted.id,
-                deviceName: chosen.device.displayName.isEmpty ? chosen.trusted.deviceName : chosen.device.displayName,
-                model: chosen.device.model.isEmpty ? chosen.trusted.model : chosen.device.model,
-                certFingerprint: chosen.trusted.certFingerprint,
-                authToken: chosen.trusted.authToken,
-                endpoint: endpoint,
-                lastHost: chosen.trusted.lastHost,
-                lastPort: chosen.trusted.lastPort
+            return AutoConnectSnapshot(
+                discoveredDevices: s.discoveredDevices,
+                authRejectedTokenByFingerprint: s.authRejectedTokenByFingerprint,
+                backoffByFingerprint: s.backoffByFingerprint,
+                preferredDeviceFingerprint: s.preferredDeviceFingerprint
             )
         }
+        guard let snapshot else { return }
 
-        if let candidate {
-            startConnection(to: candidate, clearManualSuppression: false)
+        // Query TrustStore outside CompanionConnectionManager's unfair lock to prevent nested lock inversions.
+        var eligible: [(device: DiscoveredBonjourDevice, trusted: TrustedDevice)] = []
+        for bonjour in snapshot.discoveredDevices {
+            guard let trusted = trustStore.find(byFingerprint: bonjour.fingerprintPrefix),
+                  !trusted.authToken.isEmpty
+            else {
+                continue
+            }
+            let fp = trusted.certFingerprint
+            if let rejectedToken = snapshot.authRejectedTokenByFingerprint[fp], rejectedToken == trusted.authToken {
+                continue
+            }
+            if let backoff = snapshot.backoffByFingerprint[fp], now < backoff.nextAllowedAttempt {
+                continue
+            }
+            eligible.append((bonjour, trusted))
         }
+
+        guard !eligible.isEmpty else { return }
+
+        let chosen: (device: DiscoveredBonjourDevice, trusted: TrustedDevice)
+        if let preferred = snapshot.preferredDeviceFingerprint,
+           let match = eligible.first(where: { $0.trusted.certFingerprint == preferred })
+        {
+            chosen = match
+        } else {
+            chosen = eligible.max(by: { $0.trusted.lastConnectedAt < $1.trusted.lastConnectedAt }) ?? eligible[0]
+        }
+
+        let endpoint = OpalCastEndpoint(
+            target: .bonjour(serviceName: chosen.device.serviceName, domain: chosen.device.domain),
+            security: .tlsPinned(expectedFingerprint: chosen.trusted.certFingerprint),
+            autoReconnect: true
+        )
+        let candidate = CompanionTargetDevice(
+            deviceId: chosen.trusted.id,
+            deviceName: chosen.device.displayName.isEmpty ? chosen.trusted.deviceName : chosen.device.displayName,
+            model: chosen.device.model.isEmpty ? chosen.trusted.model : chosen.device.model,
+            certFingerprint: chosen.trusted.certFingerprint,
+            authToken: chosen.trusted.authToken,
+            endpoint: endpoint,
+            lastHost: chosen.trusted.lastHost,
+            lastPort: chosen.trusted.lastPort
+        )
+        startConnection(to: candidate, clearManualSuppression: false)
     }
 
     func startConnection(to target: CompanionTargetDevice, clearManualSuppression: Bool) {
@@ -76,7 +88,6 @@ extension CompanionConnectionManager {
             s.activeTarget = target
             s.isAuthenticated = false
             s.connectionState = .connecting(deviceName: target.deviceName)
-            s.lastRemoteClipboardSeq = 0
             return (s.activeGeneration, s.callbacks.onStateChanged, s.isMainSessionActive)
         }
 

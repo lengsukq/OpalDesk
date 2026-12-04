@@ -33,6 +33,7 @@ internal object DisplayAndInputPrefs {
     private const val KEY_THEME_MODE = "appearance_theme_mode"
     private const val KEY_MOUSE_TARGET = "physical_mouse_target"
     private const val KEY_DOCK_VISIBLE = "dock_visible_v1"
+    private const val KEY_TOP_BAR_VISIBLE = "top_bar_visible_v1"
     private const val KEY_DOCK_OPACITY = "dock_opacity_v1"
     private const val KEY_DOCK_SCALE = "dock_scale_v1"
     private const val KEY_GLOBAL_SHORTCUTS_ENABLED = "global_shortcuts_enabled_v1"
@@ -102,6 +103,9 @@ internal object DisplayAndInputPrefs {
     private val _dockVisibleFlow = MutableStateFlow(true)
     val dockVisibleFlow: StateFlow<Boolean> = _dockVisibleFlow.asStateFlow()
 
+    private val _topBarVisibleFlow = MutableStateFlow(false)
+    val topBarVisibleFlow: StateFlow<Boolean> = _topBarVisibleFlow.asStateFlow()
+
     private val _dockOpacityFlow = MutableStateFlow(DockAppearancePolicy.DEFAULT_OPACITY)
     val dockOpacityFlow: StateFlow<Float> = _dockOpacityFlow.asStateFlow()
 
@@ -122,15 +126,6 @@ internal object DisplayAndInputPrefs {
 
     private val _customResolutionPresetsFlow = MutableStateFlow<List<CustomResolutionSpec>>(emptyList())
     val customResolutionPresetsFlow: StateFlow<List<CustomResolutionSpec>> = _customResolutionPresetsFlow.asStateFlow()
-
-    private val _autoCustomResolutionEnabledFlow = MutableStateFlow(false)
-    val autoCustomResolutionEnabledFlow: StateFlow<Boolean> = _autoCustomResolutionEnabledFlow.asStateFlow()
-
-    private val _externalNative1To1Flow = MutableStateFlow(false)
-    val externalNative1To1Flow: StateFlow<Boolean> = _externalNative1To1Flow.asStateFlow()
-
-    private val _defaultCustomResolutionFlow = MutableStateFlow(CustomResolutionPolicy.DEFAULT_CUSTOM_SPEC)
-    val defaultCustomResolutionFlow: StateFlow<CustomResolutionSpec> = _defaultCustomResolutionFlow.asStateFlow()
 
     private val _dexImeDisplayModeFlow = MutableStateFlow(BridgeProtocol.DexImeDisplayMode.AUTO)
     val dexImeDisplayModeFlow: StateFlow<Int> = _dexImeDisplayModeFlow.asStateFlow()
@@ -166,11 +161,14 @@ internal object DisplayAndInputPrefs {
         _autoShowPhoneTrackpadFlow.value = p.getBoolean(KEY_AUTO_SHOW_PHONE_TRACKPAD, true)
         _autoEnterDexFlow.value = p.getBoolean(KEY_AUTO_ENTER_DEX, false)
         _externalProjectionModeFlow.value = p.getInt(KEY_EXTERNAL_PROJECTION_MODE, AppPrefs.PROJECTION_MODE_AUTO)
-        _externalRotationDegreesFlow.value = io.github.lengsukq.opaldesk.external.WiredRotationPolicy.sanitize(p.getInt(KEY_EXTERNAL_ROTATION_DEGREES, 0))
             .coerceIn(AppPrefs.PROJECTION_MODE_AUTO, AppPrefs.PROJECTION_MODE_PRESENTATION)
+        _externalRotationDegreesFlow.value = io.github.lengsukq.opaldesk.external.WiredRotationPolicy.sanitize(
+            p.getInt(KEY_EXTERNAL_ROTATION_DEGREES, 0),
+        )
         _externalOverscanPctFlow.value = p.getFloat(KEY_EXTERNAL_OVERSCAN_PCT, AppPrefs.DEFAULT_OVERSCAN_PCT)
             .coerceIn(AppPrefs.MIN_OVERSCAN_PCT, AppPrefs.MAX_OVERSCAN_PCT)
         _dockVisibleFlow.value = p.getBoolean(KEY_DOCK_VISIBLE, true)
+        _topBarVisibleFlow.value = p.getBoolean(KEY_TOP_BAR_VISIBLE, false)
         _dockOpacityFlow.value = DockAppearancePolicy.clampOpacity(
             p.getFloat(KEY_DOCK_OPACITY, DockAppearancePolicy.DEFAULT_OPACITY),
         )
@@ -186,21 +184,12 @@ internal object DisplayAndInputPrefs {
         _customResolutionPresetsFlow.value = CustomResolutionPolicy.parsePresets(
             p.getString(KEY_CUSTOM_RES_PRESETS, null),
         )
-        _autoCustomResolutionEnabledFlow.value = p.getBoolean(KEY_AUTO_CUSTOM_RES_ENABLED, false)
-        _externalNative1To1Flow.value = p.getBoolean(KEY_EXTERNAL_NATIVE_1TO1_NO_SCALING, false)
-        val savedW = p.getInt(KEY_DEFAULT_CUSTOM_RES_W, CustomResolutionPolicy.DEFAULT_CUSTOM_SPEC.width)
-        val savedH = p.getInt(KEY_DEFAULT_CUSTOM_RES_H, CustomResolutionPolicy.DEFAULT_CUSTOM_SPEC.height)
-        val savedFps = p.getInt(KEY_DEFAULT_CUSTOM_RES_FPS, CustomResolutionPolicy.DEFAULT_CUSTOM_SPEC.fps)
-        _defaultCustomResolutionFlow.value = CustomResolutionPolicy.sanitize(savedW, savedH, savedFps)
-            ?: CustomResolutionPolicy.DEFAULT_CUSTOM_SPEC
-        _dexImeDisplayModeFlow.value = p.getInt(
-            KEY_DEX_IME_DISPLAY_MODE,
-            BridgeProtocol.DexImeDisplayMode.AUTO,
-        ).coerceIn(
-            BridgeProtocol.DexImeDisplayMode.AUTO,
-            BridgeProtocol.DexImeDisplayMode.FALLBACK_HOST,
-        )
-        _dexLockedImeIdFlow.value = p.getString(KEY_DEX_LOCKED_IME_ID, "").orEmpty().trim()
+        // Preserve user-selected IME display location (AUTO / ALWAYS_LOCAL / FALLBACK_HOST); drop stale bridge locks.
+        _dexImeDisplayModeFlow.value = p.getInt(KEY_DEX_IME_DISPLAY_MODE, BridgeProtocol.DexImeDisplayMode.AUTO)
+            .coerceIn(BridgeProtocol.DexImeDisplayMode.AUTO, BridgeProtocol.DexImeDisplayMode.FALLBACK_HOST)
+        val rawLocked = p.getString(KEY_DEX_LOCKED_IME_ID, "").orEmpty().trim()
+        _dexLockedImeIdFlow.value =
+            if (BridgeProtocol.isManagedOpalImeId(rawLocked)) "" else rawLocked
         _muteHostImeOnCastFlow.value = p.getBoolean(KEY_MUTE_HOST_IME_ON_CAST, false)
         val rawHardKbd = p.getInt(KEY_HARD_KBD_SOFT_IME_MODE, BridgeProtocol.HardKbdSoftIme.SYSTEM)
         _hardKbdSoftImeModeFlow.value = when (rawHardKbd) {
@@ -299,6 +288,16 @@ internal object DisplayAndInputPrefs {
         return added
     }
 
+    fun removeDesktopShortcut(ctx: Context?, pkg: String): Boolean {
+        AppPrefs.hydrateFlows(ctx)
+        val current = _desktopShortcutsFlow.value
+        if (!current.contains(pkg)) return false
+        val next = current.filterNot { it == pkg }
+        AppPrefs.sharedPrefs(ctx)?.edit()?.putString(KEY_DESKTOP_SHORTCUTS, next.joinToString(","))?.apply()
+        _desktopShortcutsFlow.value = next
+        return true
+    }
+
     fun getDockPinnedPackages(ctx: Context?): List<String> {
         AppPrefs.hydrateFlows(ctx)
         return _dockPinnedFlow.value
@@ -312,6 +311,16 @@ internal object DisplayAndInputPrefs {
     fun setDockVisible(ctx: Context?, visible: Boolean) {
         AppPrefs.sharedPrefs(ctx)?.edit()?.putBoolean(KEY_DOCK_VISIBLE, visible)?.apply()
         _dockVisibleFlow.value = visible
+    }
+
+    fun isTopBarVisible(ctx: Context?): Boolean {
+        AppPrefs.hydrateFlows(ctx)
+        return _topBarVisibleFlow.value
+    }
+
+    fun setTopBarVisible(ctx: Context?, visible: Boolean) {
+        AppPrefs.sharedPrefs(ctx)?.edit()?.putBoolean(KEY_TOP_BAR_VISIBLE, visible)?.apply()
+        _topBarVisibleFlow.value = visible
     }
 
     fun getDockOpacity(ctx: Context?): Float {
@@ -363,6 +372,16 @@ internal object DisplayAndInputPrefs {
         AppPrefs.sharedPrefs(ctx)?.edit()?.putString(KEY_DOCK_PINNED, current.joinToString(","))?.apply()
         _dockPinnedFlow.value = current
         return AppPrefs.DockPinResult.ADDED
+    }
+
+    fun removeDockPin(ctx: Context?, pkg: String): Boolean {
+        AppPrefs.hydrateFlows(ctx)
+        val current = _dockPinnedFlow.value
+        if (!current.contains(pkg)) return false
+        val next = current.filterNot { it == pkg }
+        AppPrefs.sharedPrefs(ctx)?.edit()?.putString(KEY_DOCK_PINNED, next.joinToString(","))?.apply()
+        _dockPinnedFlow.value = next
+        return true
     }
 
     fun setCustomWallpaperPath(ctx: Context?, path: String) {
@@ -515,39 +534,34 @@ internal object DisplayAndInputPrefs {
         _customResolutionPresetsFlow.value = updated
     }
 
-    fun isAutoCustomResolutionEnabled(ctx: Context?): Boolean {
-        AppPrefs.hydrateFlows(ctx)
-        return _autoCustomResolutionEnabledFlow.value
-    }
+    internal data class LegacyResolutionSnapshot(
+        val autoCustomEnabled: Boolean,
+        val native1To1Enabled: Boolean,
+        val spec: CustomResolutionSpec,
+        val hasCustomizedSpec: Boolean,
+    )
 
-    fun setAutoCustomResolutionEnabled(ctx: Context?, enabled: Boolean) {
-        AppPrefs.sharedPrefs(ctx)?.edit()?.putBoolean(KEY_AUTO_CUSTOM_RES_ENABLED, enabled)?.apply()
-        _autoCustomResolutionEnabledFlow.value = enabled
-    }
-
-    fun isExternalNative1To1Enabled(ctx: Context?): Boolean {
-        AppPrefs.hydrateFlows(ctx)
-        return _externalNative1To1Flow.value
-    }
-
-    fun setExternalNative1To1Enabled(ctx: Context?, enabled: Boolean) {
-        AppPrefs.sharedPrefs(ctx)?.edit()?.putBoolean(KEY_EXTERNAL_NATIVE_1TO1_NO_SCALING, enabled)?.apply()
-        _externalNative1To1Flow.value = enabled
-    }
-
-    fun getDefaultCustomResolution(ctx: Context?): CustomResolutionSpec {
-        AppPrefs.hydrateFlows(ctx)
-        return _defaultCustomResolutionFlow.value
-    }
-
-    fun setDefaultCustomResolution(ctx: Context?, spec: CustomResolutionSpec) {
-        val clean = CustomResolutionPolicy.sanitize(spec.width, spec.height, spec.fps, spec.label) ?: return
-        AppPrefs.sharedPrefs(ctx)?.edit()
-            ?.putInt(KEY_DEFAULT_CUSTOM_RES_W, clean.width)
-            ?.putInt(KEY_DEFAULT_CUSTOM_RES_H, clean.height)
-            ?.putInt(KEY_DEFAULT_CUSTOM_RES_FPS, clean.fps)
-            ?.apply()
-        _defaultCustomResolutionFlow.value = clean
+    internal fun readLegacyResolutionSnapshot(ctx: Context?): LegacyResolutionSnapshot? {
+        val p = AppPrefs.sharedPrefs(ctx) ?: return null
+        val autoEnabled = p.getBoolean(KEY_AUTO_CUSTOM_RES_ENABLED, false)
+        val native1To1 = p.getBoolean(KEY_EXTERNAL_NATIVE_1TO1_NO_SCALING, false)
+        val hasStoredSpec = p.contains(KEY_DEFAULT_CUSTOM_RES_W) && p.contains(KEY_DEFAULT_CUSTOM_RES_H)
+        val savedW = p.getInt(KEY_DEFAULT_CUSTOM_RES_W, CustomResolutionPolicy.DEFAULT_CUSTOM_SPEC.width)
+        val savedH = p.getInt(KEY_DEFAULT_CUSTOM_RES_H, CustomResolutionPolicy.DEFAULT_CUSTOM_SPEC.height)
+        val savedFps = p.getInt(KEY_DEFAULT_CUSTOM_RES_FPS, CustomResolutionPolicy.DEFAULT_CUSTOM_SPEC.fps)
+        val spec = CustomResolutionPolicy.sanitize(savedW, savedH, savedFps)
+            ?: CustomResolutionPolicy.DEFAULT_CUSTOM_SPEC
+        val customized = hasStoredSpec && (
+            spec.width != CustomResolutionPolicy.DEFAULT_CUSTOM_SPEC.width ||
+                spec.height != CustomResolutionPolicy.DEFAULT_CUSTOM_SPEC.height ||
+                spec.fps != CustomResolutionPolicy.DEFAULT_CUSTOM_SPEC.fps
+            )
+        return LegacyResolutionSnapshot(
+            autoCustomEnabled = autoEnabled,
+            native1To1Enabled = native1To1,
+            spec = spec,
+            hasCustomizedSpec = customized,
+        )
     }
 
     fun getDexImeDisplayMode(ctx: Context?): Int {
@@ -570,7 +584,8 @@ internal object DisplayAndInputPrefs {
     }
 
     fun setDexLockedImeId(ctx: Context?, imeId: String) {
-        val clean = imeId.trim()
+        val raw = imeId.trim()
+        val clean = if (BridgeProtocol.isManagedOpalImeId(raw)) "" else raw
         AppPrefs.sharedPrefs(ctx)?.edit()?.putString(KEY_DEX_LOCKED_IME_ID, clean)?.apply()
         _dexLockedImeIdFlow.value = clean
     }

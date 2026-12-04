@@ -3,6 +3,7 @@ use mdns_sd::{ServiceDaemon, ServiceEvent};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const OPALDESK_MDNS_SERVICE: &str = "_opaldesk._tcp.local.";
@@ -24,32 +25,46 @@ pub struct DiscoveredMdnsDevice {
 pub struct MdnsScanner {
     daemon: Option<ServiceDaemon>,
     devices: Arc<Mutex<HashMap<String, DiscoveredMdnsDevice>>>,
+    generation: Arc<AtomicU64>,
+    refresh_lock: Mutex<()>,
 }
 
 impl MdnsScanner {
     pub fn start() -> Self {
         let devices = Arc::new(Mutex::new(HashMap::new()));
+        let generation = Arc::new(AtomicU64::new(1));
         let daemon = ServiceDaemon::new().ok();
 
         if let Some(ref mdns) = daemon {
             let _ = mdns.set_multicast_loop_v4(false);
             let _ = mdns.set_multicast_loop_v6(false);
-            Self::spawn_browse_worker(mdns, &devices);
+            Self::spawn_browse_worker(mdns, &devices, &generation, 1);
         }
 
-        Self { daemon, devices }
+        Self {
+            daemon,
+            devices,
+            generation,
+            refresh_lock: Mutex::new(()),
+        }
     }
 
     fn spawn_browse_worker(
         mdns: &ServiceDaemon,
         devices: &Arc<Mutex<HashMap<String, DiscoveredMdnsDevice>>>,
+        generation: &Arc<AtomicU64>,
+        worker_gen: u64,
     ) {
         if let Ok(receiver) = mdns.browse(OPALDESK_MDNS_SERVICE) {
             let devices_ref = devices.clone();
+            let gen_ref = generation.clone();
             let _ = std::thread::Builder::new()
-                .name("opaldesk-mdns-browser".into())
+                .name(format!("opaldesk-mdns-browser-{worker_gen}"))
                 .spawn(move || {
                     while let Ok(event) = receiver.recv() {
+                        if gen_ref.load(Ordering::Acquire) != worker_gen {
+                            break;
+                        }
                         match event {
                             ServiceEvent::ServiceResolved(resolved) => {
                                 let mut v4_list: Vec<Ipv4Addr> = resolved
@@ -97,6 +112,9 @@ impl MdnsScanner {
                                         .trim()
                                         .to_string(),
                                 };
+                                if gen_ref.load(Ordering::Acquire) != worker_gen {
+                                    break;
+                                }
                                 if let Ok(mut map) = devices_ref.lock() {
                                     map.insert(fullname, item);
                                 }
@@ -105,6 +123,9 @@ impl MdnsScanner {
                                 if let Ok(mut map) = devices_ref.lock() {
                                     map.remove(&fullname);
                                 }
+                            }
+                            ServiceEvent::SearchStopped(_) => {
+                                break;
                             }
                             _ => {}
                         }
@@ -123,14 +144,25 @@ impl MdnsScanner {
         out
     }
 
+    /// Serializes manual mDNS refresh, advances browse generation so superseded workers exit,
+    /// clears stale offline devices, and initiates a clean fresh browse.
     pub fn refresh(&self) {
+        let _guard = self.refresh_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let next_gen = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         if let Some(ref mdns) = self.daemon {
             let _ = mdns.stop_browse(OPALDESK_MDNS_SERVICE);
-            Self::spawn_browse_worker(mdns, &self.devices);
+        }
+        if let Ok(mut map) = self.devices.lock() {
+            map.clear();
+        }
+        if let Some(ref mdns) = self.daemon {
+            Self::spawn_browse_worker(mdns, &self.devices, &self.generation, next_gen);
         }
     }
 
     pub fn shutdown(&self) {
+        let _guard = self.refresh_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.generation.fetch_add(1, Ordering::AcqRel);
         if let Some(ref mdns) = self.daemon {
             let _ = mdns.shutdown();
         }

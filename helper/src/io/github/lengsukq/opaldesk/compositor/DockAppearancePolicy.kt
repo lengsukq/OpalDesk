@@ -304,6 +304,8 @@ object DockAppearancePolicy {
         showImePopover: Boolean,
         showShortcutsPopover: Boolean,
         hasContextMenu: Boolean,
+        showWorkstationMenu: Boolean = false,
+        showTilingPopover: Boolean = false,
     ): Boolean =
         showAppDrawer ||
             showControlCenter ||
@@ -311,6 +313,8 @@ object DockAppearancePolicy {
             showDpiPopover ||
             showImePopover ||
             showShortcutsPopover ||
+            showWorkstationMenu ||
+            showTilingPopover ||
             hasContextMenu
 
     /**

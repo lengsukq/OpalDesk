@@ -177,20 +177,13 @@ struct OpalCastV11AndPopoutTests {
         #expect(frames[3].payload.isEmpty)
     }
 
-    @Test("0x2B WINDOW_ACTION covers all active v1.1 typed actions with exact JSON schema and clamping")
+    @Test("0x2B WINDOW_ACTION covers all active typed actions with exact JSON schema")
     func windowActionPayloads() throws {
         let actions: [WindowActionPayload] = [
-            .setAdaptiveSingle(enabled: true, defaultWidthDp: 460),
-            .setSingleWidth(pkg: "com.tencent.mm", widthPct: 42, remember: true),
             .launchApp(pkg: "com.tencent.mm", cls: ".ui.LauncherUI", mode: .adaptive, slot: 0),
-            .setTiling(topology: .split3Master, pkgs: ["com.a", "com.b", "com.c"], ratios: [55, 45]),
             .reloadAppDpi(pkg: "com.tencent.mm"),
             .returnToDesktop(pkg: "com.tencent.mm", taskId: 123),
-            .setInputBackend(.uhid),
-            .focusWindow(taskId: 101, pkg: "com.tencent.mm"),
-            .minimizeWindow(taskId: 102, pkg: "com.tencent.mm"),
-            .closeWindow(taskId: 103, pkg: "tv.danmaku.bili"),
-            .closeWindow(taskId: 104)
+            .setInputBackend(.uhid)
         ]
 
         for action in actions {
@@ -205,47 +198,19 @@ struct OpalCastV11AndPopoutTests {
             #expect(decodedAction == action)
         }
 
-        // Verify shared clamping constants
-        #expect(WindowActionPayload.setAdaptiveSingle(enabled: true, defaultWidthDp: 100).defaultWidthDp == 320)
-        #expect(WindowActionPayload.setAdaptiveSingle(enabled: true, defaultWidthDp: 9999).defaultWidthDp == 1200)
-        #expect(WindowActionPayload.setSingleWidth(pkg: "a", widthPct: 5).widthPct == 28)
-        #expect(WindowActionPayload.setSingleWidth(pkg: "a", widthPct: 200).widthPct == 100)
-
-        // Verify exact JSON keys on set_adaptive_single and set_input_backend
-        let adaptiveJSON = try JSONSerialization.jsonObject(
-            with: try WindowActionPayload.setAdaptiveSingle(enabled: true, defaultWidthDp: 460).encode()
-        ) as? [String: Any]
-        #expect(adaptiveJSON?["action"] as? String == "set_adaptive_single")
-        #expect(adaptiveJSON?["enabled"] as? Bool == true)
-        #expect(adaptiveJSON?["defaultWidthDp"] as? Int == 460)
-        #expect(adaptiveJSON?["pkg"] == nil)
-
         let backendJSON = try JSONSerialization.jsonObject(
             with: try WindowActionPayload.setInputBackend(.uhid).encode()
         ) as? [String: Any]
         #expect(backendJSON?["action"] as? String == "set_input_backend")
         #expect(backendJSON?["backend"] as? String == "uhid")
+        #expect(backendJSON?["pkg"] == nil)
 
-        let focusJSON = try JSONSerialization.jsonObject(
-            with: try WindowActionPayload.focusWindow(taskId: 42, pkg: "com.tencent.mm").encode()
+        let returnJSON = try JSONSerialization.jsonObject(
+            with: try WindowActionPayload.returnToDesktop(pkg: "com.tencent.mm", taskId: 123).encode()
         ) as? [String: Any]
-        #expect(focusJSON?["action"] as? String == "focus_window")
-        #expect(focusJSON?["taskId"] as? Int == 42)
-        #expect(focusJSON?["pkg"] as? String == "com.tencent.mm")
-
-        let minimizeJSON = try JSONSerialization.jsonObject(
-            with: try WindowActionPayload.minimizeWindow(taskId: 43).encode()
-        ) as? [String: Any]
-        #expect(minimizeJSON?["action"] as? String == "minimize_window")
-        #expect(minimizeJSON?["taskId"] as? Int == 43)
-        #expect(minimizeJSON?["pkg"] == nil)
-
-        let closeJSON = try JSONSerialization.jsonObject(
-            with: try WindowActionPayload.closeWindow(taskId: 44, pkg: "tv.danmaku.bili").encode()
-        ) as? [String: Any]
-        #expect(closeJSON?["action"] as? String == "close_window")
-        #expect(closeJSON?["taskId"] as? Int == 44)
-        #expect(closeJSON?["pkg"] as? String == "tv.danmaku.bili")
+        #expect(returnJSON?["action"] as? String == "return_to_desktop")
+        #expect(returnJSON?["pkg"] as? String == "com.tencent.mm")
+        #expect(returnJSON?["taskId"] as? Int == 123)
     }
 
     @Test("PNG clipboard frames (flags=0x01) exact wire layout and 8 MiB limit enforcement")
@@ -384,33 +349,75 @@ struct OpalCastV11AndPopoutTests {
         #expect(passthrough == converted)
     }
 
-    @Test("AppFuzzyMatcher ranks exact, prefix, contains, package, subsequence, and running tiebreakers")
-    func appFuzzyMatcherRanking() {
-        let apps = [
-            RemoteAppInfo(pkg: "com.tencent.mm", label: "WeChat", runningOnExt: false),
-            RemoteAppInfo(pkg: "com.example.chat", label: "ChatBox", runningOnExt: true),
-            RemoteAppInfo(pkg: "com.example.ch", label: "Ch", runningOnExt: false),
-            RemoteAppInfo(pkg: "com.wechat.tools", label: "Toolkit", runningOnExt: false)
-        ]
+    @Test("ClipboardSyncManager resets remote seq on stop/reconnect, suppresses internal writes and committed IME echoes, and shares monotonic sequence space")
+    @MainActor
+    func clipboardSyncReconnectSuppressionAndSequenceSpace() async throws {
+        let pb = NSPasteboard.withUniqueName()
+        defer { pb.releaseGlobally() }
 
-        // Blank query returns input unchanged
-        #expect(AppFuzzyMatcher.filter(apps, query: "   ") == apps)
+        let seqGen = InputTextSequenceGenerator(startingAt: 100)
+        let manager = ClipboardSyncManager(pasteboard: pb, sequenceGenerator: seqGen)
 
-        // Exact > prefix > contains > package > subsequence
-        let chResults = AppFuzzyMatcher.filter(apps, query: "ch")
-        #expect(chResults.map(\.pkg) == [
-            "com.example.ch",      // exact label ("ch")
-            "com.example.chat",    // label prefix ("chatbox")
-            "com.tencent.mm",      // label contains ("wechat")
-            "com.wechat.tools"     // package contains ("com.wechat.tools")
-        ])
+        var emittedTexts: [(Int64, String)] = []
+        var emittedImages: [(Int64, Data)] = []
+        manager.start(
+            onLocalChange: { seq, text in emittedTexts.append((seq, text)) },
+            onLocalImageChange: { seq, data in emittedImages.append((seq, data)) }
+        )
 
-        // Subsequence match on label ("wct" -> WeChat)
-        let subseq = AppFuzzyMatcher.filter(apps, query: "wct")
-        #expect(subseq.first?.pkg == "com.tencent.mm")
+        // 1. Remote seq 50 is accepted; stale seq 10 is rejected; after resetRemoteSequence() or stop()/start(), seq 1 is accepted again.
+        manager.applyRemoteClipboard(seq: 50, text: "from-phone-50")
+        #expect(pb.string(forType: .string) == "from-phone-50")
 
-        // Non-matching query returns empty
-        #expect(AppFuzzyMatcher.filter(apps, query: "zzzzz").isEmpty)
+        manager.applyRemoteClipboard(seq: 10, text: "stale-phone-10")
+        #expect(pb.string(forType: .string) == "from-phone-50")
+
+        manager.resetRemoteSequence()
+        manager.applyRemoteClipboard(seq: 1, text: "after-reconnect-1")
+        #expect(pb.string(forType: .string) == "after-reconnect-1")
+
+        // stop() also resets lastRemoteSeq so re-starting accepts seq 1.
+        manager.stop()
+        manager.start(
+            onLocalChange: { seq, text in emittedTexts.append((seq, text)) },
+            onLocalImageChange: { seq, data in emittedImages.append((seq, data)) }
+        )
+        manager.applyRemoteClipboard(seq: 1, text: "after-restart-1")
+        #expect(pb.string(forType: .string) == "after-restart-1")
+
+        // 2. writeLocalTextSuppressingSync writes OTP to pasteboard without triggering outbound sync.
+        manager.writeLocalTextSuppressingSync("847291")
+        #expect(pb.string(forType: .string) == "847291")
+
+        // 3. writeLocalPNGSuppressingSync writes screenshot PNG without triggering outbound sync.
+        let fakePNG = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D])
+        #expect(manager.writeLocalPNGSuppressingSync(fakePNG))
+        #expect(pb.data(forType: .png) == fakePNG)
+
+        // Wait past one poll tick (450ms) and confirm zero echoed outbound emissions.
+        try await Task.sleep(nanoseconds: 550_000_000)
+        #expect(emittedTexts.isEmpty)
+        #expect(emittedImages.isEmpty)
+
+        // 4. recordCommittedText suppresses Android's clipboard echo of committed IME text without overwriting user's Mac clipboard.
+        manager.writeLocalTextSuppressingSync("user-mac-clip")
+        manager.recordCommittedText("你好世界")
+        manager.applyRemoteClipboard(seq: 2, text: "你好世界")
+        #expect(pb.string(forType: .string) == "user-mac-clip")
+
+        // Subsequent non-committed remote text still applies normally.
+        manager.applyRemoteClipboard(seq: 3, text: "genuine-remote-copy")
+        #expect(pb.string(forType: .string) == "genuine-remote-copy")
+
+        // 5. Shared InputTextSequenceGenerator allocates strictly increasing non-colliding sequences.
+        let s1 = manager.nextSequence()
+        let s2 = seqGen.next()
+        let s3 = manager.nextSequence()
+        #expect(s1 == 100)
+        #expect(s2 == 101)
+        #expect(s3 == 102)
+
+        manager.stop()
     }
 
     @Test("AdbManager externalVolumeAdbCandidates discovers SDK platform-tools on external volumes")

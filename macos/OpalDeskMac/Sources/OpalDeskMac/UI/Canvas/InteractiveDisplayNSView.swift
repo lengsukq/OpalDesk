@@ -52,7 +52,6 @@ public struct DisplayCanvasCallbacks {
     public let onTopEdgeHover: (Bool) -> Void
     public let onCursorClearedTopZone: (() -> Void)?
     public let onCanvasInteract: (() -> Void)?
-    public let onQuickLauncher: (() -> Void)?
     public let onTogglePin: (() -> Void)?
     public let onThreeFingerSwipe: ((ThreeFingerSwipeDirection) -> Void)?
     public let onEdgeGestureChange: ((TrackpadEdgeZone?) -> Void)?
@@ -68,7 +67,6 @@ public struct DisplayCanvasCallbacks {
         onTopEdgeHover: @escaping (Bool) -> Void,
         onCursorClearedTopZone: (() -> Void)? = nil,
         onCanvasInteract: (() -> Void)? = nil,
-        onQuickLauncher: (() -> Void)? = nil,
         onTogglePin: (() -> Void)? = nil,
         onThreeFingerSwipe: ((ThreeFingerSwipeDirection) -> Void)? = nil,
         onEdgeGestureChange: ((TrackpadEdgeZone?) -> Void)? = nil
@@ -83,7 +81,6 @@ public struct DisplayCanvasCallbacks {
         self.onTopEdgeHover = onTopEdgeHover
         self.onCursorClearedTopZone = onCursorClearedTopZone
         self.onCanvasInteract = onCanvasInteract
-        self.onQuickLauncher = onQuickLauncher
         self.onTogglePin = onTogglePin
         self.onThreeFingerSwipe = onThreeFingerSwipe
         self.onEdgeGestureChange = onEdgeGestureChange

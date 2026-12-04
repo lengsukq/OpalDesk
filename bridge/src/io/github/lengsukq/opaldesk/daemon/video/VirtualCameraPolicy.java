@@ -26,7 +26,32 @@ public final class VirtualCameraPolicy {
     /** Standard Android phone front-camera sensor orientation (CW degrees to reach portrait upright). */
     public static final int FRONT_SENSOR_ORIENTATION = 270;
 
+    public static final String CDM_MAC = "02:4f:50:41:4c:01";
+    public static final String SHELL_PKG = "com.android.shell";
+
     private VirtualCameraPolicy() {}
+
+    /**
+     * Startup crash-recovery helper: disassociates any leftover OpalDesk CompanionDevice
+     * association left behind if a previous daemon process crashed while virtual camera was active.
+     */
+    public static boolean cleanupStaleCompanionAssociation(
+            java.util.function.Function<String[], String> commandRunner) {
+        if (commandRunner == null) return false;
+        try {
+            String existing = commandRunner.apply(new String[]{"cmd", "companiondevice", "list", "0"});
+            int aid = parseAssociationId(existing, SHELL_PKG, CDM_MAC);
+            if (aid <= 0) {
+                return false;
+            }
+            commandRunner.apply(new String[]{"cmd", "companiondevice", "disassociate", "0", SHELL_PKG, CDM_MAC});
+            System.out.println("OPALDESK_AOSP_VCAM_STALE_CDM_CLEANED associationId=" + aid);
+            return true;
+        } catch (RuntimeException e) {
+            System.err.println("OPALDESK_AOSP_VCAM_STALE_CDM_WARN: " + e.getMessage());
+            return false;
+        }
+    }
 
     public static boolean isSupportedSdkInt(int sdkInt) {
         return sdkInt >= MIN_SUPPORTED_API;

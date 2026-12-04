@@ -1,6 +1,7 @@
 pub mod adb;
 pub mod ble_nearby;
 pub mod call_hud;
+pub mod clipboard;
 pub mod commands;
 pub mod feedback;
 pub mod file_io;
@@ -10,6 +11,7 @@ pub mod logs;
 pub mod mdns;
 pub mod prefs;
 pub mod shortcuts;
+pub mod single_instance;
 pub mod tls_bridge;
 pub mod tray_notify;
 pub mod trust;
@@ -24,7 +26,9 @@ use mdns::MdnsScanner;
 use prefs::{ClientPrefs, PrefsStore};
 use serde::Serialize;
 use shortcuts::ShortcutStore;
+use single_instance::{SingleInstanceAcquisition, SingleInstanceHandle};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -60,8 +64,11 @@ pub struct DesktopState {
     pub call_hud: Arc<CallHudManager>,
     pub shortcut_store: Arc<ShortcutStore>,
     pub mica_applied: bool,
+    pub(crate) main_runtime_ready: AtomicBool,
     pub(crate) pending_deep_link: Mutex<Option<String>>,
     pub(crate) standalone_meta: Mutex<HashMap<String, StandaloneMeta>>,
+    pub(crate) standalone_window_lock: tokio::sync::Mutex<()>,
+    pub(crate) single_instance: Mutex<Option<SingleInstanceHandle>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -105,6 +112,33 @@ fn focus_main_window(app_handle: &tauri::AppHandle) {
         let _ = win.show();
         let _ = win.set_focus();
     }
+}
+
+fn dispatch_secondary_instance_args(app_handle: &tauri::AppHandle, args: Vec<String>) {
+    let deep_link = shortcuts::extract_deep_link_arg(&args);
+    if let Some(url) = deep_link {
+        let mut emitted = false;
+        if let Some(state) = app_handle.try_state::<DesktopState>() {
+            state
+                .log_store
+                .info("DeepLink", "Forwarded opaldesk:// deep link from secondary instance");
+            if state.main_runtime_ready.load(Ordering::SeqCst) {
+                emitted = app_handle
+                    .emit_to("main", "opaldesk:deep-link", serde_json::json!({ "url": url }))
+                    .is_ok();
+            }
+            if !emitted {
+                if let Ok(mut pending) = state.pending_deep_link.lock() {
+                    *pending = Some(url);
+                }
+            }
+        }
+        if !emitted {
+            focus_main_window(app_handle);
+        }
+        return;
+    }
+    focus_main_window(app_handle);
 }
 
 pub(crate) fn build_tray_menu(
@@ -177,6 +211,12 @@ fn setup_system_tray(app: &tauri::App, language_pref: &str) -> tauri::Result<()>
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let cli_args: Vec<String> = std::env::args().collect();
+    let instance_state_path = single_instance::default_instance_state_path();
+    let primary_guard = match single_instance::acquire_or_forward(instance_state_path, &cli_args) {
+        SingleInstanceAcquisition::Primary(guard) => guard,
+        SingleInstanceAcquisition::SecondaryForwarded => return,
+    };
+    let mut primary_guard_slot = Some(primary_guard);
     let initial_deep_link = shortcuts::extract_deep_link_arg(&cli_args);
 
     let app = tauri::Builder::default()
@@ -188,9 +228,22 @@ pub fn run() {
                         .try_state::<DesktopState>()
                         .map(|s| s.prefs_store.get().hide_to_tray_on_close)
                         .unwrap_or(true);
+                    api.prevent_close();
                     if hide_to_tray {
-                        api.prevent_close();
                         let _ = window.hide();
+                    } else {
+                        // Destroy hidden call-hud and standalone popouts before exiting so
+                        // no auxiliary WebViewWindow keeps a zombie process alive.
+                        let handle = window.app_handle().clone();
+                        if let Some(state) = handle.try_state::<DesktopState>() {
+                            state.call_hud.destroy(&handle);
+                        }
+                        for (lbl, win) in handle.webview_windows() {
+                            if lbl != "main" {
+                                let _ = win.destroy();
+                            }
+                        }
+                        handle.exit(0);
                     }
                 }
             }
@@ -201,6 +254,8 @@ pub fn run() {
                 .app_config_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("OpalDesk"));
             let resource_dir = app.path().resource_dir().ok();
+
+            file_io::cleanup_preview_temp_dir();
 
             let trust_store = Arc::new(TrustStore::new(config_dir.join("trust-store.json")));
             let prefs_store = Arc::new(PrefsStore::new(config_dir.join("client-prefs.json")));
@@ -236,6 +291,21 @@ pub fn run() {
                 log_store.info("ADB", &format!("Restored remembered custom ADB path: {custom_adb}"));
             }
 
+            let app_handle_for_ipc = app.handle().clone();
+            let single_instance_handle = primary_guard_slot.take().map(|guard| {
+                tauri::async_runtime::handle().block_on(async move {
+                    guard.start_listener(move |args| {
+                        dispatch_secondary_instance_args(&app_handle_for_ipc, args);
+                    })
+                })
+            });
+
+            // Sweep any stale `localabstract:opaldesk_stream` forwards from prior crashed runs.
+            let adb_for_sweep = Arc::clone(&adb_manager);
+            tauri::async_runtime::spawn(async move {
+                adb_for_sweep.sweep_stale_forwards().await;
+            });
+
             app.manage(DesktopState {
                 trust_store,
                 prefs_store,
@@ -248,8 +318,11 @@ pub fn run() {
                 call_hud,
                 shortcut_store,
                 mica_applied,
+                main_runtime_ready: AtomicBool::new(false),
                 pending_deep_link: Mutex::new(initial_deep_link),
                 standalone_meta: Mutex::new(HashMap::new()),
+                standalone_window_lock: tokio::sync::Mutex::new(()),
+                single_instance: Mutex::new(single_instance_handle),
             });
 
             let _ = setup_system_tray(app, &saved_prefs.language);
@@ -298,15 +371,20 @@ pub fn run() {
             commands::files::write_file_download_chunk,
             commands::files::finish_file_download,
             commands::files::abort_file_download,
+            commands::files::remove_temp_preview_file,
             commands::files::reveal_in_explorer,
             commands::files::open_file_in_os,
             commands::window::set_current_window_size,
+            commands::window::set_current_window_fullscreen,
+            commands::window::get_current_window_fullscreen,
             commands::window::update_call_hud_state,
             commands::window::get_call_hud_state,
             commands::window::hide_call_hud,
             commands::window::dispatch_call_hud_action,
             commands::window::send_native_notification,
             commands::window::update_tray_status,
+            commands::window::write_clipboard_text,
+            commands::window::write_clipboard_png,
             commands::files::create_app_shortcut,
             commands::files::list_app_shortcuts,
             commands::files::remove_app_shortcut,
@@ -320,6 +398,13 @@ pub fn run() {
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
             if let Some(state) = app_handle.try_state::<DesktopState>() {
+                if let Ok(mut guard) = state.single_instance.lock() {
+                    if let Some(handle) = guard.take() {
+                        handle.shutdown();
+                    }
+                }
+                state.file_downloads.abort_all();
+                file_io::cleanup_preview_temp_dir();
                 state.mdns_scanner.shutdown();
                 state.tls_bridges.shutdown_all();
                 state.adb_manager.cleanup_all_forwards_sync();

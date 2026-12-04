@@ -1,7 +1,9 @@
 package io.github.lengsukq.opaldesk.daemon.compositor;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -49,6 +51,7 @@ public final class VirtualDisplayPool {
         public final int displayId;
         public final String uniqueId;
         public volatile float requestedFps;
+        boolean released = false;
 
         Lease(int windowId, Object handle, int displayId, String uniqueId, float requestedFps) {
             this.windowId = windowId;
@@ -124,9 +127,13 @@ public final class VirtualDisplayPool {
             EvictionListener evictionListener) {
         Lease existing = activeLeases.get(target.windowId);
         if (existing != null) {
-            driver.resizeVirtualDisplay(existing.handle, width, height, dpi);
-            driver.setVirtualDisplaySurface(existing.handle, surface);
-            return existing;
+            synchronized (existing) {
+                if (!existing.released) {
+                    driver.resizeVirtualDisplay(existing.handle, width, height, dpi);
+                    driver.setVirtualDisplaySurface(existing.handle, surface);
+                    return existing;
+                }
+            }
         }
 
         while (activeLeases.size() >= getEffectiveMaxDisplays()) {
@@ -198,30 +205,48 @@ public final class VirtualDisplayPool {
     }
 
     public void finishReleaseOldLease(Lease oldLease) {
-        if (oldLease != null) {
-            driver.releaseVirtualDisplay(oldLease.handle, oldLease.displayId);
-        }
+        releaseLeaseHandle(oldLease);
     }
 
-    public synchronized void resizeIfActive(int windowId, int width, int height, int dpi) {
-        Lease lease = activeLeases.get(windowId);
-        if (lease != null) {
+    /**
+     * Resizes an active lease without holding the pool monitor across potentially slow
+     * {@link DisplayDriver#resizeVirtualDisplay} surface-detach/poll cycles; per-lease
+     * synchronization still serializes concurrent resizes and releases on the same display.
+     */
+    public void resizeIfActive(int windowId, int width, int height, int dpi) {
+        Lease lease;
+        synchronized (this) {
+            lease = activeLeases.get(windowId);
+        }
+        if (lease == null) return;
+        synchronized (lease) {
+            if (lease.released) return;
             driver.resizeVirtualDisplay(lease.handle, width, height, dpi);
         }
     }
 
-    public synchronized void updateSurfaceFrameRateIfActive(int windowId, Object surface, float fps) {
-        Lease lease = activeLeases.get(windowId);
-        if (lease != null && surface != null) {
+    public void updateSurfaceFrameRateIfActive(int windowId, Object surface, float fps) {
+        Lease lease;
+        synchronized (this) {
+            lease = activeLeases.get(windowId);
+        }
+        if (lease == null || surface == null) return;
+        synchronized (lease) {
+            if (lease.released) return;
             lease.requestedFps = fps;
             driver.setSurfaceFrameRate(surface, fps);
             driver.setVirtualDisplaySurface(lease.handle, surface);
         }
     }
 
-    public synchronized void detachSurfaceOnly(int windowId) {
-        Lease lease = activeLeases.get(windowId);
-        if (lease != null) {
+    public void detachSurfaceOnly(int windowId) {
+        Lease lease;
+        synchronized (this) {
+            lease = activeLeases.get(windowId);
+        }
+        if (lease == null) return;
+        synchronized (lease) {
+            if (lease.released) return;
             driver.setVirtualDisplaySurface(lease.handle, null);
         }
     }
@@ -235,18 +260,32 @@ public final class VirtualDisplayPool {
         }
     }
 
-    public synchronized void releaseLease(int windowId) {
-        Lease removed = activeLeases.remove(windowId);
-        if (removed != null) {
-            driver.releaseVirtualDisplay(removed.handle, removed.displayId);
+    public void releaseLease(int windowId) {
+        Lease removed;
+        synchronized (this) {
+            removed = activeLeases.remove(windowId);
+        }
+        releaseLeaseHandle(removed);
+    }
+
+    public void releaseAll() {
+        List<Lease> snapshot;
+        synchronized (this) {
+            snapshot = new ArrayList<>(activeLeases.values());
+            activeLeases.clear();
+        }
+        for (Lease lease : snapshot) {
+            releaseLeaseHandle(lease);
         }
     }
 
-    public synchronized void releaseAll() {
-        for (Lease lease : activeLeases.values()) {
+    private void releaseLeaseHandle(Lease lease) {
+        if (lease == null) return;
+        synchronized (lease) {
+            if (lease.released) return;
+            lease.released = true;
             driver.releaseVirtualDisplay(lease.handle, lease.displayId);
         }
-        activeLeases.clear();
     }
 
     private boolean evictOldestBackgroundLocked(
@@ -273,9 +312,7 @@ public final class VirtualDisplayPool {
             }
         }
         Lease lease = activeLeases.remove(victim.windowId);
-        if (lease != null) {
-            driver.releaseVirtualDisplay(lease.handle, lease.displayId);
-        }
+        releaseLeaseHandle(lease);
         System.out.println("OPALDESK_VD_LRU_HIBERNATE victimWid=" + victim.windowId
                 + " pkg=" + victim.pkg
                 + " displayId=" + (lease != null ? lease.displayId : -1)

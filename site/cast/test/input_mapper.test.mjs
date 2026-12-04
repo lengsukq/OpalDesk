@@ -5,6 +5,7 @@ import {
   clampImeBridgeCoords,
   domButtonToAndroidMask,
   domButtonsToAndroidMask,
+  isAltGraphKeyEvent,
   isImeCompositionOrNonAsciiKey,
   isImeToggleShortcut,
   isModifierDomCode,
@@ -13,6 +14,17 @@ import {
   resolveWebInputMode,
   shouldPreventDefaultForKeyEvent,
 } from '../js/input_mapper.js';
+import {
+  KEY_DOWN,
+  KEY_UP,
+  MOUSE_BUTTON_DOWN,
+  MOUSE_BUTTON_UP,
+  TOUCH_CANCEL,
+  TOUCH_DOWN,
+  TOUCH_POINTER_DOWN,
+  TOUCH_POINTER_UP,
+  TOUCH_UP,
+} from '../js/protocol.js';
 
 test('Modifier codes are recognized so Shift/CapsLock/Ctrl/Alt are never blocked by preventDefault()', () => {
   for (const code of [
@@ -92,6 +104,7 @@ test('clampImeBridgeCoords keeps IME candidate anchor inside visible viewport bo
   assert.deepEqual(clampImeBridgeCoords(450, 320, 1280, 720), { left: 450, top: 320 });
   assert.deepEqual(clampImeBridgeCoords(-20, 5, 1280, 720), { left: 16, top: 16 });
   assert.deepEqual(clampImeBridgeCoords(1400, 900, 1280, 720), { left: 1264, top: 704 });
+  assert.deepEqual(clampImeBridgeCoords(1200, 710, 1280, 720, 16, 220, 32), { left: 1044, top: 672 });
 });
 
 test('isVirtualKeyboardDevice distinguishes Android/iPadOS tablets from desktop PC browsers', () => {
@@ -135,6 +148,18 @@ test('isVirtualKeyboardDevice distinguishes Android/iPadOS tablets from desktop 
       platform: 'Win32',
       maxTouchPoints: 10,
       coarsePointer: false,
+    }),
+    false
+  );
+
+  // Windows 2-in-1 / tablet-mode PC even with coarsePointer=true must still allow hardware IME
+  assert.equal(
+    isVirtualKeyboardDevice({
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+      platform: 'Win32',
+      maxTouchPoints: 10,
+      coarsePointer: true,
+      anyCoarsePointer: true,
     }),
     false
   );
@@ -446,5 +471,276 @@ test('OpalInputController prevents browser default for middle/side buttons and f
     ctrl.detach();
   } finally {
     delete globalThis.window;
+  }
+});
+
+function createInputTestHarness({ isInputBlocked = () => false } = {}) {
+  const canvasListeners = new Map();
+  const imeListeners = new Map();
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const canvasStub = {
+    addEventListener(type, fn) { canvasListeners.set(type, fn); },
+    removeEventListener(type) { canvasListeners.delete(type); },
+    setPointerCapture() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1920, height: 1080 }),
+  };
+  const imeStub = {
+    id: 'imeBridge',
+    tagName: 'TEXTAREA',
+    value: '',
+    inputMode: '',
+    style: {},
+    setAttribute() {},
+    focus() { globalThis.document.activeElement = imeStub; },
+    blur() { globalThis.document.activeElement = null; },
+    addEventListener(type, fn) { imeListeners.set(type, fn); },
+    removeEventListener(type) { imeListeners.delete(type); },
+  };
+  globalThis.window = {
+    innerWidth: 1920,
+    innerHeight: 1080,
+    addEventListener(type, fn) { winListeners.set(type, fn); },
+    removeEventListener(type) { winListeners.delete(type); },
+  };
+  globalThis.document = {
+    activeElement: imeStub,
+    body: { tagName: 'BODY' },
+    hidden: false,
+    addEventListener(type, fn) { docListeners.set(type, fn); },
+    removeEventListener(type) { docListeners.delete(type); },
+  };
+
+  let fakeNow = 1000;
+  const keys = [];
+  const texts = [];
+  const mice = [];
+  const touches = [];
+
+  const ctrl = new OpalInputController(canvasStub, imeStub, {
+    getRemoteSize: () => ({ width: 1920, height: 1080 }),
+    onMouse: (action, x, y, buttons, actionButton) => mice.push({ action, x, y, buttons, actionButton }),
+    onTouch: (action, idx, pointers) => touches.push({ action, idx, pointers }),
+    onKey: (action, code, meta, repeat) => keys.push({ action, code, meta, repeat }),
+    onText: (text, commit) => texts.push({ text, commit }),
+    isInputBlocked,
+    virtualKeyboardDevice: false,
+    now: () => fakeNow,
+  });
+  ctrl.attach();
+  ctrl.setEnabled(true);
+
+  return {
+    ctrl,
+    imeStub,
+    keys,
+    texts,
+    mice,
+    touches,
+    advanceTime: (ms) => { fakeNow += ms; },
+    fireCanvas: (type, ev) => canvasListeners.get(type)({ preventDefault() {}, ...ev }),
+    fireIme: (type, ev = {}) => imeListeners.get(type)({ preventDefault() {}, ...ev }),
+    fireWin: (type, ev = {}) => winListeners.get(type)({ preventDefault() {}, ...ev }),
+    fireDoc: (type, ev = {}) => docListeners.get(type)(ev),
+    cleanup() {
+      ctrl.detach();
+      delete globalThis.window;
+      delete globalThis.document;
+    },
+  };
+}
+
+test('CJK composition removes consumed KEY_UP while composing and never swallows subsequent English KEY_UP', () => {
+  const h = createInputTestHarness();
+  try {
+    h.fireIme('compositionstart');
+    h.fireWin('keydown', { code: 'KeyN', key: 'Process', keyCode: 229, isComposing: true });
+    h.fireWin('keyup', { code: 'KeyN', key: 'n', isComposing: true });
+    assert.equal(h.ctrl.imeConsumedCodes.has('KeyN'), false);
+
+    // Even if a Windows IME drops keyup during composition, compositionend clears stale codes
+    h.fireWin('keydown', { code: 'KeyI', key: 'Process', keyCode: 229, isComposing: true });
+    h.fireIme('compositionend', { data: '你' });
+    assert.equal(h.ctrl.imeConsumedCodes.size, 0);
+    assert.deepEqual(h.texts, [{ text: '你', commit: true }]);
+
+    // Trailing duplicate input event right after compositionend must NOT double-commit
+    h.imeStub.value = '你';
+    h.advanceTime(10);
+    h.fireIme('input', { inputType: 'insertFromComposition' });
+    assert.equal(h.texts.length, 1);
+
+    // Subsequent English KeyN and KeyI send both KEY_DOWN and KEY_UP cleanly
+    h.fireWin('keydown', { code: 'KeyN', key: 'n' });
+    h.fireWin('keyup', { code: 'KeyN', key: 'n' });
+    h.fireWin('keydown', { code: 'KeyI', key: 'i' });
+    h.fireWin('keyup', { code: 'KeyI', key: 'i' });
+    assert.deepEqual(
+      h.keys.map((k) => [k.action, k.code]),
+      [[KEY_DOWN, 42], [KEY_UP, 42], [KEY_DOWN, 37], [KEY_UP, 37]]
+    );
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('releaseAllInputs clears held keys/mouse/touches on blur, visibilitychange, pointercancel & #imeBridge blur', () => {
+  const h = createInputTestHarness();
+  try {
+    // Hold modifier + letter + right mouse button + primary touch, and simulate stuck composition
+    h.fireWin('keydown', { code: 'ControlLeft', key: 'Control', ctrlKey: true });
+    h.fireWin('keydown', { code: 'KeyW', key: 'w', ctrlKey: true });
+    h.fireCanvas('pointerdown', { pointerType: 'mouse', pointerId: 1, clientX: 200, clientY: 200, button: 2, buttons: 2 });
+    h.fireCanvas('pointerdown', { pointerType: 'mouse', pointerId: 2, clientX: 300, clientY: 300, button: 0, buttons: 1 });
+    h.fireIme('compositionstart');
+    assert.equal(h.ctrl.composing, true);
+
+    // Window blur releases everything: non-modifier key before modifier, mouse button, touch cancel, composing reset
+    h.fireWin('blur');
+    assert.equal(h.ctrl.composing, false);
+    assert.deepEqual(
+      h.keys.map((k) => [k.action, k.code]),
+      [[KEY_DOWN, 113], [KEY_DOWN, 51], [KEY_UP, 51], [KEY_UP, 113]]
+    );
+    assert.equal(h.mice.some((m) => m.action === MOUSE_BUTTON_UP && m.actionButton === 2), true);
+    assert.equal(h.touches.some((t) => t.action === TOUCH_CANCEL), true);
+
+    // pointercancel releases held right mouse button
+    h.mice.length = 0;
+    h.fireCanvas('pointerdown', { pointerType: 'mouse', pointerId: 1, clientX: 100, clientY: 100, button: 2, buttons: 2 });
+    h.fireCanvas('pointercancel', { pointerType: 'mouse', pointerId: 1, clientX: 100, clientY: 100 });
+    assert.deepEqual(h.mice.map((m) => m.action), [MOUSE_BUTTON_DOWN, MOUSE_BUTTON_UP]);
+
+    // #imeBridge blur resets stuck composition so keyboard does not deadlock
+    h.fireIme('compositionstart');
+    assert.equal(h.ctrl.composing, true);
+    h.fireIme('blur');
+    assert.equal(h.ctrl.composing, false);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('FIFO echo suppression, Ctrl+V modifier release, AltGraph routing, defaultPrevented & modal blocking', () => {
+  let modalOpen = false;
+  const h = createInputTestHarness({ isInputBlocked: () => modalOpen });
+  try {
+    // Batched ASCII echoes ("ab") inside #imeBridge are suppressed without duplicating via onText
+    h.fireWin('keydown', { code: 'KeyA', key: 'a' });
+    h.fireWin('keydown', { code: 'KeyB', key: 'b' });
+    h.imeStub.value = 'ab';
+    h.fireIme('input');
+    assert.equal(h.texts.length, 0);
+
+    // Batched ASCII + CJK punctuation commits only the non-echo punctuation
+    h.fireWin('keydown', { code: 'KeyA', key: 'a' });
+    h.imeStub.value = 'a，';
+    h.fireIme('input');
+    assert.deepEqual(h.texts, [{ text: '，', commit: true }]);
+
+    // Ctrl+V inside #imeBridge releases held Ctrl and drops orphaned KeyV KEY_UP
+    h.keys.length = 0;
+    h.fireWin('keydown', { code: 'ControlLeft', key: 'Control', ctrlKey: true });
+    h.fireWin('keydown', { code: 'KeyV', key: 'v', ctrlKey: true });
+    h.fireWin('keyup', { code: 'KeyV', key: 'v', ctrlKey: true });
+    h.fireWin('keyup', { code: 'ControlLeft', key: 'Control', ctrlKey: false });
+    assert.deepEqual(h.keys.map((k) => [k.action, k.code]), [[KEY_DOWN, 113], [KEY_UP, 113]]);
+
+    // Windows AltGraph (@ on European layout) routes through #imeBridge instead of Ctrl+Alt+KeyQ
+    h.keys.length = 0;
+    h.texts.length = 0;
+    const altGrEv = {
+      code: 'KeyQ',
+      key: '@',
+      ctrlKey: true,
+      altKey: true,
+      getModifierState: (m) => m === 'AltGraph',
+    };
+    assert.equal(isAltGraphKeyEvent(altGrEv), true);
+    assert.equal(shouldPreventDefaultForKeyEvent(altGrEv, { imeFocused: true, isModifier: false }), false);
+    h.fireWin('keydown', altGrEv);
+    h.imeStub.value = '@';
+    h.fireIme('input');
+    h.fireWin('keyup', altGrEv);
+    assert.equal(h.keys.length, 0);
+    assert.deepEqual(h.texts, [{ text: '@', commit: true }]);
+
+    // Local shortcut setting defaultPrevented does NOT leak to Android
+    h.fireWin('keydown', { code: 'Escape', key: 'Escape', defaultPrevented: true });
+    h.fireWin('keyup', { code: 'Escape', key: 'Escape' });
+    assert.equal(h.keys.length, 0);
+
+    // Open modal blocks new keydowns while allowing held key release
+    h.fireWin('keydown', { code: 'KeyA', key: 'a' });
+    modalOpen = true;
+    h.fireWin('keydown', { code: 'KeyB', key: 'b' });
+    h.fireWin('keyup', { code: 'KeyA', key: 'a' });
+    assert.deepEqual(h.keys.map((k) => [k.action, k.code]), [[KEY_DOWN, 29], [KEY_UP, 29]]);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('Simultaneous multi-touch down and up follow Android MotionEvent action sequencing', () => {
+  const h = createInputTestHarness();
+  try {
+    const f0 = { identifier: 10, clientX: 200, clientY: 200, force: 1 };
+    const f1 = { identifier: 11, clientX: 400, clientY: 400, force: 1 };
+    h.fireCanvas('touchstart', { touches: [f0, f1], changedTouches: [f0, f1] });
+    assert.equal(h.touches.length, 2);
+    assert.equal(h.touches[0].action, TOUCH_DOWN);
+    assert.equal(h.touches[0].idx, 0);
+    assert.equal(h.touches[0].pointers.length, 1);
+    assert.equal(h.touches[1].action, TOUCH_POINTER_DOWN);
+    assert.equal(h.touches[1].idx, 1);
+    assert.equal(h.touches[1].pointers.length, 2);
+
+    h.touches.length = 0;
+    h.fireCanvas('touchend', { touches: [], changedTouches: [f0, f1] });
+    assert.equal(h.touches.length, 2);
+    assert.equal(h.touches[0].action, TOUCH_POINTER_UP);
+    assert.equal(h.touches[0].idx, 0);
+    assert.equal(h.touches[0].pointers.length, 2);
+    assert.equal(h.touches[1].action, TOUCH_UP);
+    assert.equal(h.touches[1].idx, 0);
+    assert.equal(h.touches[1].pointers.length, 1);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('compositioncancel and pointerdown reset stuck Windows IME composition and keep pill positioned inside viewport', () => {
+  const classes = new Set();
+  const h = createInputTestHarness();
+  try {
+    h.imeStub.classList = {
+      toggle(name, force) {
+        if (force) classes.add(name);
+        else classes.delete(name);
+      },
+    };
+    h.imeStub.offsetWidth = 220;
+    h.imeStub.offsetHeight = 32;
+
+    h.fireIme('compositionstart');
+    h.fireIme('compositionupdate', { data: "ni'hao" });
+    assert.equal(h.ctrl.composing, true);
+    assert.equal(classes.has('ime-composing'), true);
+
+    h.fireIme('compositioncancel');
+    assert.equal(h.ctrl.composing, false);
+    assert.equal(classes.has('ime-composing'), false);
+    assert.equal(h.imeStub.value, '');
+
+    // Clicking elsewhere during an orphaned composition clears it before re-anchoring
+    h.fireIme('compositionstart');
+    h.fireIme('compositionupdate', { data: 'ceshi' });
+    h.fireCanvas('pointerdown', { pointerType: 'mouse', pointerId: 1, clientX: 1900, clientY: 1070, button: 0, buttons: 1 });
+    assert.equal(h.ctrl.composing, false);
+    assert.equal(classes.has('ime-composing'), false);
+    assert.equal(h.imeStub.style.left, '1684px');
+    assert.equal(h.imeStub.style.top, '1032px');
+  } finally {
+    h.cleanup();
   }
 });

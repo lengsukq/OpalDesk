@@ -193,4 +193,34 @@ public class HostAudioRouteHelperTest {
         assertFalse(HostAudioRouteHelper.isExternalDisplayDeviceMask(0x80));
         assertFalse(HostAudioRouteHelper.isExternalDisplayDeviceMask(0x4000000));
     }
+
+    @Test
+    public void persistsDirtyRouteMarkerAndRecoversDefaultAudioAfterCrash() throws Exception {
+        java.io.File tmpDir = java.nio.file.Files.createTempDirectory("opal_audio_backup_test").toFile();
+        java.io.File backup = new java.io.File(tmpDir, "opaldesk_audio_backup.conf");
+
+        FakeAudioRouteBackend backend1 = new FakeAudioRouteBackend();
+        HostAudioRouteHelper crashed = new HostAudioRouteHelper(backend1, backup);
+        assertTrue(crashed.setForcePhoneSpeaker(true));
+        assertTrue("Dirty audio marker must be persisted while speaker route is forced", backup.isFile());
+
+        // Simulated restart after daemon crash restores system default route and removes marker
+        FakeAudioRouteBackend backend2 = new FakeAudioRouteBackend();
+        HostAudioRouteHelper restarted = new HostAudioRouteHelper(backend2, backup);
+        assertTrue(restarted.recoverFromPreviousCrashIfNeeded());
+        assertEquals(1, backend2.strategyClearCalls);
+        assertEquals(HostAudioRouteHelper.FOR_MEDIA + ":" + HostAudioRouteHelper.FORCE_NONE,
+                backend2.forceUseCalls.get(0));
+        assertFalse("Dirty audio marker must be deleted after crash recovery", backup.exists());
+
+        // Next clean startup is a no-op
+        assertFalse(restarted.recoverFromPreviousCrashIfNeeded());
+        assertEquals(1, backend2.strategyClearCalls);
+
+        // Clean enable -> disable removes marker too
+        assertTrue(restarted.setForcePhoneSpeaker(true));
+        assertTrue(backup.isFile());
+        restarted.restoreDefaultOnShutdown();
+        assertFalse(backup.exists());
+    }
 }

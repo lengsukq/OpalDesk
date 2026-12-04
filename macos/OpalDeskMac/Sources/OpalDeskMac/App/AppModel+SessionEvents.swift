@@ -48,6 +48,8 @@ extension AppModel {
                 isMicEnabled = false
                 cameraCapturer.stop()
                 isCameraEnabled = false
+                audioPlayer.stop()
+                videoRenderer.reset()
                 disconnectReason = message
                 if var ctx = pairingContext {
                     ctx.isSubmitting = false
@@ -56,6 +58,10 @@ extension AppModel {
                 } else {
                     bannerError = OpalL10n.format("app.session.interrupted_fmt", message)
                     activeConnection = nil
+                    activeSessionEndpoint = nil
+                    _ = wifiUpgrade.reset()
+                    activeAdbForward = nil
+                    cleanupUnusedPopoutAdbForwards()
                 }
             case .reconnecting(let attempt):
                 isAuthenticated = false
@@ -131,13 +137,11 @@ extension AppModel {
                 if let img = StreamSessionBridge.decodePayload("image CLIPBOARD_PUSH", logger: OpalDeskLog.clipboard, {
                     try ClipboardImagePushPayload.decode(from: frame.payload)
                 }) {
-                    companionManager.recordExternalClipboardDigest(ClipboardSyncManager.imageDigest(img.pngData))
                     clipboardSync.applyRemoteClipboardImage(seq: img.seq, pngData: img.pngData)
                 }
             } else if let clip = StreamSessionBridge.decodePayload("text CLIPBOARD_PUSH", logger: OpalDeskLog.clipboard, {
                 try ClipboardPushPayload.decode(from: frame.payload)
             }) {
-                companionManager.recordExternalClipboardDigest(ClipboardSyncManager.textDigest(clip.text))
                 clipboardSync.applyRemoteClipboard(seq: clip.seq, text: clip.text)
             }
 
@@ -278,7 +282,12 @@ extension AppModel {
             pendingAuth.authToken = auth.authToken
         }
 
-        if wifiUpgrade.finalizeUpgradeIfInProgress(adbManager: discovery.adbManager) {
+        if wifiUpgrade.finalizeUpgradeIfInProgress(
+            adbManager: discovery.adbManager,
+            isPortStillInUse: { [weak self] port in
+                self?.popoutManager.hasActiveController(usingLocalPort: port) ?? false
+            }
+        ) {
             activeAdbForward = nil
             showToast(OpalL10n.text("app.session.wifi_upgraded"))
         } else {
@@ -372,6 +381,9 @@ extension AppModel {
 
     func teardownCurrentSession(sendRemoteDisconnect: Bool, clearBannerError: Bool = true) async {
         resizeDebounceTask?.cancel()
+        fullscreenTransitionSafetyTask?.cancel()
+        fullscreenTransitionSafetyTask = nil
+        isFullscreenTransitioning = false
         if clearBannerError { bannerError = nil }
 
         if sendRemoteDisconnect && isAuthenticated {
@@ -390,19 +402,14 @@ extension AppModel {
         session.disconnect()
         isUserInitiatedDisconnect = false
 
-        var forwards = wifiUpgrade.reset()
-        if let active = activeAdbForward {
-            if popoutManager.hasActiveController(usingLocalPort: active.localPort) {
-                popoutAdbForwards[active.serial] = active
-            } else {
-                forwards.append(active)
-            }
-            activeAdbForward = nil
+        _ = wifiUpgrade.reset()
+        activeAdbForward = nil
+        let unusedForwards = discovery.adbManager.snapshotActiveForwards().filter { forward in
+            !popoutManager.hasActiveController(usingLocalPort: forward.localPort)
+                && !isForwardPortUsedByPicker(forward.localPort)
         }
-        for forward in Self.uniqueForwards(forwards) {
-            if !popoutManager.hasActiveController(usingLocalPort: forward.localPort) {
-                await discovery.adbManager.removeForward(forward)
-            }
+        for forward in unusedForwards {
+            await discovery.adbManager.removeForward(forward)
         }
 
         popoutManager.updateCanReturnToDesktop(false)
@@ -418,33 +425,5 @@ extension AppModel {
         lastRequestedConfig = nil
         activeTransfers.removeAll()
         notifyMainSessionAuthChanged(false)
-    }
-
-    static func uniqueForwards(_ forwards: [AdbForwardHandle]) -> [AdbForwardHandle] {
-        var result: [AdbForwardHandle] = []
-        for forward in forwards where !result.contains(forward) { result.append(forward) }
-        return result
-    }
-
-    /// Launches non-blocking detached `adb forward --remove` processes during app termination
-    /// so `@MainActor` never blocks on a semaphore while dangling forwards are still cleaned up.
-    static func detachAdbForwardRemoval(_ forwards: [AdbForwardHandle], adbPath: String?) {
-        let unique = uniqueForwards(forwards)
-        guard !unique.isEmpty, let adbPath else { return }
-        let executableURL = URL(fileURLWithPath: adbPath)
-        for forward in unique {
-            let process = Process()
-            process.executableURL = executableURL
-            process.arguments = ["-s", forward.serial, "forward", "--remove", "tcp:\(forward.localPort)"]
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            do {
-                try process.run()
-            } catch {
-                OpalDeskLog.adb.warning(
-                    "Failed to detach adb forward cleanup for tcp:\(forward.localPort): \(error.localizedDescription, privacy: .public)"
-                )
-            }
-        }
     }
 }

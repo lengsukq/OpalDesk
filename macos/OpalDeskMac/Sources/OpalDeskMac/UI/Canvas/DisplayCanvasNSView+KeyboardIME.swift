@@ -6,7 +6,23 @@ import OpalDeskCore
 
 extension DisplayCanvasNSView: @preconcurrency NSTextInputClient {
     public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard canHandleCanvasKeyboardInput,
+              event.type == .keyDown,
+              !hasMarkedText(),
+              !(window?.firstResponder is NSText)
+        else {
+            return super.performKeyEquivalent(with: event)
+        }
         if handleLocalShortcutIfNeeded(event) {
+            return true
+        }
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if KeyCodeMapper.shouldInterceptCommandShortcutInCanvas(
+            macKeyCode: event.keyCode,
+            modifiers: modifiers,
+            mapCommandToCtrl: config.mapCommandToCtrl
+        ) {
+            sendHardwareKey(event: event, action: .down)
             return true
         }
         return super.performKeyEquivalent(with: event)
@@ -35,6 +51,9 @@ extension DisplayCanvasNSView: @preconcurrency NSTextInputClient {
         imeHandledCurrentKeyDown = false
         didReceiveDoCommandInCurrentKeyDown = false
         didReceivePlainAsciiInsertInCurrentKeyDown = false
+        didCommitTextInCurrentKeyDown = false
+        isInKeyDownEvent = true
+        defer { isInKeyDownEvent = false }
 
         let handledByInputContext: Bool
         if let context = inputContext {
@@ -55,33 +74,60 @@ extension DisplayCanvasNSView: @preconcurrency NSTextInputClient {
 
         if shouldForward {
             sendHardwareKey(event: event, action: .down)
-        } else {
-            imeConsumedKeyCodes.insert(event.keyCode)
         }
     }
 
     public override func keyUp(with event: NSEvent) {
-        guard canHandleCanvasKeyboardInput else {
+        // Always release any key that previously emitted ACTION_DOWN to Android,
+        // even if focus, interactivity, or IME composition state changed mid-press.
+        if let androidKeyCode = pressedAndroidKeysByMacKeyCode.removeValue(forKey: event.keyCode) {
+            let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let metaState = KeyCodeMapper.map(
+                macKeyCode: event.keyCode,
+                modifiers: modifiers,
+                mapCommandToCtrl: config.mapCommandToCtrl
+            )?.metaState ?? 0
+            callbacks.onKey(InputKeyPayload(
+                action: .up,
+                androidKeyCode: androidKeyCode,
+                metaState: metaState,
+                repeatCount: 0
+            ))
+            return
+        }
+        if !canHandleCanvasKeyboardInput {
             super.keyUp(with: event)
-            return
         }
-        if consumedShortcutKeyCodes.remove(event.keyCode) != nil {
-            return
-        }
-        if imeConsumedKeyCodes.remove(event.keyCode) != nil {
-            return
-        }
-        guard !hasMarkedText() else { return }
-        sendHardwareKey(event: event, action: .up)
     }
 
     public override func flagsChanged(with event: NSEvent) {
+        let previousRawFlags = lastModifierFlags
+        let currentRawFlags = event.modifierFlags
+        let previousIndependent = previousRawFlags.intersection(.deviceIndependentFlagsMask)
+        let currentIndependent = currentRawFlags.intersection(.deviceIndependentFlagsMask)
+
+        let action = KeyCodeMapper.modifierKeyAction(
+            for: event.keyCode,
+            currentFlags: currentRawFlags,
+            previousFlags: previousRawFlags
+        )
+
         guard canHandleCanvasKeyboardInput else {
+            lastModifierFlags = currentRawFlags
+            if action == .up,
+               let androidKeyCode = pressedAndroidKeysByMacKeyCode.removeValue(forKey: event.keyCode)
+            {
+                callbacks.onKey(InputKeyPayload(
+                    action: .up,
+                    androidKeyCode: androidKeyCode,
+                    metaState: 0,
+                    repeatCount: 0
+                ))
+            }
             super.flagsChanged(with: event)
             return
         }
-        let previousFlags = lastModifierFlags
-        let current = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
         let sourceBefore = currentInputSourceID()
 
         // Always deliver modifier transitions (Shift-tap Chinese/English toggle, CapsLock switch, etc.)
@@ -93,48 +139,102 @@ extension DisplayCanvasNSView: @preconcurrency NSTextInputClient {
 
         let sourceAfter = currentInputSourceID()
         let inputSourceChanged = (sourceBefore != nil && sourceAfter != nil && sourceBefore != sourceAfter)
-        lastModifierFlags = current
+        lastModifierFlags = currentRawFlags
+
+        // Always emit ACTION_UP for any modifier key that previously sent ACTION_DOWN to Android,
+        // even when releasing Shift/Ctrl triggered a CJK IME toggle or input source switch.
+        if action == .up,
+           event.keyCode != UInt16(kVK_CapsLock),
+           let androidKeyCode = pressedAndroidKeysByMacKeyCode.removeValue(forKey: event.keyCode)
+        {
+            let metaState = KeyCodeMapper.map(
+                macKeyCode: event.keyCode,
+                modifiers: currentIndependent,
+                mapCommandToCtrl: false
+            )?.metaState ?? 0
+            callbacks.onKey(InputKeyPayload(
+                action: .up,
+                androidKeyCode: androidKeyCode,
+                metaState: metaState,
+                repeatCount: 0
+            ))
+            return
+        }
 
         guard ImeKeyRoutingPolicy.shouldForwardFlagsChanged(
             macKeyCode: event.keyCode,
-            currentFlags: current,
-            previousFlags: previousFlags,
+            currentFlags: currentIndependent,
+            previousFlags: previousIndependent,
             consumedByInputContext: consumedByContext,
             hasMarkedText: hasMarkedText(),
-            inputSourceChanged: inputSourceChanged
+            inputSourceChanged: inputSourceChanged,
+            mapCommandToCtrl: config.mapCommandToCtrl
         ) else {
             return
         }
 
-        let action = KeyCodeMapper.modifierKeyAction(
-            for: event.keyCode,
-            currentFlags: current,
-            previousFlags: previousFlags
-        )
-
-        if let mapped = KeyCodeMapper.map(
+        guard let mapped = KeyCodeMapper.map(
             macKeyCode: event.keyCode,
-            modifiers: current,
+            modifiers: currentIndependent,
             mapCommandToCtrl: false
+        ) else {
+            return
+        }
+
+        // Android toggles CapsLock on ACTION_DOWN and ignores ACTION_UP; send a paired DOWN+UP pulse
+        // on every real CapsLock state flip so macOS and Android stay in sync.
+        if ImeKeyRoutingPolicy.isCapsLockTogglePulse(
+            macKeyCode: event.keyCode,
+            currentFlags: currentIndependent,
+            previousFlags: previousIndependent
         ) {
             callbacks.onKey(InputKeyPayload(
-                action: action,
+                action: .down,
                 androidKeyCode: mapped.androidKeyCode,
                 metaState: mapped.metaState,
                 repeatCount: 0
             ))
+            callbacks.onKey(InputKeyPayload(
+                action: .up,
+                androidKeyCode: mapped.androidKeyCode,
+                metaState: mapped.metaState,
+                repeatCount: 0
+            ))
+            return
         }
+
+        guard action == .down else { return }
+        pressedAndroidKeysByMacKeyCode[event.keyCode] = mapped.androidKeyCode
+        callbacks.onKey(InputKeyPayload(
+            action: .down,
+            androidKeyCode: mapped.androidKeyCode,
+            metaState: mapped.metaState,
+            repeatCount: 0
+        ))
     }
 
     public override func doCommand(by selector: Selector) {
         // Leave navigation/editing commands (Enter, Tab, Backspace, Escape, arrows, Ctrl+A/C/V)
-        // to hardware key forwarding when not composing.
+        // to hardware key forwarding when not composing, without clobbering any prior IME commit.
         didReceiveDoCommandInCurrentKeyDown = true
-        imeHandledCurrentKeyDown = false
     }
 
     private func handleLocalShortcutIfNeeded(_ event: NSEvent) -> Bool {
-        false
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if modifiers == [.command, .shift],
+           event.keyCode == UInt16(kVK_ANSI_T),
+           let onTogglePin = callbacks.onTogglePin
+        {
+            onTogglePin()
+            return true
+        }
+        if modifiers == [.command, .control],
+           event.keyCode == UInt16(kVK_ANSI_F)
+        {
+            window?.toggleFullScreen(nil)
+            return true
+        }
+        return false
     }
 
     private func currentInputSourceID() -> String? {
@@ -153,6 +253,11 @@ extension DisplayCanvasNSView: @preconcurrency NSTextInputClient {
             mapCommandToCtrl: config.mapCommandToCtrl
         ) else {
             return
+        }
+        if action == .down {
+            pressedAndroidKeysByMacKeyCode[event.keyCode] = mapped.androidKeyCode
+        } else {
+            pressedAndroidKeysByMacKeyCode.removeValue(forKey: event.keyCode)
         }
         callbacks.onKey(InputKeyPayload(
             action: action,
@@ -180,14 +285,20 @@ extension DisplayCanvasNSView: @preconcurrency NSTextInputClient {
 
         guard !text.isEmpty else { return }
 
-        // Use INPUT_TEXT commit-paste for IME-composed strings, multi-character strings, or non-ASCII text (Chinese/punctuation/emoji).
-        if ImeKeyRoutingPolicy.shouldCommitViaInputText(text: text, wasMarked: wasMarked) {
+        // Use INPUT_TEXT commit-paste for IME-composed strings, dead-key fallbacks, non-keyDown
+        // text inserts (Emoji & Symbols / Dictation), multi-character strings, or non-ASCII text.
+        if ImeKeyRoutingPolicy.shouldCommitViaInputText(
+            text: text,
+            wasMarked: wasMarked,
+            isInKeyDownEvent: isInKeyDownEvent,
+            didAlreadyCommitTextInKeyDown: didCommitTextInCurrentKeyDown
+        ) {
             imeHandledCurrentKeyDown = true
+            didCommitTextInCurrentKeyDown = true
             callbacks.onCommitText(text)
         } else {
-            // Single uncomposed ASCII character: let hardware keyDown forward native Android KeyEvent.
+            // Single uncomposed ASCII character inside keyDown: let hardware keyDown forward native Android KeyEvent.
             didReceivePlainAsciiInsertInCurrentKeyDown = true
-            imeHandledCurrentKeyDown = false
         }
     }
 

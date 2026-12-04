@@ -407,6 +407,7 @@ struct OpalSettingsContentView: View {
                 Toggle("", isOn: $prefs.mapCommandToCtrl)
                     .labelsHidden()
                     .toggleStyle(.switch)
+                    .onChange(of: prefs.mapCommandToCtrl) { _, _ in model.applyCompanionPreferences() }
             }
 
             OpalSettingsRow(

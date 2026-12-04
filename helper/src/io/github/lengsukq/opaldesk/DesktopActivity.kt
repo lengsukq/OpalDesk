@@ -128,36 +128,30 @@ class DesktopActivity : ComponentActivity() {
             OpalTheme {
                 val imeController = rememberNativeImeHostController()
                 activeImeController = imeController
+                val imePendingShow by imeController.pendingShowFlow.collectAsState()
                 val status by BridgeClient.statusFlow.collectAsState()
                 val imeState by BridgeClient.imeStateFlow.collectAsState()
                 val imeRequest by BridgeClient.imeBridgeRequestFlow.collectAsState()
                 val scene by BridgeClient.sceneFlow.collectAsState()
                 val remote by BridgeClient.remoteStatusFlow.collectAsState()
                 val localTextFieldFocused by OpalImeFocusTracker.localComposeTextFieldFocusedFlow.collectAsState()
-                val pluginState by io.github.lengsukq.opaldesk.ime.OpalDeskImeChannel.pluginStateFlow.collectAsState()
-                val pluginSoftKbdVisible by io.github.lengsukq.opaldesk.ime.OpalDeskImeChannel.softKeyboardVisibleFlow.collectAsState()
-                val inputBindings by BridgeClient.inputBindingsFlow.collectAsState()
-                var lastHandledImeSeq by remember {
-                    mutableLongStateOf(BridgeClient.imeBridgeRequestFlow.value?.seq ?: 0L)
-                }
-
-                val imePendingShow by imeController.pendingShowFlow.collectAsState()
                 val focusedLiveDisplayId = scene.focusedWindow
                     ?.takeIf { !it.isMinimized && it.isLive }
                     ?.displayId ?: -1
-                val hostNotFocusable = WorkstationKeyDispatcher.shouldSetCompositorWindowNotFocusable(
+                val desktopFocusFlags = WorkstationKeyDispatcher.resolveCompositorWindowFocusFlags(
                     focusedWindowDisplayId = focusedLiveDisplayId,
-                    keyboardRoutedDisplayId = scene.keyboardRoutedDisplayId,
-                    bridgeImeActive = imeState.bridgeImeActive ||
+                    windowLocalImeActive = imeState.bridgeImeActive ||
                         imeState.effectiveWindowImePolicy == BridgeProtocol.DisplayImePolicy.LOCAL,
                     localOverlayNeedsFocus = localOverlayNeedsFocus,
                     localTextFieldFocused = localTextFieldFocused,
                     hostSoftImeVisible = imeVisible || imePendingShow,
-                    hasEnabledKeyBindings = io.github.lengsukq.opaldesk.input.hasEnabledKeyBinding(inputBindings),
                     isForegroundActivityWindow = true,
                 )
-                LaunchedEffect(hostNotFocusable) {
-                    setHostWindowNotFocusable(hostNotFocusable)
+                LaunchedEffect(desktopFocusFlags) {
+                    WorkstationKeyDispatcher.applyCompositorWindowFocusFlags(window, desktopFocusFlags)
+                }
+                var lastHandledImeSeq by remember {
+                    mutableLongStateOf(BridgeClient.imeBridgeRequestFlow.value?.seq ?: 0L)
                 }
 
                 // Sync host panel refresh rate with the user's targetFps so LTPO displays don't stay throttled at 60Hz
@@ -176,13 +170,6 @@ class DesktopActivity : ComponentActivity() {
                     val req = imeRequest ?: return@LaunchedEffect
                     if (req.seq <= lastHandledImeSeq) return@LaunchedEffect
                     lastHandledImeSeq = req.seq
-                    if (io.github.lengsukq.opaldesk.ime.OpalDeskImeChannel.isPluginSessionConnected) {
-                        if (!req.show) {
-                            io.github.lengsukq.opaldesk.ime.OpalDeskImeChannel.hideSoftKeyboard()
-                            if (imeVisible) imeController.hideKeyboard()
-                        }
-                        return@LaunchedEffect
-                    }
                     if (req.show) {
                         val activeLocally = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
                             !BridgeClient.remoteStatusFlow.value.connected &&
@@ -193,7 +180,6 @@ class DesktopActivity : ComponentActivity() {
                             (req.windowId <= 0 || req.windowId == focused.windowId) &&
                             !OpalImeFocusTracker.localComposeTextFieldFocused
                         ) {
-                            setHostWindowNotFocusable(false)
                             imeController.showKeyboard(req.inputType)
                         }
                     } else if (imeVisible) {
@@ -204,7 +190,6 @@ class DesktopActivity : ComponentActivity() {
                 LaunchedEffect(scene.focusedWindow?.windowId, scene.focusedWindow?.isMinimized) {
                     val focused = scene.focusedWindow
                     if (focused == null || focused.isMinimized) {
-                        io.github.lengsukq.opaldesk.ime.OpalDeskImeChannel.hideSoftKeyboard()
                         if (imeVisible && !OpalImeFocusTracker.localComposeTextFieldFocused) {
                             imeController.hideKeyboard()
                         }
@@ -233,15 +218,8 @@ class DesktopActivity : ComponentActivity() {
                     )
                     OpalCompositorWorkspace(
                         isExternalMonitor = false,
-                        imeActive = imeVisible || (pluginState.pluginConnected && pluginSoftKbdVisible),
-                        onToggleSoftKeyboard = {
-                            if (io.github.lengsukq.opaldesk.ime.OpalDeskImeChannel.isPluginSessionConnected) {
-                                io.github.lengsukq.opaldesk.ime.OpalDeskImeChannel.toggleSoftKeyboard()
-                            } else {
-                                if (!imeVisible) setHostWindowNotFocusable(false)
-                                imeController.toggleKeyboard(imeVisible)
-                            }
-                        },
+                        imeActive = imeVisible,
+                        onToggleSoftKeyboard = { imeController.toggleKeyboard(imeVisible) },
                         onLocalOverlayNeedsFocusChanged = { localOverlayNeedsFocus = it },
                         onPickCustomWallpaper = { wallpaperPicker.launch("image/*") },
                         onOpenConsole = ::openConsole,
@@ -318,6 +296,7 @@ class DesktopActivity : ComponentActivity() {
         Thread({
             BridgeClient.refreshStatus()
             BridgeClient.refreshSceneSnapshot()
+            BridgeClient.refreshDexImeState()
             BridgeClient.fetchInputBindingsAsync()
             val r = BridgeClient.refreshRemoteStatus()
             if (r.connected) {
@@ -374,15 +353,6 @@ class DesktopActivity : ComponentActivity() {
             hostSoftImeVisible = imeVisible,
             isPhysicalKeyEvent = isPhysicalKey,
         )
-
-        // When the Yuyan companion IME plugin is bound to an active editor inside a DeX window,
-        // dispatch physical keys directly over Binder before falling back to VirtualDisplay injection.
-        if (isPhysicalKey &&
-            !OpalImeFocusTracker.localComposeTextFieldFocused &&
-            io.github.lengsukq.opaldesk.ime.OpalDeskImeChannel.dispatchPhysicalKeySync(event)
-        ) {
-            return true
-        }
 
         // When a physical keyboard is typing directly into a managed VirtualDisplay window (with
         // DISPLAY_IME_POLICY_LOCAL), forward Ctrl+Space / Shift+Space / LanguageSwitch directly to
@@ -501,16 +471,6 @@ class DesktopActivity : ComponentActivity() {
             lp.preferredDisplayModeId = chosen.modeId
             lp.preferredRefreshRate = chosen.refreshRate
             window.attributes = lp
-        }
-    }
-
-    private fun setHostWindowNotFocusable(notFocusable: Boolean) {
-        val hasFlag = (window.attributes.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0
-        if (notFocusable == hasFlag) return
-        if (notFocusable) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
-        } else {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
         }
     }
 

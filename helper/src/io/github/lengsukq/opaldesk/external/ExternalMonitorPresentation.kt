@@ -177,8 +177,6 @@ class ExternalMonitorPresentation(
                     val scene by BridgeClient.sceneFlow.collectAsState()
                     val imeRequest by BridgeClient.imeBridgeRequestFlow.collectAsState()
                     val localTextFieldFocused by OpalImeFocusTracker.localComposeTextFieldFocusedFlow.collectAsState()
-                    val pluginState by io.github.lengsukq.opaldesk.ime.OpalDeskImeChannel.pluginStateFlow.collectAsState()
-                    val pluginSoftKbdVisible by io.github.lengsukq.opaldesk.ime.OpalDeskImeChannel.softKeyboardVisibleFlow.collectAsState()
                     val inputBindings by BridgeClient.inputBindingsFlow.collectAsState()
                     val controller = rememberNativeImeHostController()
                     imeController = controller
@@ -186,23 +184,23 @@ class ExternalMonitorPresentation(
                     val focusedLiveDisplayId = scene.focusedWindow
                         ?.takeIf { !it.isMinimized && it.isLive }
                         ?.displayId ?: -1
-                    val avoidFocusSteal = WorkstationKeyDispatcher.shouldSetCompositorWindowNotFocusable(
+                    val windowFocusFlags = WorkstationKeyDispatcher.resolveCompositorWindowFocusFlags(
                         focusedWindowDisplayId = focusedLiveDisplayId,
-                        keyboardRoutedDisplayId = scene.keyboardRoutedDisplayId,
-                        bridgeImeActive = imeState.bridgeImeActive ||
+                        windowLocalImeActive = imeState.bridgeImeActive ||
                             imeState.effectiveWindowImePolicy == io.github.lengsukq.opaldesk.protocol.BridgeProtocol.DisplayImePolicy.LOCAL,
                         localOverlayNeedsFocus = localOverlayNeedsFocus,
                         localTextFieldFocused = localTextFieldFocused,
                         hostSoftImeVisible = imeVisible || imePendingShow,
                         hasEnabledKeyBindings = io.github.lengsukq.opaldesk.input.hasEnabledKeyBinding(inputBindings),
                         isForegroundActivityWindow = false,
+                        comboKeyboardBoundToOuter = scene.comboKeyboardOnOuterDisplay,
                     )
                     val showVirtualCursor = pointerDispatcher.showVirtualCursorState.value
                     LaunchedEffect(showVirtualCursor) {
                         rootContainer?.syncSystemPointerIcon()
                     }
-                    LaunchedEffect(avoidFocusSteal) {
-                        setPresentationNotFocusable(avoidFocusSteal)
+                    LaunchedEffect(windowFocusFlags) {
+                        WorkstationKeyDispatcher.applyCompositorWindowFocusFlags(window, windowFocusFlags)
                     }
                     LaunchedEffect(status.targetFps) {
                         applyPreferredRefreshRate(status.targetFps)
@@ -227,33 +225,15 @@ class ExternalMonitorPresentation(
                         val req = imeRequest ?: return@LaunchedEffect
                         if (req.seq <= lastHandledImeSeq) return@LaunchedEffect
                         lastHandledImeSeq = req.seq
-                        if (io.github.lengsukq.opaldesk.ime.OpalDeskImeChannel.isPluginSessionConnected) {
-                            if (!req.show) {
-                                io.github.lengsukq.opaldesk.ime.OpalDeskImeChannel.hideSoftKeyboard()
-                                if (imeVisible) controller.hideKeyboard()
-                            }
-                            return@LaunchedEffect
-                        }
-                        if (req.show) {
-                            val activeHere = isShowing &&
-                                ownLifecycle.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-                            val focused = BridgeClient.sceneFlow.value.focusedWindow
-                            if (activeHere &&
-                                focused != null && !focused.isMinimized &&
-                                (req.windowId <= 0 || req.windowId == focused.windowId) &&
-                                !OpalImeFocusTracker.localComposeTextFieldFocused
-                            ) {
-                                setPresentationNotFocusable(false)
-                                controller.showKeyboard(req.inputType)
-                            }
-                        } else if (imeVisible) {
+                        // In Display 0 Presentation fallback mode, never steal focus into the
+                        // Presentation window to host a soft keyboard; let Display 0's native IME handle it.
+                        if (!req.show && imeVisible) {
                             controller.hideKeyboard()
                         }
                     }
                     LaunchedEffect(scene.focusedWindow?.windowId, scene.focusedWindow?.isMinimized) {
                         val focused = scene.focusedWindow
                         if (focused == null || focused.isMinimized) {
-                            io.github.lengsukq.opaldesk.ime.OpalDeskImeChannel.hideSoftKeyboard()
                             if (imeVisible && !OpalImeFocusTracker.localComposeTextFieldFocused) {
                                 controller.hideKeyboard()
                             }
@@ -288,14 +268,10 @@ class ExternalMonitorPresentation(
                             OpalCompositorWorkspace(
                                 isExternalMonitor = true,
                                 externalMonitorSummary = monitorSummary,
-                                imeActive = imeVisible || (pluginState.pluginConnected && pluginSoftKbdVisible),
+                                imeActive = imeVisible,
                                 onToggleSoftKeyboard = {
-                                    if (io.github.lengsukq.opaldesk.ime.OpalDeskImeChannel.isPluginSessionConnected) {
-                                        io.github.lengsukq.opaldesk.ime.OpalDeskImeChannel.toggleSoftKeyboard()
-                                    } else {
-                                        if (!imeVisible) setPresentationNotFocusable(false)
-                                        controller.toggleKeyboard(imeVisible)
-                                    }
+                                    if (!imeVisible) clearPresentationImeShield()
+                                    controller.toggleKeyboard(imeVisible)
                                 },
                                 onLocalOverlayNeedsFocusChanged = { localOverlayNeedsFocus = it },
                                 virtualCursorPx = if (pointerDispatcher.showVirtualCursorState.value) {
@@ -383,21 +359,20 @@ class ExternalMonitorPresentation(
     fun hideCursor() = pointerDispatcher.hideCursor()
 
     fun ensureImeHostActive() {
-        setPresentationNotFocusable(false)
+        clearPresentationImeShield()
         if (!imeVisible) {
             imeController?.showKeyboard()
         }
     }
 
-    private fun setPresentationNotFocusable(notFocusable: Boolean) {
-        val win = window ?: return
-        val hasFlag = (win.attributes.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0
-        if (notFocusable == hasFlag) return
-        if (notFocusable) {
-            win.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
-        } else {
-            win.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
-        }
+    private fun clearPresentationImeShield() {
+        WorkstationKeyDispatcher.applyCompositorWindowFocusFlags(
+            window = window,
+            flags = io.github.lengsukq.opaldesk.ui.CompositorWindowFocusFlags(
+                notFocusable = false,
+                altFocusableIm = false,
+            ),
+        )
     }
 
     @Deprecated("Deprecated in Java")

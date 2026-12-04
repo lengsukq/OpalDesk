@@ -43,9 +43,9 @@ import java.util.concurrent.Executor;
  */
 public final class AospVirtualCameraHost {
     public static final int MIN_SUPPORTED_API = VirtualCameraPolicy.MIN_SUPPORTED_API;
-    static final String CDM_MAC = "02:4f:50:41:4c:01";
+    static final String CDM_MAC = VirtualCameraPolicy.CDM_MAC;
     private static final String CDM_PROFILE = "android.app.role.COMPANION_DEVICE_APP_STREAMING";
-    private static final String SHELL_PKG = "com.android.shell";
+    private static final String SHELL_PKG = VirtualCameraPolicy.SHELL_PKG;
     private static final long STALE_REPAINT_MS = 120L;
 
     public interface FacingChangeListener {
@@ -106,6 +106,14 @@ public final class AospVirtualCameraHost {
 
     public static int parseAssociationId(String listOutput, String pkg, String mac) {
         return VirtualCameraPolicy.parseAssociationId(listOutput, pkg, mac);
+    }
+
+    /**
+     * Startup crash-recovery helper: disassociates any leftover OpalDesk CompanionDevice
+     * association left behind if a previous daemon process crashed while virtual camera was active.
+     */
+    public static boolean cleanupStaleCompanionAssociation() {
+        return VirtualCameraPolicy.cleanupStaleCompanionAssociation(ShellCommand::runOutput);
     }
 
     public static int[] computeCenterCropSrcRect(int srcW, int srcH, int dstW, int dstH) {
@@ -316,12 +324,16 @@ public final class AospVirtualCameraHost {
             latestJpegDirty = false;
         }
 
-        if (disassociateCdm && associationId > 0) {
-            try {
-                ShellCommand.runOutput("cmd", "companiondevice", "disassociate", "0", SHELL_PKG, CDM_MAC);
-            } catch (RuntimeException ignored) {
+        if (disassociateCdm) {
+            if (associationId > 0) {
+                try {
+                    ShellCommand.runOutput("cmd", "companiondevice", "disassociate", "0", SHELL_PKG, CDM_MAC);
+                } catch (RuntimeException ignored) {
+                }
+                associationId = -1;
+            } else {
+                cleanupStaleCompanionAssociation();
             }
-            associationId = -1;
         }
         if (wasActive) {
             System.out.println("OPALDESK_AOSP_VCAM_STOPPED");

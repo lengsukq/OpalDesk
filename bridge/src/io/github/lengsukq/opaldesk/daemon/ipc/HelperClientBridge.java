@@ -65,10 +65,6 @@ public final class HelperClientBridge {
     private volatile boolean preferExternalProviderCall = false;
     private final AtomicLong lastBinderPushAttemptMs = new AtomicLong(0L);
 
-    private final Object pluginUidLock = new Object();
-    private volatile int cachedPluginUid = -2; // -2 = unprobed, -1 = absent/untrusted, >0 = verified
-    private volatile long lastPluginProbeMs = 0L;
-
     public HelperClientBridge(AndroidServices services, DaemonConfig config) {
         this.services = services;
         this.config = config;
@@ -155,41 +151,7 @@ public final class HelperClientBridge {
         if (callingUid < 0) return false;
         if (callingUid == android.os.Process.myUid() || isTrustedDaemonServerUid(callingUid)) return true;
         int verifiedUid = getVerifiedHelperUid();
-        if (verifiedUid > 0 && callingUid == verifiedUid) return true;
-        int pluginUid = getVerifiedImePluginUid();
-        return pluginUid > 0 && callingUid == pluginUid;
-    }
-
-    public void invalidateImePluginCache() {
-        synchronized (pluginUidLock) {
-            cachedPluginUid = -2;
-            lastPluginProbeMs = 0L;
-        }
-    }
-
-    public boolean isOptionalImePluginVerified() {
-        return getVerifiedImePluginUid() > 0;
-    }
-
-    public int getVerifiedImePluginUid() {
-        if (services.context == null && services.systemContext == null) return -1;
-        long now = SystemClock.uptimeMillis();
-        int cached = cachedPluginUid;
-        if (cached != -2 && (now - lastPluginProbeMs) < HELPER_UID_CACHE_MS) {
-            return cached;
-        }
-        synchronized (pluginUidLock) {
-            now = SystemClock.uptimeMillis();
-            if (cachedPluginUid != -2 && (now - lastPluginProbeMs) < HELPER_UID_CACHE_MS) {
-                return cachedPluginUid;
-            }
-            List<Context> contexts = HelperCertVerifier.collectContexts(services.context, services.systemContext);
-            int resolved = HelperCertVerifier.resolveVerifiedSameCertPackageUid(
-                    contexts, BridgeProtocol.OPALDESK_IME_PLUGIN_PACKAGE, verifiedHelperUserId);
-            cachedPluginUid = resolved > 0 ? resolved : -1;
-            lastPluginProbeMs = now;
-            return cachedPluginUid;
-        }
+        return verifiedUid > 0 && callingUid == verifiedUid;
     }
 
     public boolean isHelperAlive() {
@@ -329,11 +291,19 @@ public final class HelperClientBridge {
     }
 
     public boolean commitTextViaBridgeIme(String text) {
+        return commitTextViaBridgeIme(text, -1, "", false);
+    }
+
+    public boolean commitTextViaBridgeIme(
+            String text, int expectedDisplayId, String expectedPkg, boolean rejectSelfPackage) {
         if (config.shuttingDown || !isHelperAlive() || text == null || text.isEmpty() || text.length() > 65_536) {
             return false;
         }
         Bundle extras = new Bundle();
         extras.putString(BridgeProtocol.EXTRA_IME_COMMIT_TEXT, text);
+        extras.putInt(BridgeProtocol.EXTRA_IME_EXPECTED_DISPLAY_ID, expectedDisplayId);
+        extras.putString(BridgeProtocol.EXTRA_IME_EXPECTED_PKG, expectedPkg != null ? expectedPkg : "");
+        extras.putBoolean(BridgeProtocol.EXTRA_IME_REJECT_SELF_PKG, rejectSelfPackage);
         Bundle res = callHelperProvider(BridgeProtocol.PROVIDER_METHOD_IME_COMMIT_TEXT, extras);
         return res != null && res.getBoolean(BridgeProtocol.EXTRA_IME_COMMITTED, false);
     }

@@ -28,6 +28,7 @@ extension AppModel {
     public func closeRemoteAppPicker() {
         remoteAppCatalogFetcher.cancel()
         remoteAppPickerContext = nil
+        cleanupUnusedPopoutAdbForwards()
     }
 
     /// Handles `0x15 APP_LIST` frames received on the main desktop session.
@@ -53,16 +54,27 @@ extension AppModel {
         popoutManager.migrateConnectionContext(to: upgraded)
     }
 
-    /// Releases any standalone ADB forwards that are no longer used by open popout windows or the main desktop session.
+    func isForwardPortUsedByPicker(_ port: UInt16) -> Bool {
+        guard let endpoint = remoteAppPickerContext?.resolvedEndpoint,
+              case let .hostPort(host, endpointPort) = endpoint.target
+        else {
+            return false
+        }
+        return (host == "127.0.0.1" || host == "localhost") && endpointPort == port
+    }
+
+    /// Releases any ADB forwards owned by `AdbManager` that are no longer referenced by the main
+    /// desktop session, an active Wi-Fi upgrade fallback, an open popout window, or the app picker.
     func cleanupUnusedPopoutAdbForwards() {
-        let unused = popoutAdbForwards.filter { _, forward in
+        let unused = discovery.adbManager.snapshotActiveForwards().filter { forward in
             let usedByMain = activeAdbForward?.localPort == forward.localPort
+            let usedByUpgrade = wifiUpgrade.isRetainingForwardPort(forward.localPort)
             let usedByPopout = popoutManager.hasActiveController(usingLocalPort: forward.localPort)
-            return !usedByMain && !usedByPopout
+            let usedByPicker = isForwardPortUsedByPicker(forward.localPort)
+            return !usedByMain && !usedByUpgrade && !usedByPopout && !usedByPicker
         }
         guard !unused.isEmpty else { return }
-        for (serial, forward) in unused {
-            popoutAdbForwards.removeValue(forKey: serial)
+        for forward in unused {
             Task { [adb = discovery.adbManager] in
                 await adb.removeForward(forward)
             }
@@ -183,7 +195,10 @@ extension AppModel {
             guard let self else { return }
             do {
                 let (endpoint, hint, token, fp, serial, host, port) = try await self.resolveCatalogEndpoint(for: currentCtx.target)
-                guard var ctx = self.remoteAppPickerContext, ctx.id == currentCtx.id else { return }
+                guard var ctx = self.remoteAppPickerContext, ctx.id == currentCtx.id else {
+                    self.cleanupUnusedPopoutAdbForwards()
+                    return
+                }
                 ctx.resolvedEndpoint = endpoint
                 ctx.resolvedTransportHint = hint
                 ctx.resolvedAuthToken = token
@@ -297,12 +312,7 @@ extension AppModel {
         if let active = activeAdbForward, active.serial == serial {
             return active
         }
-        if let existing = popoutAdbForwards[serial] {
-            return existing
-        }
-        let fwd = try await discovery.adbManager.bootstrapDaemon(serial: serial)
-        popoutAdbForwards[serial] = fwd
-        return fwd
+        return try await discovery.adbManager.ensureForward(serial: serial, reuseExisting: true)
     }
 
     func matchesAdbSerial(_ transport: ActiveTransportKind, serial: String) -> Bool {

@@ -134,8 +134,6 @@ internal fun OpalConsoleScreen(
     val extUiScale by AppPrefs.externalUiScaleFlow.collectAsState()
     val trackpadSens by AppPrefs.trackpadSensitivityFlow.collectAsState()
     val customWallpaperPath by AppPrefs.customWallpaperPathFlow.collectAsState()
-    val autoCustomResEnabled by AppPrefs.autoCustomResolutionEnabledFlow.collectAsState()
-    val defaultCustomRes by AppPrefs.defaultCustomResolutionFlow.collectAsState()
     val globalShortcutsEnabled by AppPrefs.globalShortcutsEnabledFlow.collectAsState()
     val disabledShortcutIds by AppPrefs.disabledShortcutIdsFlow.collectAsState()
     val dexImeDisplayMode by AppPrefs.dexImeDisplayModeFlow.collectAsState()
@@ -451,6 +449,8 @@ internal fun OpalConsoleScreen(
                                 externalDisplayName = extDisplay?.name.orEmpty(),
                                 externalWidth = extDisplay?.width ?: 0,
                                 externalHeight = extDisplay?.height ?: 0,
+                                externalNativeWidth = extDisplay?.nativeWidth ?: 0,
+                                externalNativeHeight = extDisplay?.nativeHeight ?: 0,
                             )
                             ProfileConfigStore.saveWorkingToSlot(
                                 ctx = ctx,
@@ -496,8 +496,6 @@ internal fun OpalConsoleScreen(
                 extUiScale = extUiScale,
                 trackpadSens = trackpadSens,
                 customWallpaperPath = customWallpaperPath,
-                autoCustomResEnabled = autoCustomResEnabled,
-                defaultCustomRes = defaultCustomRes,
                 globalShortcutsEnabled = globalShortcutsEnabled,
                 disabledShortcutIds = disabledShortcutIds,
                 dexImeDisplayMode = dexImeDisplayMode,
@@ -617,8 +615,6 @@ private fun buildConsoleSpotlightState(
     extUiScale: Float,
     trackpadSens: Float,
     customWallpaperPath: String,
-    autoCustomResEnabled: Boolean,
-    defaultCustomRes: io.github.lengsukq.opaldesk.external.CustomResolutionSpec,
     globalShortcutsEnabled: Boolean,
     disabledShortcutIds: Set<String>,
     dexImeDisplayMode: Int,
@@ -637,12 +633,6 @@ private fun buildConsoleSpotlightState(
     val activeShortcuts = WorkstationShortcutCatalog.countActiveGlobalShortcuts(
         globalShortcutsEnabled,
         disabledShortcutIds,
-    )
-    val yuyanActive = imeState.pluginImeActive || DexImeCatalog.isYuyanPluginEnabledForDex(
-        pluginInstalled = imeState.pluginImeInstalled,
-        lockedImeId = dexLockedImeId,
-        autoBridgeOnCast = autoBridgeImeOnCast,
-        displayMode = dexImeDisplayMode,
     )
     val backendShort = when (status.inputBackendMode) {
         BridgeProtocol.InputBackend.SYSTEM -> stringResource(R.string.settings_backend_system)
@@ -668,7 +658,9 @@ private fun buildConsoleSpotlightState(
         resolutionSummary = when {
             extDisplay != null -> formatCompactResolutionBadge(extDisplay.width, extDisplay.height, extDisplay.refreshRateHz)
             remote.connected -> formatCompactResolutionBadge(remote.width, remote.height, (remote.fpsX100 / 100f).roundToInt().coerceAtLeast(24))
-            autoCustomResEnabled -> formatCompactResolutionBadge(defaultCustomRes.width, defaultCustomRes.height, defaultCustomRes.fps)
+            !activeSlot.isLocalOnlySlot && activeSlot.autoCustomResolutionEnabled && activeSlot.customResolution != null ->
+                formatCompactResolutionBadge(activeSlot.customResolution.width, activeSlot.customResolution.height, activeSlot.customResolution.fps)
+            !activeSlot.isLocalOnlySlot && activeSlot.externalNative1To1 -> stringResource(R.string.slot_res_native_1to1)
             else -> stringResource(R.string.display_res_adaptive_edid)
         },
         perAppDpiSummary = when {
@@ -681,10 +673,10 @@ private fun buildConsoleSpotlightState(
         } else {
             String.format(Locale.US, "%.2f×", trackpadSens)
         },
-        imeSummary = when {
-            yuyanActive -> stringResource(R.string.display_ime_yuyan_badge)
-            dexLockedImeId.isNotBlank() -> DexImeCatalog.fallbackLabelForImeId(dexLockedImeId).substringBefore(" (").take(10)
-            else -> DexImeCatalog.displayModeTitle(dexImeDisplayMode)
+        imeSummary = if (dexLockedImeId.isNotBlank()) {
+            DexImeCatalog.fallbackLabelForImeId(dexLockedImeId).substringBefore(" (").take(10)
+        } else {
+            DexImeCatalog.displayModeTitle(dexImeDisplayMode)
         },
         shortcutsSummary = if (!globalShortcutsEnabled || activeShortcuts == 0) {
             stringResource(R.string.common_disabled)

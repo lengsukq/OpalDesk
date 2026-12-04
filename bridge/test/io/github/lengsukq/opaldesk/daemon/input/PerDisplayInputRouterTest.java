@@ -222,4 +222,31 @@ public class PerDisplayInputRouterTest {
         assertFalse(MouseRoutingPolicy.shouldFocusWindowDisplayOnKeyInjection(true));
         assertTrue(MouseRoutingPolicy.shouldFocusWindowDisplayOnKeyInjection(false));
     }
+
+    @Test
+    public void motionEventSanitizerPreservesCanceledAndNormalizesTouchAxes() {
+        assertEquals(
+                MotionEventSanitizer.FLAG_CANCELED,
+                MotionEventSanitizer.sanitizeForwardedMotionFlags(
+                        MotionEventSanitizer.FLAG_CANCELED | 0x1 | 0x2 | 0x80000000));
+        assertEquals(0, MotionEventSanitizer.sanitizeForwardedMotionFlags(0x1 | 0x2));
+
+        // Finger contact falls back to 16px default and clamps [4px, 80px].
+        assertEquals(16.0f, MotionEventSanitizer.sanitizeTouchAxis(0, MotionEventSanitizer.TOOL_TYPE_FINGER, 0.0f), 0.001f);
+        assertEquals(16.0f, MotionEventSanitizer.sanitizeTouchAxis(2, MotionEventSanitizer.TOOL_TYPE_FINGER, Float.NaN), 0.001f);
+        assertEquals(4.0f, MotionEventSanitizer.sanitizeTouchAxis(0, MotionEventSanitizer.TOOL_TYPE_FINGER, 1.5f), 0.001f);
+        assertEquals(24.0f, MotionEventSanitizer.sanitizeTouchAxis(2, MotionEventSanitizer.TOOL_TYPE_FINGER, 24.0f), 0.001f);
+        assertEquals(80.0f, MotionEventSanitizer.sanitizeTouchAxis(2, MotionEventSanitizer.TOOL_TYPE_FINGER, 150.0f), 0.001f);
+
+        // Stylus/eraser preserves valid reported tip geometry in [1px, 24px] and 0 otherwise.
+        assertEquals(0.0f, MotionEventSanitizer.sanitizeTouchAxis(0, MotionEventSanitizer.TOOL_TYPE_STYLUS, 0.0f), 0.001f);
+        assertEquals(3.5f, MotionEventSanitizer.sanitizeTouchAxis(2, MotionEventSanitizer.TOOL_TYPE_STYLUS, 3.5f), 0.001f);
+        assertEquals(24.0f, MotionEventSanitizer.sanitizeTouchAxis(2, MotionEventSanitizer.TOOL_TYPE_ERASER, 40.0f), 0.001f);
+
+        // Release, cancel, hover, scroll, and mouse always clear touch contact axes.
+        assertEquals(0.0f, MotionEventSanitizer.sanitizeTouchAxis(1, MotionEventSanitizer.TOOL_TYPE_FINGER, 24.0f), 0.001f);
+        assertEquals(0.0f, MotionEventSanitizer.sanitizeTouchAxis(3, MotionEventSanitizer.TOOL_TYPE_FINGER, 24.0f), 0.001f);
+        assertEquals(0.0f, MotionEventSanitizer.sanitizeTouchAxis(10, MotionEventSanitizer.TOOL_TYPE_STYLUS, 5.0f), 0.001f);
+        assertEquals(0.0f, MotionEventSanitizer.sanitizeTouchAxis(0, MotionEventSanitizer.TOOL_TYPE_MOUSE, 20.0f), 0.001f);
+    }
 }

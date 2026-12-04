@@ -3,7 +3,6 @@ package io.github.lengsukq.opaldesk.compositor
 import android.content.Context
 import io.github.lengsukq.opaldesk.BridgeService
 import io.github.lengsukq.opaldesk.R
-import io.github.lengsukq.opaldesk.external.CustomResolutionSpec
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
 import io.github.lengsukq.opaldesk.prefs.ProfileStoreState
 import io.github.lengsukq.opaldesk.protocol.AppProfileKey
@@ -38,8 +37,6 @@ internal fun buildWorkspaceConsoleSpotlightState(
     imeState: DexImeRuntimeState,
     themeMode: Int,
     externalUiScale: Float,
-    autoCustomResEnabled: Boolean,
-    defaultCustomRes: CustomResolutionSpec,
     trackpadSens: Float,
     dexImeDisplayMode: Int,
     dexLockedImeId: String,
@@ -56,12 +53,6 @@ internal fun buildWorkspaceConsoleSpotlightState(
     val activeShortcuts = WorkstationShortcutCatalog.countActiveGlobalShortcuts(
         globalShortcutsEnabled,
         disabledShortcutIds,
-    )
-    val yuyanActive = imeState.pluginImeActive || DexImeCatalog.isYuyanPluginEnabledForDex(
-        pluginInstalled = imeState.pluginImeInstalled,
-        lockedImeId = dexLockedImeId,
-        autoBridgeOnCast = autoBridgeImeOnCast,
-        displayMode = dexImeDisplayMode,
     )
     val backendShort = when (status.inputBackendMode) {
         BridgeProtocol.InputBackend.SYSTEM -> ctx.getString(R.string.settings_backend_system)
@@ -87,7 +78,9 @@ internal fun buildWorkspaceConsoleSpotlightState(
         resolutionSummary = when {
             extDisplay != null -> formatCompactResolutionBadge(extDisplay.width, extDisplay.height, extDisplay.refreshRateHz)
             remote.connected -> formatCompactResolutionBadge(remote.width, remote.height, (remote.fpsX100 / 100f).roundToInt().coerceAtLeast(24))
-            autoCustomResEnabled -> formatCompactResolutionBadge(defaultCustomRes.width, defaultCustomRes.height, defaultCustomRes.fps)
+            !activeSlot.isLocalOnlySlot && activeSlot.autoCustomResolutionEnabled && activeSlot.customResolution != null ->
+                formatCompactResolutionBadge(activeSlot.customResolution.width, activeSlot.customResolution.height, activeSlot.customResolution.fps)
+            !activeSlot.isLocalOnlySlot && activeSlot.externalNative1To1 -> ctx.getString(R.string.slot_res_native_1to1)
             else -> ctx.getString(R.string.display_res_adaptive_edid)
         },
         perAppDpiSummary = when {
@@ -96,10 +89,10 @@ internal fun buildWorkspaceConsoleSpotlightState(
             else -> ctx.getString(R.string.display_dpi_auto)
         },
         peripheralsSummary = String.format(Locale.US, "%.2f×", trackpadSens),
-        imeSummary = when {
-            yuyanActive -> ctx.getString(R.string.display_ime_yuyan_badge)
-            dexLockedImeId.isNotBlank() -> DexImeCatalog.fallbackLabelForImeId(dexLockedImeId).substringBefore(" (").take(10)
-            else -> DexImeCatalog.displayModeTitle(dexImeDisplayMode)
+        imeSummary = if (dexLockedImeId.isNotBlank()) {
+            DexImeCatalog.fallbackLabelForImeId(dexLockedImeId).substringBefore(" (").take(10)
+        } else {
+            DexImeCatalog.displayModeTitle(dexImeDisplayMode)
         },
         shortcutsSummary = if (!globalShortcutsEnabled || activeShortcuts == 0) {
             ctx.getString(R.string.common_disabled)

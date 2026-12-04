@@ -6,6 +6,52 @@ All notable changes to **OpalDesk** will be documented in this file.
 
 ---
 
+## [1.0.30] - 2026-12-02
+
+### Desktop Workspace & Window Management
+- **Desktop Menu Bar & Control Center**: Added a full desktop menu bar with app, window, and workspace actions, restored desktop entry points, and expanded Mission Control with Liquid Glass styling and reusable task layouts.
+- **Window Layout & Profile Controls**: Added persisted task layout presets, richer profile configuration, per-slot display resolution policies, and controls for custom resolution, DPI, and top-bar workspace spacing.
+- **Safer Workspace Geometry**: Reserved the configurable top bar and Dock areas when placing, snapping, maximizing, and restoring windows, including saved window bounds.
+
+### External Display & Cross-Platform Polish
+- **Wired Display Stability**: Improved external display fallback and lifecycle handling, with more reliable session restoration and desktop state recovery.
+- **macOS Display Controls**: Refined display presets, window chrome, hover toolbar behavior, and display window sizing across fullscreen and session transitions.
+- **Web Cast Toolbar & Decoder Recovery**: Improved fullscreen state reconciliation, touch toolbar reveal and dismissal, IME refocusing, and video decoder fallback handling.
+
+---
+
+## [1.0.29] - 2026-12-01
+
+### IME, Stylus & Input Routing
+- **Unified IME Display Policy (`ImeDisplayPolicyResolver`)**: Centralized `DisplayImePolicy` and fallback host soft-keyboard probe decisions across local DeX, wired external displays, physical keyboards, locked system IMEs (such as WeType/Gboard), and remote cast sessions.
+- **Physical Keyboard Disconnect Debounce**: Added a 3-second debounce in `ExternalMouseRouter` before reacting to transient physical keyboard disconnects and refined local Display 0 mouse unpin resync.
+- **Stylus, Eraser & Contact Geometry Normalization**: Added `MotionEventSanitizer` and `WindowStylusInputPolicy` to sanitize forwarded motion flags (`FLAG_CANCELED` for palm rejection), scale contact axes per display, preserve concurrent `SOURCE_TOUCHSCREEN | SOURCE_STYLUS`, and throttle `HOVER_MOVE` (16 ms) without dropping `HOVER_ENTER`/`HOVER_EXIT`.
+
+### Desktop Experience & Cross-Platform Fullscreen
+- **Drag-to-Trash Shortcut & Window Gestures**: Added a drop-to-trash zone in `DockShortcutDragHost` and `SpotlightDropFeedback` supporting unpinning from Dock, closing running windows from Dock icons, removing desktop app shortcuts, and hiding the User Guide icon, alongside refined grid placement persistence.
+- **macOS & Windows Native Fullscreen Fill**: Added native macOS fullscreen toggle (`⌃⌘F`) with adaptive DeX canvas resizing on `OpalDeskMac`, and Windows Tauri v2 native fullscreen toggle (`F11` via `set_current_window_fullscreen` / `get_current_window_fullscreen`).
+
+### Video Decoding & Encoder Compatibility
+- **HEVC Main-Tier & Level Capping (`:bridge`)**: Capped H.264 High/Main at Level 5.2 and HEVC Main strictly at Main-Tier (Level 5.1) with dynamic `resolveEncoderLevelForStream` selection so 1080p/2K hardware encoders remain compatible with Windows D3D11/DXVA decoders.
+- **WebCodecs Recovery & HEVC Auto-Fallback (`site/cast` + Windows)**: Added multi-tier `OpalVideoDecoder` recovery (`hw-avcc-ll` to `auto-annexb-ll`), inline keyframe SPS/PPS updates, and automatic HEVC-to-H.264 downgrade when hardware HEVC decoding fails.
+
+---
+
+## [1.0.28] - 2026-12-01
+
+### Cross-Platform Input, IME & Keyboard Fixes
+- **Android Local DeX & Cast Sender**: Kept physical keyboards OS-managed (no system-level `addUniqueIdAssociation` lock-in), removed `DISPLAY_IME_POLICY_HIDE` overrides, routed remote `KeyEvent`s via virtual `IInputManager` first (eliminating `/dev/uhid` churn and 120ms reader stalls), fixed `OpalDeskImeService` Mirror/Standalone yielding (`hostScreenOff` & active standalone packages) and `HIDE_OR_FINISH` emission, and synthesized clean key/button/touch releases on disconnect and DeX↔Mirror switches.
+- **Android PeerCast & OpalCast Receiver**: Fixed hardware-IME focus latch, `RemoteAppPickerModal` key leaks, local daemon focus mutation, floating-window IME modality/dismissal, and ASCII commit splitting; fixed `SYS_DISCONNECT` flush ordering and moved Surface/Codec/AudioTrack teardown off the UI main thread.
+- **macOS Client (`OpalDeskMac`)**: Replaced negative key-drop sets with positive pressed-key tracking and `releaseAllActiveInputs()` on focus loss/disconnect/repeat; fixed `flagsChanged` CJK modifier stickiness, `CapsLock` toggle pulses, left/right modifier disambiguation, `performKeyEquivalent`/`⌘⇧T`/popout shortcut routing, dead-key fallback, and `ClipboardSyncManager` reconnect sequence reset & echo suppression.
+- **Windows / Web Client (`site/cast` + Tauri v2)**: Fixed CJK `KEY_UP` swallowing, focus-loss stuck inputs and `#imeBridge` composition deadlocks, desktop shortcut routing (`Ctrl+Alt+T/B/M/H` replacing `Alt+Shift`), simultaneous multi-touch sequencing, AltGr/`Ctrl+V` handling, and added native Win32 background text & PNG clipboard sync.
+
+### Crash-Safe Recovery, Concurrency, Security & Cleanup
+- **Android Daemon (`:bridge`)**: Added write-ahead crash recovery journals for host screen blackout, orientation compat, audio/external display overrides, and `--root-enhance` global settings; cleaned stale CDM virtual-camera associations and feed files on startup; resolved the `RemoteMediaDevicesCoordinator` ↔ `AudioStreamCapturer` AB-BA deadlock; serialized session connect/disconnect lifecycles; bounded Wi-Fi TLS `soTimeout` (`30s`/`60s` sender, `20s` receiver); offloaded clipboard I/O to a serial executor; hot-resized profile switches off engine lock; and removed retired Yuyan IME leftovers.
+- **macOS Client**: Added crash-recovery journals and startup cleanup for orphaned Finder WebDAV mounts and centralized `adb forward` tunnels; removed forbidden MIUI `10021`/`SYSTEM_ALERT_WINDOW` bootstrap leftovers; scoped `MPRemoteCommandCenter` strictly to active remote media; removed blocking `writerQueue.sync` calls and moved RS-FEC/AES-GCM/CoreAudio DSP out of unfair locks; pruned retired DeX/Freeform/Dock dead code.
+- **Windows Client**: Replaced `cmd /C start` with direct Win32 `ShellExecuteW` + canonicalized root & executable-extension guards; fixed standalone popout initialization order, hidden `call-hud` zombie exit and focus stealing, and added single-instance `opaldesk://` deep-link forwarding; streamed screen recordings via raw binary Tauri IPC (eliminating WebView2 OOM); hardened `adb forward`, `TlsBridgeRegistry`, PowerShell timeouts, atomic `.opalpart` downloads, and removed MIUI `10021`/`SYSTEM_ALERT_WINDOW` leftovers.
+
+---
+
 ## [1.0.27] - 2026-11-30
 
 ### Desktop Experience & Window Management

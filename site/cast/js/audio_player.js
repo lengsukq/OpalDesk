@@ -72,19 +72,24 @@ export class OpalAudioPlayer {
     this.channels = 2;
     this.asc = null;
     this.initPromise = null;
+    this.generation = 0;
   }
 
   async configure(audioConfig) {
     if (typeof AudioDecoder === 'undefined' || typeof AudioContext === 'undefined') {
       return false;
     }
+    const gen = this.generation;
     this.sampleRate = audioConfig.sampleRate || 48000;
     this.channels = audioConfig.channels || 2;
     this.asc = audioConfig.audioSpecificConfig && audioConfig.audioSpecificConfig.byteLength >= 2
       ? audioConfig.audioSpecificConfig
       : new Uint8Array([0x11, 0x90]);
 
-    await this.ensureAudioContext();
+    const ready = await this.ensureAudioContext(gen);
+    if (!ready || gen !== this.generation) {
+      return false;
+    }
     try {
       if (!this.decoder || this.decoder.state === 'closed') {
         this.decoder = new AudioDecoder({
@@ -146,44 +151,85 @@ export class OpalAudioPlayer {
     this.emitState();
   }
 
-  async ensureAudioContext() {
-    if (this.audioCtx && this.workletNode) return;
-    if (this.initPromise) return this.initPromise;
+  async ensureAudioContext(expectedGen = this.generation) {
+    if (expectedGen !== this.generation) return false;
+    if (this.audioCtx && this.workletNode) return true;
+    if (this.initPromise) {
+      await this.initPromise;
+      return expectedGen === this.generation && Boolean(this.audioCtx && this.workletNode);
+    }
 
-    this.initPromise = (async () => {
-      const ctx = new AudioContext({
-        sampleRate: this.sampleRate,
-        latencyHint: 'interactive',
-      });
-      const blob = new Blob([WORKLET_SOURCE], { type: 'application/javascript' });
-      this.workletUrl = URL.createObjectURL(blob);
-      await ctx.audioWorklet.addModule(this.workletUrl);
-      const node = new AudioWorkletNode(ctx, 'opal-pcm-ring', {
-        numberOfInputs: 0,
-        numberOfOutputs: 1,
-        outputChannelCount: [2],
-      });
-      const gain = ctx.createGain();
-      gain.gain.value = this.muted ? 0 : 1;
-      node.connect(gain).connect(ctx.destination);
-      this.audioCtx = ctx;
-      this.workletNode = node;
-      this.gainNode = gain;
-      ctx.onstatechange = () => this.emitState();
-      if (ctx.state === 'suspended') {
-        try {
-          await ctx.resume();
-        } catch {
-          // Pure web browsers may require a user gesture before AudioContext can resume
+    const gen = expectedGen;
+    const initTask = (async () => {
+      let ctx = null;
+      let workletUrl = null;
+      let node = null;
+      let gain = null;
+      const disposeLocal = () => {
+        try { node?.disconnect(); } catch {}
+        try { gain?.disconnect(); } catch {}
+        if (ctx) {
+          ctx.onstatechange = null;
+          try { ctx.close(); } catch {}
         }
+        if (workletUrl) {
+          try { URL.revokeObjectURL(workletUrl); } catch {}
+        }
+      };
+
+      try {
+        ctx = new AudioContext({
+          sampleRate: this.sampleRate,
+          latencyHint: 'interactive',
+        });
+        const blob = new Blob([WORKLET_SOURCE], { type: 'application/javascript' });
+        workletUrl = URL.createObjectURL(blob);
+        await ctx.audioWorklet.addModule(workletUrl);
+        if (gen !== this.generation) {
+          disposeLocal();
+          return false;
+        }
+        node = new AudioWorkletNode(ctx, 'opal-pcm-ring', {
+          numberOfInputs: 0,
+          numberOfOutputs: 1,
+          outputChannelCount: [2],
+        });
+        gain = ctx.createGain();
+        gain.gain.value = this.muted ? 0 : 1;
+        node.connect(gain).connect(ctx.destination);
+
+        if (ctx.state === 'suspended') {
+          try {
+            await ctx.resume();
+          } catch {
+            // Pure web browsers may require a user gesture before AudioContext can resume
+          }
+        }
+        if (gen !== this.generation) {
+          disposeLocal();
+          return false;
+        }
+
+        this.audioCtx = ctx;
+        this.workletUrl = workletUrl;
+        this.workletNode = node;
+        this.gainNode = gain;
+        ctx.onstatechange = () => this.emitState();
+        this.emitState();
+        return true;
+      } catch (err) {
+        disposeLocal();
+        throw err;
       }
-      this.emitState();
     })();
 
+    this.initPromise = initTask;
     try {
-      await this.initPromise;
+      return await initTask;
     } finally {
-      this.initPromise = null;
+      if (this.initPromise === initTask) {
+        this.initPromise = null;
+      }
     }
   }
 
@@ -230,7 +276,9 @@ export class OpalAudioPlayer {
   }
 
   reset() {
+    this.generation += 1;
     this.configured = false;
+    this.initPromise = null;
     if (this.decoder) {
       try {
         if (this.decoder.state !== 'closed') this.decoder.close();

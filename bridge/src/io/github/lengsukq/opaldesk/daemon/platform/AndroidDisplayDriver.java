@@ -18,6 +18,7 @@ import io.github.lengsukq.opaldesk.daemon.input.PerDisplayInputRouter;
 import io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol;
 import io.github.lengsukq.opaldesk.daemon.util.ShellCommand;
 
+import java.io.File;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -50,10 +51,22 @@ public final class AndroidDisplayDriver
     private volatile VirtualDisplayProvider customVirtualDisplayProvider;
 
     public AndroidDisplayDriver(AndroidServices services, TaskApiAdapter taskApi) {
+        this(services, taskApi, null);
+    }
+
+    public AndroidDisplayDriver(AndroidServices services, TaskApiAdapter taskApi, File compatBackupFile) {
         this.services = services;
         this.taskApi = taskApi;
         this.statusBarInset = new VirtualDisplayStatusBarInset(services.context, null);
-        this.orientationCompat = new AppOrientationCompatHelper();
+        this.orientationCompat = new AppOrientationCompatHelper(compatBackupFile);
+    }
+
+    public int recoverFromPreviousCrashIfNeeded() {
+        return orientationCompat.recoverFromPreviousCrashIfNeeded(Build.VERSION.SDK_INT);
+    }
+
+    public int reconcileOrientationCompatForActivePackages(Set<String> activePackages) {
+        return orientationCompat.reconcileActivePackages(Build.VERSION.SDK_INT, activePackages);
     }
 
     public void setInputRouter(PerDisplayInputRouter inputRouter) {
@@ -194,10 +207,9 @@ public final class AndroidDisplayDriver
                 + " flags=0x" + Integer.toHexString(chosenFlags[0])
                 + " imePolicy=" + imePolicyName(effectiveImePolicy)
                 + " uid=" + (uniqueId != null ? uniqueId : ""));
-        // Use DISPLAY_IME_POLICY_LOCAL when a physical keyboard is connected (so native CJK candidate
-        // bars render directly inside the window on external monitors/local DeX instead of hiding on
-        // Display 0), and DISPLAY_IME_POLICY_FALLBACK_DISPLAY otherwise (so phone trackpad / touch
-        // taps summon the full-width Display 0 soft keyboard cleanly).
+        // Use DISPLAY_IME_POLICY_LOCAL on physical external monitors, physical keyboards, ALWAYS_LOCAL,
+        // or cast bridge IME so the system IME renders natively inside the trusted OpalWin-* display;
+        // use DISPLAY_IME_POLICY_FALLBACK_DISPLAY for Display 0 touch-only local DeX or explicit FALLBACK_HOST.
         services.configureVirtualDisplayWindowing(displayId, effectiveImePolicy);
         statusBarInset.attach(disp, 1);
         return new CreatedDisplay(vd, displayId, uniqueId);

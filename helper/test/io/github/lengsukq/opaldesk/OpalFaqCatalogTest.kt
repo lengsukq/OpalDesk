@@ -92,11 +92,11 @@ class OpalFaqCatalogTest {
         )
         assertEquals(listOf(OpalFaqCatalog.ID_CUSTOM_KEY_MOUSE_HIJACK), hijackHits.map { it.id })
 
-        val yuyanHits = OpalFaqCatalog.search(
-            query = "语燕",
+        val imeHits = OpalFaqCatalog.search(
+            query = "锁定输入法",
             locale = Locale.SIMPLIFIED_CHINESE,
         )
-        assertEquals(listOf(OpalFaqCatalog.ID_YUYAN_IME_KEYBOARD), yuyanHits.map { it.id })
+        assertEquals(listOf(OpalFaqCatalog.ID_DEX_IME_KEYBOARD), imeHits.map { it.id })
 
         val enDpiHits = OpalFaqCatalog.search(
             query = "dpi overscan",

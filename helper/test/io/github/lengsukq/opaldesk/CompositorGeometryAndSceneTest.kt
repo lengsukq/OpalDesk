@@ -373,6 +373,61 @@ class CompositorGeometryAndSceneTest {
         assertFalse(filter.shouldSuppress(CompositorGeometry.MOUSE_ACTION_DOWN, false, CompositorGeometry.MOUSE_BUTTON_BACK))
     }
 
+    @Test
+    fun topBarEnabledReserves28DpAcrossClampResizeSnapTilingAndMenus() {
+        val w = 1920
+        val h = 1200
+        val d = 2f
+        val topBarDp = CompositorGeometry.effectiveTopBarDp(true)
+        val topBarPx = CompositorGeometry.dpToPx(topBarDp, d)
+        assertEquals(56, topBarPx)
+
+        // 1. clampMove never overlaps Top Bar
+        val base = WindowRect(left = 200, top = 120, right = 1000, bottom = 720)
+        val clamped = CompositorGeometry.clampMove(base, dx = 0, dy = -5000, canvasW = w, canvasH = h, density = d, topBarDp = topBarDp)
+        assertEquals(topBarPx, clamped.top)
+
+        // 2. computeResize from North edge stops cleanly at Top Bar bottom
+        val resizedN = CompositorGeometry.computeResize(
+            base = base,
+            edge = ResizeEdge.N,
+            dx = 0,
+            dy = -500,
+            canvasW = w,
+            canvasH = h,
+            density = d,
+            topBarDp = topBarDp,
+        )
+        assertTrue("North resize top (${resizedN.top}) must be >= topBarPx ($topBarPx)", resizedN.top >= topBarPx)
+        assertEquals(0, resizedN.height % 2)
+
+        // 3. detectSnapPresentation triggers MAXIMIZED right below Top Bar (and not mid-screen)
+        assertEquals(
+            BridgeProtocol.Presentation.MAXIMIZED,
+            CompositorGeometry.detectSnapPresentation(960, topBarPx + 10, w, h, d, topBarDp = topBarDp),
+        )
+        assertEquals(
+            BridgeProtocol.Presentation.SNAP_TL,
+            CompositorGeometry.detectSnapPresentation(8, topBarPx + 10, w, h, d, topBarDp = topBarDp),
+        )
+        assertNull(CompositorGeometry.detectSnapPresentation(960, 600, w, h, d, topBarDp = topBarDp))
+
+        // 4. computeSnapPreviewRect & computeTilingFrames start below Top Bar
+        val maxPreview = CompositorGeometry.computeSnapPreviewRect(
+            BridgeProtocol.Presentation.MAXIMIZED, w, h, d, topBarDp = topBarDp,
+        )
+        assertTrue("Maximized preview top (${maxPreview.top}) must be >= topBarPx ($topBarPx)", maxPreview.top >= topBarPx)
+
+        val split2 = CompositorGeometry.computeTilingFrames(
+            WindowTilingLayout.SPLIT_2_COLS, 2, w, h, d, topBarDp = topBarDp,
+        )
+        assertTrue(split2.all { it.top >= topBarPx && it.width % 2 == 0 && it.height % 2 == 0 })
+
+        // 5. computeAnchoredMenuPosition stays below Top Bar even when cursor is at y = 0
+        val (_, menuY) = CompositorGeometry.computeAnchoredMenuPosition(400, 0, 240, 300, w, h, d, topBarDp = topBarDp)
+        assertTrue("Anchored menu Y ($menuY) must clear topBarPx ($topBarPx)", menuY >= topBarPx)
+    }
+
     private fun sampleWin(id: Int, state: String, z: Int, focused: Boolean) = CompositorWindow(
         windowId = id,
         pkg = "com.example.w$id",

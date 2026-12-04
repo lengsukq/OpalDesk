@@ -12,12 +12,25 @@ use std::fs;
 use tauri::{Emitter, Manager};
 
 #[tauri::command]
-pub fn desktop_runtime_info(state: tauri::State<'_, DesktopState>) -> DesktopRuntimeInfo {
-    let initial_deep_link = state
-        .pending_deep_link
-        .lock()
-        .ok()
-        .and_then(|mut g| g.take());
+pub fn desktop_runtime_info(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, DesktopState>,
+) -> DesktopRuntimeInfo {
+    let is_main = window.label() == "main";
+    if is_main {
+        state
+            .main_runtime_ready
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    let initial_deep_link = if is_main {
+        state
+            .pending_deep_link
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+    } else {
+        None
+    };
     DesktopRuntimeInfo {
         platform: std::env::consts::OS,
         arch: std::env::consts::ARCH,

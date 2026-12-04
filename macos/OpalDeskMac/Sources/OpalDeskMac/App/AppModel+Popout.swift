@@ -124,6 +124,7 @@ extension AppModel {
             targetFPS: min(preferences.targetFPS, PopoutTuning.maxTargetFPS),
             bitrateKbps: min(rawBitrate, PopoutTuning.maxBitrateKbps),
             mapCommandToCtrl: preferences.mapCommandToCtrl,
+            hideLocalCursor: preferences.hideLocalCursor,
             audioEnabled: preferences.audioEnabled,
             enableEdgeNavigationGestures: preferences.enableEdgeNavigationGestures
         )

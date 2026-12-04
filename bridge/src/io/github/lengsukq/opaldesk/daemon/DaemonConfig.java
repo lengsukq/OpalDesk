@@ -34,6 +34,12 @@ public final class DaemonConfig {
     public static final String DEFAULT_APP_BOUNDS_PATH = "/data/local/tmp/opaldesk_app_bounds.conf";
     public static final String DEFAULT_IME_CONF_PATH = "/data/local/tmp/opaldesk_ime.conf";
     public static final String DEFAULT_IME_BACKUP_PATH = "/data/local/tmp/opaldesk_ime_backup.conf";
+    public static final String DEFAULT_COMPAT_BACKUP_PATH = "/data/local/tmp/opaldesk_compat_backup.conf";
+    public static final String DEFAULT_AUDIO_BACKUP_PATH = "/data/local/tmp/opaldesk_audio_backup.conf";
+    public static final String DEFAULT_EXT_DISPLAY_BACKUP_PATH = "/data/local/tmp/opaldesk_ext_display_backup.conf";
+    public static final String DEFAULT_EXT_IME_POLICY_BACKUP_PATH = "/data/local/tmp/opaldesk_ext_ime_policy_backup.conf";
+    public static final String DEFAULT_BLACKOUT_BACKUP_PATH = "/data/local/tmp/opaldesk_blackout_backup.conf";
+    public static final String DEFAULT_ROOT_ENHANCE_BACKUP_PATH = "/data/local/tmp/opaldesk_root_enhance_backup.conf";
     public static final String DEFAULT_INPUT_BINDINGS_PATH = "/data/local/tmp/opaldesk_input_bindings.json";
     public static final int DEFAULT_ROOTLESS_MAX_VD = 6;
     public static final int DEFAULT_ROOT_ENHANCED_MAX_VD = 10;
@@ -68,13 +74,17 @@ public final class DaemonConfig {
         }
 
         public IntRect toCanvasRect(int canvasW, int canvasH, int canvasDpi) {
+            return toCanvasRect(canvasW, canvasH, canvasDpi, DisplayGeometryUtil.TOP_BAR_HEIGHT_DP);
+        }
+
+        public IntRect toCanvasRect(int canvasW, int canvasH, int canvasDpi, int topBarInsetDp) {
             int w = Math.max(360, canvasW);
             int h = Math.max(360, canvasH);
             int l = Math.round(leftRatio * w);
             int t = Math.round(topRatio * h);
             int r = Math.round(rightRatio * w);
             int b = Math.round(bottomRatio * h);
-            return DisplayGeometryUtil.clampWindowFrame(new IntRect(l, t, r, b), w, h, canvasDpi);
+            return WindowSnapGeometry.clampWindowFrame(new IntRect(l, t, r, b), w, h, canvasDpi, topBarInsetDp);
         }
 
         public static SavedWindowBounds fromCanvasRect(
@@ -143,6 +153,12 @@ public final class DaemonConfig {
     private final Object ioLock = new Object();
     private final File confFile;
     private final File imeBackupFile;
+    private final File compatBackupFile;
+    private final File audioBackupFile;
+    private final File extDisplayBackupFile;
+    private final File extImePolicyBackupFile;
+    private final File blackoutBackupFile;
+    private final File rootEnhanceBackupFile;
     private final WindowProfileStore profileStore;
     private final Map<String, WindowProfile> appProfiles = new HashMap<>();
     private final Map<String, Integer> appLaunchCounts = new HashMap<>();
@@ -154,6 +170,7 @@ public final class DaemonConfig {
     private int canvasHeight = 1200;
     private int canvasDpi = 240;
     private int dockReservedBottomDp = DisplayGeometryUtil.DOCK_RESERVED_BOTTOM_DP;
+    private int topBarReservedDp = DisplayGeometryUtil.TOP_BAR_HEIGHT_DP;
     private int maxActiveDisplays = DEFAULT_ROOTLESS_MAX_VD;
     private int inputBackendMode = BridgeProtocol.INPUT_BACKEND_AUTO;
     private int targetFps = 0; // 0 = auto match display refresh rate
@@ -192,6 +209,16 @@ public final class DaemonConfig {
         File inputBindingsFile = deriveSiblingFile(
                 this.confFile, "opaldesk_input_bindings.json", DEFAULT_INPUT_BINDINGS_PATH);
         this.imeBackupFile = deriveSiblingFile(this.confFile, "opaldesk_ime_backup.conf", DEFAULT_IME_BACKUP_PATH);
+        this.compatBackupFile = deriveSiblingFile(this.confFile, "opaldesk_compat_backup.conf", DEFAULT_COMPAT_BACKUP_PATH);
+        this.audioBackupFile = deriveSiblingFile(this.confFile, "opaldesk_audio_backup.conf", DEFAULT_AUDIO_BACKUP_PATH);
+        this.extDisplayBackupFile = deriveSiblingFile(
+                this.confFile, "opaldesk_ext_display_backup.conf", DEFAULT_EXT_DISPLAY_BACKUP_PATH);
+        this.extImePolicyBackupFile = deriveSiblingFile(
+                this.confFile, "opaldesk_ext_ime_policy_backup.conf", DEFAULT_EXT_IME_POLICY_BACKUP_PATH);
+        this.blackoutBackupFile = deriveSiblingFile(
+                this.confFile, "opaldesk_blackout_backup.conf", DEFAULT_BLACKOUT_BACKUP_PATH);
+        this.rootEnhanceBackupFile = deriveSiblingFile(
+                this.confFile, "opaldesk_root_enhance_backup.conf", DEFAULT_ROOT_ENHANCE_BACKUP_PATH);
         this.profileStore = new WindowProfileStore(
                 lock, ioLock, resolvedProfileFile, resolvedCountsFile,
                 appDpisFile, appBoundsFile, imeConfFile, inputBindingsFile);
@@ -254,6 +281,30 @@ public final class DaemonConfig {
 
     public File getImeBackupFile() {
         return imeBackupFile;
+    }
+
+    public File getCompatBackupFile() {
+        return compatBackupFile;
+    }
+
+    public File getAudioBackupFile() {
+        return audioBackupFile;
+    }
+
+    public File getExtDisplayBackupFile() {
+        return extDisplayBackupFile;
+    }
+
+    public File getExtImePolicyBackupFile() {
+        return extImePolicyBackupFile;
+    }
+
+    public File getBlackoutBackupFile() {
+        return blackoutBackupFile;
+    }
+
+    public File getRootEnhanceBackupFile() {
+        return rootEnhanceBackupFile;
     }
 
     public int getDexImeDisplayMode() {
@@ -329,6 +380,10 @@ public final class DaemonConfig {
 
     public int getDockReservedBottomDp() {
         synchronized (lock) { return dockReservedBottomDp; }
+    }
+
+    public int getTopBarReservedDp() {
+        synchronized (lock) { return topBarReservedDp; }
     }
 
     public int getMaxActiveDisplays() {
@@ -570,10 +625,15 @@ public final class DaemonConfig {
     }
 
     public void updateRuntimeConfig(int inputMode, int maxVd, int workW, int workH, int workDpi) {
-        updateRuntimeConfig(inputMode, maxVd, workW, workH, workDpi, -1);
+        updateRuntimeConfig(inputMode, maxVd, workW, workH, workDpi, -1, -1);
     }
 
     public void updateRuntimeConfig(int inputMode, int maxVd, int workW, int workH, int workDpi, int dockInsetDp) {
+        updateRuntimeConfig(inputMode, maxVd, workW, workH, workDpi, dockInsetDp, -1);
+    }
+
+    public void updateRuntimeConfig(
+            int inputMode, int maxVd, int workW, int workH, int workDpi, int dockInsetDp, int topBarInsetDp) {
         synchronized (lock) {
             if (inputMode >= BridgeProtocol.INPUT_BACKEND_AUTO && inputMode <= BridgeProtocol.INPUT_BACKEND_UHID) {
                 this.inputBackendMode = inputMode;
@@ -590,6 +650,9 @@ public final class DaemonConfig {
             }
             if (dockInsetDp >= 0) {
                 this.dockReservedBottomDp = Math.min(200, dockInsetDp);
+            }
+            if (topBarInsetDp >= 0) {
+                this.topBarReservedDp = Math.min(160, topBarInsetDp);
             }
         }
         saveMainConf();

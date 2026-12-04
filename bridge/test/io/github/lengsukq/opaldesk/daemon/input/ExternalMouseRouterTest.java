@@ -251,11 +251,12 @@ public class ExternalMouseRouterTest {
                 MouseRoutingPolicy.resolveWindowDisplayImePolicy(
                         true, false, true, BridgeProtocol.DEX_IME_DISPLAY_FALLBACK_HOST, false));
 
-        // muteHostImeOnCast applies DISPLAY_IME_POLICY_HIDE (2) during remote cast in AUTO mode
-        assertEquals(BridgeProtocol.DISPLAY_IME_POLICY_HIDE,
+        // muteHostImeOnCast routes trusted cast displays to LOCAL (0), never HIDE (2), so apps keep
+        // valid IMMS connections and OpalDeskImeService receives show/hide/commit events cleanly.
+        assertEquals(BridgeProtocol.DISPLAY_IME_POLICY_LOCAL,
                 MouseRoutingPolicy.resolveWindowDisplayImePolicy(
                         false, true, true, BridgeProtocol.DEX_IME_DISPLAY_AUTO, true));
-        assertEquals(BridgeProtocol.DISPLAY_IME_POLICY_HIDE,
+        assertEquals(BridgeProtocol.DISPLAY_IME_POLICY_LOCAL,
                 MouseRoutingPolicy.resolveRemoteOuterDisplayImePolicy(
                         BridgeProtocol.DEX_IME_DISPLAY_AUTO, true, true));
         assertEquals(BridgeProtocol.DISPLAY_IME_POLICY_LOCAL,
@@ -265,10 +266,10 @@ public class ExternalMouseRouterTest {
                 MouseRoutingPolicy.resolveRemoteOuterDisplayImePolicy(
                         BridgeProtocol.DEX_IME_DISPLAY_AUTO, false, true));
 
-        // Physical external monitor forces LOCAL in ALWAYS_LOCAL even without physical keyboard
+        // Physical external monitor forces LOCAL in both AUTO and ALWAYS_LOCAL unless FALLBACK_HOST
         assertTrue(MouseRoutingPolicy.shouldForcePhysicalExternalDisplayLocalIme(
                 true, false, BridgeProtocol.DEX_IME_DISPLAY_ALWAYS_LOCAL));
-        assertFalse(MouseRoutingPolicy.shouldForcePhysicalExternalDisplayLocalIme(
+        assertTrue(MouseRoutingPolicy.shouldForcePhysicalExternalDisplayLocalIme(
                 true, false, BridgeProtocol.DEX_IME_DISPLAY_AUTO));
         assertTrue(MouseRoutingPolicy.shouldForcePhysicalExternalDisplayLocalIme(
                 true, true, BridgeProtocol.DEX_IME_DISPLAY_AUTO));
@@ -347,26 +348,6 @@ public class ExternalMouseRouterTest {
         assertFalse(MouseRoutingPolicy.isPurePhysicalKeyboardForWindowRouting(
                 "gpio-keys", MouseRoutingPolicy.SOURCE_KEYBOARD,
                 MouseRoutingPolicy.KEYBOARD_TYPE_ALPHABETIC, false, false));
-
-        // Route directly to focused OpalWin-* when workstation active, local/external (not remote cast),
-        // no local OpalDesk TextField active, and not forced to FALLBACK_HOST
-        assertTrue(MouseRoutingPolicy.shouldRoutePhysicalKeyboardToFocusedWindow(
-                true, false, false, BridgeProtocol.DEX_IME_DISPLAY_AUTO, 82, true));
-        assertTrue(MouseRoutingPolicy.shouldRoutePhysicalKeyboardToFocusedWindow(
-                true, false, false, BridgeProtocol.DEX_IME_DISPLAY_ALWAYS_LOCAL, 82, true));
-
-        // Must immediately yield back to outer display / host whenever local search box opens,
-        // remote cast is active, FALLBACK_HOST is chosen, workstation exits, or no window is focused
-        assertFalse(MouseRoutingPolicy.shouldRoutePhysicalKeyboardToFocusedWindow(
-                true, false, true, BridgeProtocol.DEX_IME_DISPLAY_AUTO, 82, true));
-        assertFalse(MouseRoutingPolicy.shouldRoutePhysicalKeyboardToFocusedWindow(
-                true, true, false, BridgeProtocol.DEX_IME_DISPLAY_AUTO, 82, true));
-        assertFalse(MouseRoutingPolicy.shouldRoutePhysicalKeyboardToFocusedWindow(
-                true, false, false, BridgeProtocol.DEX_IME_DISPLAY_FALLBACK_HOST, 82, true));
-        assertFalse(MouseRoutingPolicy.shouldRoutePhysicalKeyboardToFocusedWindow(
-                false, false, false, BridgeProtocol.DEX_IME_DISPLAY_AUTO, 82, true));
-        assertFalse(MouseRoutingPolicy.shouldRoutePhysicalKeyboardToFocusedWindow(
-                true, false, false, BridgeProtocol.DEX_IME_DISPLAY_AUTO, -1, false));
     }
 
     @Test
@@ -454,36 +435,53 @@ public class ExternalMouseRouterTest {
         assertFalse(MouseRoutingPolicy.isExternalTouchscreen(
                 "BT5.0 Mouse", MouseRoutingPolicy.SOURCE_MOUSE, false, true));
 
-        // Physical external monitor forces LOCAL in AUTO when an external touchscreen is present
+        // Physical external monitor (wired DP/HDMI, SmartGlasses, touchscreen) forces LOCAL unless FALLBACK_HOST
         assertTrue(MouseRoutingPolicy.shouldForcePhysicalExternalDisplayLocalIme(
                 true, false, true, BridgeProtocol.DEX_IME_DISPLAY_AUTO));
-        assertFalse(MouseRoutingPolicy.shouldForcePhysicalExternalDisplayLocalIme(
+        assertTrue(MouseRoutingPolicy.shouldForcePhysicalExternalDisplayLocalIme(
                 true, false, false, BridgeProtocol.DEX_IME_DISPLAY_AUTO));
         assertTrue(MouseRoutingPolicy.shouldForcePhysicalExternalDisplayLocalIme(
                 true, false, false, BridgeProtocol.DEX_IME_DISPLAY_ALWAYS_LOCAL));
         assertFalse(MouseRoutingPolicy.shouldForcePhysicalExternalDisplayLocalIme(
                 true, false, true, BridgeProtocol.DEX_IME_DISPLAY_FALLBACK_HOST));
 
-        // Without physical keyboard on an external monitor, OpalWin-* keeps FALLBACK_DISPLAY so
-        // soft IME routes onto the physical external monitor's NativeImeBridgeHost instead of
-        // rendering inside an offscreen VirtualDisplay without system decors.
-        assertEquals(BridgeProtocol.DISPLAY_IME_POLICY_FALLBACK_DISPLAY,
+        // On any physical external monitor (e.g. AR SmartGlasses / HDMI without physical keyboard),
+        // trusted OpalWin-* defaults to DISPLAY_IME_POLICY_LOCAL so native IMEs (WeType/Gboard)
+        // render directly inside the window on the external display without Presentation/Display 0 hacks.
+        assertEquals(BridgeProtocol.DISPLAY_IME_POLICY_LOCAL,
+                MouseRoutingPolicy.resolveWindowDisplayImePolicy(
+                        false, false, true, BridgeProtocol.DEX_IME_DISPLAY_AUTO, false, true));
+        assertEquals(BridgeProtocol.DISPLAY_IME_POLICY_LOCAL,
                 MouseRoutingPolicy.resolveWindowDisplayImePolicy(
                         false, false, true, BridgeProtocol.DEX_IME_DISPLAY_ALWAYS_LOCAL, false, true));
         assertEquals(BridgeProtocol.DISPLAY_IME_POLICY_LOCAL,
                 MouseRoutingPolicy.resolveWindowDisplayImePolicy(
                         true, false, true, BridgeProtocol.DEX_IME_DISPLAY_ALWAYS_LOCAL, false, true));
+        // Explicit FALLBACK_HOST honors user preference to type on the phone screen; untrusted VD degrades safely.
+        assertEquals(BridgeProtocol.DISPLAY_IME_POLICY_FALLBACK_DISPLAY,
+                MouseRoutingPolicy.resolveWindowDisplayImePolicy(
+                        false, false, true, BridgeProtocol.DEX_IME_DISPLAY_FALLBACK_HOST, false, true));
+        assertEquals(BridgeProtocol.DISPLAY_IME_POLICY_FALLBACK_DISPLAY,
+                MouseRoutingPolicy.resolveWindowDisplayImePolicy(
+                        false, false, false, BridgeProtocol.DEX_IME_DISPLAY_AUTO, false, true));
 
-        // Fallback IME probe stays active for touchscreen external monitors even in ALWAYS_LOCAL
-        assertTrue(MouseRoutingPolicy.shouldRunFallbackImeProbe(
+        // Fallback dumpsys IME probe stays off when external windows run native LOCAL IME,
+        // and only runs for explicit FALLBACK_HOST.
+        assertFalse(MouseRoutingPolicy.shouldRunFallbackImeProbe(
+                false, false, false, BridgeProtocol.DEX_IME_DISPLAY_AUTO, true));
+        assertFalse(MouseRoutingPolicy.shouldRunFallbackImeProbe(
                 false, false, false, BridgeProtocol.DEX_IME_DISPLAY_ALWAYS_LOCAL, true));
         assertFalse(MouseRoutingPolicy.shouldRunFallbackImeProbe(
                 false, true, false, BridgeProtocol.DEX_IME_DISPLAY_ALWAYS_LOCAL, true));
+        assertTrue(MouseRoutingPolicy.shouldRunFallbackImeProbe(
+                false, false, false, BridgeProtocol.DEX_IME_DISPLAY_FALLBACK_HOST, true));
 
-        // Override Display 0 fallback IME onto the external monitor when ALWAYS_LOCAL or extTouch
+        // Only remote cast overrides Display 0 fallback IME; wired external monitors keep native host IME
         assertTrue(MouseRoutingPolicy.shouldBridgeHostImeWhenSystemInputShown(
+                true, false, false, false, BridgeProtocol.DEX_IME_DISPLAY_AUTO));
+        assertFalse(MouseRoutingPolicy.shouldBridgeHostImeWhenSystemInputShown(
                 false, true, false, false, BridgeProtocol.DEX_IME_DISPLAY_ALWAYS_LOCAL));
-        assertTrue(MouseRoutingPolicy.shouldBridgeHostImeWhenSystemInputShown(
+        assertFalse(MouseRoutingPolicy.shouldBridgeHostImeWhenSystemInputShown(
                 false, true, false, true, BridgeProtocol.DEX_IME_DISPLAY_AUTO));
         assertFalse(MouseRoutingPolicy.shouldBridgeHostImeWhenSystemInputShown(
                 false, true, false, false, BridgeProtocol.DEX_IME_DISPLAY_AUTO));
@@ -494,20 +492,19 @@ public class ExternalMouseRouterTest {
     }
 
     @Test
-    public void managedOpalImeRoutesBluetoothKeyboardsToFocusedWindowAndKeepsWindowImeLocal() {
-        assertTrue(MouseRoutingPolicy.shouldRoutePhysicalKeyboardToFocusedWindow(
-                true, false, false, BridgeProtocol.DEX_IME_DISPLAY_AUTO, 82, true, true));
-        assertTrue(MouseRoutingPolicy.shouldRoutePhysicalKeyboardToFocusedWindow(
-                true, false, false, BridgeProtocol.DEX_IME_DISPLAY_AUTO, 82, true, false));
-        assertFalse(MouseRoutingPolicy.shouldRoutePhysicalKeyboardToFocusedWindow(
-                true, false, true, BridgeProtocol.DEX_IME_DISPLAY_AUTO, 82, true, true));
-
+    public void managedOpalImeKeepsWindowImeLocalAndRespectsTouchModality() {
         assertEquals(BridgeProtocol.DISPLAY_IME_POLICY_LOCAL,
                 MouseRoutingPolicy.resolveWindowDisplayImePolicy(
                         false, false, true, BridgeProtocol.DEX_IME_DISPLAY_AUTO, false, true, true));
         assertEquals(BridgeProtocol.DISPLAY_IME_POLICY_LOCAL,
                 MouseRoutingPolicy.resolveWindowDisplayImePolicy(
                         false, true, true, BridgeProtocol.DEX_IME_DISPLAY_AUTO, true, false, true));
+        // Physical keyboard with HARD_KBD_SOFT_IME_HIDE (0) must still keep DISPLAY_IME_POLICY_LOCAL
+        // so Android 16 / HyperOS IMMS attaches the IME to the VirtualDisplay instead of blocking input.
+        assertEquals(BridgeProtocol.DISPLAY_IME_POLICY_LOCAL,
+                MouseRoutingPolicy.resolveWindowDisplayImePolicy(
+                        true, false, true, BridgeProtocol.DEX_IME_DISPLAY_AUTO, false, false, false,
+                        BridgeProtocol.HARD_KBD_SOFT_IME_HIDE));
         assertEquals(BridgeProtocol.DISPLAY_IME_POLICY_LOCAL,
                 MouseRoutingPolicy.resolveRemoteOuterDisplayImePolicy(
                         BridgeProtocol.DEX_IME_DISPLAY_AUTO, true, true, true));
@@ -687,5 +684,105 @@ public class ExternalMouseRouterTest {
         router.setMouseTarget(BridgeProtocol.MOUSE_TARGET_PIN_LOCAL_DISPLAY0, -1);
         assertEquals(1, bindCount[0]);
         assertEquals(0, unbindCount[0]);
+    }
+
+    @Test
+    public void physicalAndCompositeKeyboardsNeverBindToAnyDisplayWhileMiceAndSoleCombosDo() throws Exception {
+        // Pure keyboards and composite mechanical keyboards (isWindowKbd=true) NEVER associate
+        // to Display 0 or external monitors; dedicated mice & sole-pointer touchpad combos do.
+        assertFalse(MouseRoutingPolicy.shouldAssociateDeviceToOuterDisplay(false, true));
+        assertFalse(MouseRoutingPolicy.shouldAssociateDeviceToOuterDisplay(true, true));
+        assertTrue(MouseRoutingPolicy.shouldAssociateDeviceToOuterDisplay(true, false));
+
+        // UHID keyboard prewarming only runs when a sole-pointer combo keyboard is bound to outer display.
+        assertFalse(MouseRoutingPolicy.shouldPrewarmUhidKeyboardForFocusedWindow(false, false));
+        assertTrue(MouseRoutingPolicy.shouldPrewarmUhidKeyboardForFocusedWindow(true, false));
+        assertFalse(MouseRoutingPolicy.shouldPrewarmUhidKeyboardForFocusedWindow(true, true));
+
+        // End-to-end router check on BOTH external monitor (displayId=2) and Display 0:
+        // Mouse binds; pure keyboard AND composite BT mechanical keyboard (T88-BT2) never bind!
+        File tmpDir = java.nio.file.Files.createTempDirectory("opal_mouse_only_test").toFile();
+        DaemonConfig cfg = new DaemonConfig(new File(tmpDir, "v2.conf"), new File(tmpDir, "profiles.conf"));
+        java.util.List<String> boundDescriptors = new java.util.ArrayList<>();
+        ExternalMouseEventSynthesizer fakeSynth = new ExternalMouseEventSynthesizer(null) {
+            @Override boolean isReady() { return true; }
+            @Override String getDisplayUniqueId(int displayId) {
+                return displayId == 2 ? "local:ext-2" : (displayId == 0 ? "local:disp-0" : null);
+            }
+            @Override int getDisplayPhysicalPort(int displayId) { return displayId >= 0 ? displayId : -1; }
+            @Override int detectHardwareInputFlags() { return 1; /* physKbd */ }
+            @Override CandidateScanResult scanCandidateDevices() {
+                Map<String, CandidateDevice> map = new LinkedHashMap<>();
+                map.put("desc-mouse", new CandidateDevice(
+                        "BT5.0 Mouse", "desc-mouse", "bt:1",
+                        MouseRoutingPolicy.SOURCE_MOUSE, 0, true, true, false));
+                map.put("desc-pure-kbd", new CandidateDevice(
+                        "Keychron K3 Pro", "desc-pure-kbd", "bt:2",
+                        MouseRoutingPolicy.SOURCE_KEYBOARD,
+                        MouseRoutingPolicy.KEYBOARD_TYPE_ALPHABETIC, true, false, true));
+                map.put("desc-combo-mech", new CandidateDevice(
+                        "T88-BT2 Keyboard", "desc-combo-mech", "bt:3",
+                        MouseRoutingPolicy.SOURCE_KEYBOARD | MouseRoutingPolicy.SOURCE_MOUSE,
+                        MouseRoutingPolicy.KEYBOARD_TYPE_ALPHABETIC, true, true, true));
+                return new CandidateScanResult(map, true);
+            }
+            @Override int bindSingle(String descriptor, String location, String displayUniqueId, int displayPort) {
+                boundDescriptors.add(descriptor + "@" + displayUniqueId);
+                return 1;
+            }
+            @Override void unbindSingle(BoundMouse bm) {}
+        };
+        ExternalMouseRouter router = new ExternalMouseRouter(null, cfg, null, fakeSynth);
+        assertEquals(1, router.setMouseTarget(BridgeProtocol.MOUSE_TARGET_EXTERNAL, 2));
+        assertEquals(java.util.Collections.singletonList("desc-mouse@local:ext-2"), boundDescriptors);
+        assertFalse(router.hasComboKeyboardBoundToOuterDisplay());
+
+        router.releaseToLocal();
+        boundDescriptors.clear();
+        assertEquals(0, router.setMouseTarget(BridgeProtocol.MOUSE_TARGET_PIN_LOCAL_DISPLAY0, -1));
+        assertEquals(java.util.Collections.singletonList("desc-mouse@local:disp-0"), boundDescriptors);
+        assertFalse(router.hasComboKeyboardBoundToOuterDisplay());
+    }
+
+    @Test
+    public void externalDisplayImePolicyOverridePersistsAndRecoversAfterCrash() throws Exception {
+        File tmpDir = java.nio.file.Files.createTempDirectory("opal_ext_ime_recover_test").toFile();
+        DaemonConfig cfg = new DaemonConfig(new File(tmpDir, "v2.conf"), new File(tmpDir, "profiles.conf"));
+        java.util.List<String> policyCalls = new java.util.ArrayList<>();
+
+        ExternalMouseEventSynthesizer synth1 = new ExternalMouseEventSynthesizer(null) {
+            @Override boolean isReady() { return true; }
+            @Override String getDisplayUniqueId(int displayId) { return displayId == 5 ? "local:hdmi-5" : null; }
+            @Override int getDisplayPhysicalPort(int displayId) { return displayId == 5 ? 1 : -1; }
+            @Override int detectHardwareInputFlags() { return 1; /* physical keyboard */ }
+            @Override CandidateScanResult scanCandidateDevices() {
+                return new CandidateScanResult(new LinkedHashMap<>(), false);
+            }
+            @Override int getDisplayImePolicy(int displayId) { return BridgeProtocol.DISPLAY_IME_POLICY_FALLBACK_DISPLAY; }
+            @Override boolean setDisplayImePolicy(int displayId, int policy) {
+                policyCalls.add(displayId + ":" + policy);
+                return true;
+            }
+        };
+
+        // Simulate daemon 1 overriding external display 5 to LOCAL and then crashing without shutdown()
+        ExternalMouseRouter crashedDaemon = new ExternalMouseRouter(null, cfg, null, synth1);
+        crashedDaemon.setMouseTarget(BridgeProtocol.MOUSE_TARGET_EXTERNAL, 5);
+        assertTrue("Backup file must exist after overriding external display IME policy",
+                cfg.getExtImePolicyBackupFile().isFile());
+        assertEquals(java.util.Collections.singletonList("5:" + BridgeProtocol.DISPLAY_IME_POLICY_LOCAL), policyCalls);
+
+        // Daemon 2 starts up and automatically restores display 5 back to FALLBACK_DISPLAY
+        policyCalls.clear();
+        ExternalMouseRouter restartedDaemon = new ExternalMouseRouter(null, cfg, null, synth1);
+        assertTrue(restartedDaemon.recoverExternalDisplayImePolicyFromPreviousCrash());
+        assertEquals(java.util.Collections.singletonList("5:" + BridgeProtocol.DISPLAY_IME_POLICY_FALLBACK_DISPLAY),
+                policyCalls);
+        assertFalse("Backup file must be deleted after recovery", cfg.getExtImePolicyBackupFile().exists());
+
+        // Subsequent startup with no backup file is a clean no-op
+        policyCalls.clear();
+        assertFalse(restartedDaemon.recoverExternalDisplayImePolicyFromPreviousCrash());
+        assertTrue(policyCalls.isEmpty());
     }
 }

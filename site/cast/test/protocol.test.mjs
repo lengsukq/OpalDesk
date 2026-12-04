@@ -246,6 +246,16 @@ test('encodeHello and encodeResizeConfig support wired 45-50 Mbps bitrates and c
   assert.equal(new DataView(autoResize.buffer).getInt32(8, false), 0);
   const maxResize = encodeResizeConfig({ width: 3840, height: 2160, dpi: 240, fps: 60, bitrateKbps: 100000 });
   assert.equal(new DataView(maxResize.buffer).getInt32(8, false), 100000);
+
+  // High refresh rates (144/165 fps) pass through on the wire without being clamped to 120
+  const hello165 = JSON.parse(new TextDecoder().decode(encodeHello({ fps: 165 })));
+  assert.equal(hello165.fps, 165);
+  const helloOver = JSON.parse(new TextDecoder().decode(encodeHello({ fps: 240 })));
+  assert.equal(helloOver.fps, 165);
+  const resize144 = encodeResizeConfig({ width: 1920, height: 1080, dpi: 240, fps: 144, bitrateKbps: 24000 });
+  assert.equal(new DataView(resize144.buffer).getUint16(6, false), 14400);
+  const resize165 = encodeResizeConfig({ width: 1920, height: 1080, dpi: 240, fps: 240, bitrateKbps: 24000 });
+  assert.equal(new DataView(resize165.buffer).getUint16(6, false), 16500);
 });
 
 test('shouldRequestSessionAudio enables audio for both desktop and standalone app windows while keeping app_catalog silent', () => {

@@ -24,10 +24,19 @@ import javax.net.ssl.SSLSocket;
  */
 final class RemoteAuthHandshakeHandler {
     private static final int HANDSHAKE_TIMEOUT_MS = 10_000;
+    static final int WIFI_SESSION_READ_TIMEOUT_MS = 30_000;
+    static final int WIFI_CATALOG_READ_TIMEOUT_MS = 60_000;
     private static final int SOCKET_IO_BUFFER_BYTES = 131_072;
     private static final int USB_SOCKET_SEND_BUF_BYTES = ClientSession.WIRED_SOCKET_SEND_BUF_BYTES;
     private static final int WIFI_SOCKET_INITIAL_SEND_BUF_BYTES = ClientSession.computeWifiTcpSendBufferBytes(12_000);
     private static final int REALTIME_MEDIA_TRAFFIC_CLASS = 0xB8;
+
+    static int resolvePostAuthWifiSoTimeoutMs(OpalCastProtocol.HelloMsg hello) {
+        if (hello != null && hello.isAppCatalog()) {
+            return WIFI_CATALOG_READ_TIMEOUT_MS;
+        }
+        return WIFI_SESSION_READ_TIMEOUT_MS;
+    }
 
     interface TimeoutClearer {
         void clear() throws IOException;
@@ -152,6 +161,7 @@ final class RemoteAuthHandshakeHandler {
                 return;
             }
 
+            int postAuthSoTimeoutMs = resolvePostAuthWifiSoTimeoutMs(hello);
             String clientId = TrustStoreManager.sanitizeClientId(hello.clientId);
             String clientName = TrustStoreManager.sanitizeClientName(hello.clientName, "OpalDesk 设备");
             if (verify.isAuthenticated()) {
@@ -159,7 +169,7 @@ final class RemoteAuthHandshakeHandler {
                 completeHandshakeAndRun(
                         networkSinkType, false, permanent, clientId, clientName,
                         "", verify.message, permanent,
-                        hello, sock, () -> sock.setSoTimeout(0), frameTransport);
+                        hello, sock, () -> sock.setSoTimeout(postAuthSoTimeoutMs), frameTransport);
                 return;
             }
 
@@ -171,7 +181,7 @@ final class RemoteAuthHandshakeHandler {
                 completeHandshakeAndRun(
                         networkSinkType, false, true, clientId, clientName,
                         permanentToken, "已永久允许此设备连接", true,
-                        hello, sock, () -> sock.setSoTimeout(0), frameTransport);
+                        hello, sock, () -> sock.setSoTimeout(postAuthSoTimeoutMs), frameTransport);
             } else if (decision == PairingApprovalCoordinator.DECISION_APPROVE_ONCE) {
                 trustStore.clearFailures(peerIp);
                 String handoverToken = hello.isAppCatalog()
@@ -179,7 +189,7 @@ final class RemoteAuthHandshakeHandler {
                 completeHandshakeAndRun(
                         networkSinkType, false, false, clientId, clientName,
                         handoverToken, "已临时允许本次连接", false,
-                        hello, sock, () -> sock.setSoTimeout(0), frameTransport);
+                        hello, sock, () -> sock.setSoTimeout(postAuthSoTimeoutMs), frameTransport);
             } else if (decision == PairingApprovalCoordinator.DECISION_REJECT) {
                 trustStore.recordRejection(peerIp);
                 sendAuthFailureAndClose(frameTransport, sock, "对方已拒绝此次投屏请求");

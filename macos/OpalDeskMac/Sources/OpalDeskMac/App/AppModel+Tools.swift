@@ -47,7 +47,9 @@ extension AppModel {
             }
             do {
                 let savedURL = try WindowMediaCapture.saveImageToFile(image, prefix: prefix)
-                _ = try? WindowMediaCapture.writeImageToClipboard(image)
+                if let pngData = try? WindowMediaCapture.encodePNGData(from: image) {
+                    _ = self.clipboardSync.writeLocalPNGSuppressingSync(pngData)
+                }
                 self.showToast(
                     OpalL10n.text("app.tools.screenshot_saved"),
                     durationSeconds: 5.0,
@@ -163,8 +165,12 @@ extension AppModel {
     func makeFinderServicesProvider() -> FinderServicesProvider {
         FinderServicesProvider(
             onFilesReceived: { [weak self] urls in
-                guard let self else { return }
+                guard let self else {
+                    Self.unlinkEphemeralFinderServiceFiles(urls)
+                    return
+                }
                 guard self.isAnyChannelConnected else {
+                    Self.unlinkEphemeralFinderServiceFiles(urls)
                     self.onRequestOpenMainWindow?()
                     NSApp.activate(ignoringOtherApps: true)
                     let msg = OpalL10n.text("app.tools.finder_disconnected")
@@ -182,6 +188,18 @@ extension AppModel {
                 self?.sendPlainTextToRemoteClipboard(text)
             }
         )
+    }
+
+    static func isEphemeralFinderServiceFile(_ url: URL) -> Bool {
+        let rootPath = PasteboardFileExtractor.defaultFinderServicesTempDirectory.standardizedFileURL.path
+        let filePath = url.standardizedFileURL.path
+        return filePath.hasPrefix(rootPath + "/")
+    }
+
+    static func unlinkEphemeralFinderServiceFiles(_ urls: [URL]) {
+        for url in urls where isEphemeralFinderServiceFile(url) {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 
     public func handleIncomingURLs(_ urls: [URL]) {
@@ -530,9 +548,19 @@ extension AppModel {
         trackAsApkUpload: Bool = true,
         onProgress: @escaping @MainActor (FileTransferProgress) -> Void
     ) async throws -> String {
-        let startedTransferIdLock = OSAllocatedUnfairLock<UInt32?>(initialState: nil)
+        try Task.checkCancellation()
+        struct CancelState {
+            var isCancelled: Bool = false
+            var transferId: UInt32?
+        }
+        let cancelState = OSAllocatedUnfairLock(initialState: CancelState())
+
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
+                if Task.isCancelled || cancelState.withLock({ $0.isCancelled }) {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
                 do {
                     let transferId = try fileSender.sendFile(
                         at: url,
@@ -547,24 +575,30 @@ extension AppModel {
                             }
                         }
                     )
-                    startedTransferIdLock.withLock { $0 = transferId }
+                    let cancelledDuringStart: Bool = cancelState.withLock { s in
+                        s.transferId = transferId
+                        return s.isCancelled
+                    }
                     if trackAsApkUpload {
                         activeApkUploadTransferId = transferId
                     }
                     pendingFileTransferAckWaiters[transferId] = continuation
                     pendingFileTransferProgressHandlers[transferId] = onProgress
+                    if cancelledDuringStart {
+                        cancelFileTransfer(transferId)
+                    }
                 } catch {
                     continuation.resume(throwing: error)
                 }
             }
         } onCancel: { [weak self] in
-            let capturedId = startedTransferIdLock.withLock { $0 }
+            let capturedId: UInt32? = cancelState.withLock { s in
+                s.isCancelled = true
+                return s.transferId
+            }
+            guard let capturedId else { return }
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                let tid = capturedId ?? (trackAsApkUpload ? self.activeApkUploadTransferId : nil)
-                if let tid {
-                    self.cancelFileTransfer(tid)
-                }
+                self?.cancelFileTransfer(capturedId)
             }
         }
     }
@@ -581,6 +615,14 @@ extension AppModel {
 
     func handleFileSenderProgress(_ progress: FileTransferProgress) {
         let tid = progress.transferId
+        switch progress.status {
+        case .completed, .failed, .cancelled:
+            if let tempURL = ephemeralTempFilesByTransferId.removeValue(forKey: tid) {
+                try? FileManager.default.removeItem(at: tempURL)
+            }
+        case .sending, .awaitingAck:
+            break
+        }
 
         // 1. Dedicated APK staging upload waiter
         if let handler = pendingFileTransferProgressHandlers[tid] {

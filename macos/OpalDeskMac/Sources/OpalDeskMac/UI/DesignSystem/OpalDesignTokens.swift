@@ -156,6 +156,13 @@ extension ActiveTransportKind {
     }
 }
 
+/// Minimal dark canvas chrome color matching the projected Android display stage.
+enum CanvasTheme {
+    /// Deep slate-obsidian canvas `#0B0E14` matching dark projected display chrome.
+    static let canvasBackground = Color(red: 0.043, green: 0.055, blue: 0.078)
+    static let canvasNSColor = NSColor(calibratedRed: 0.043, green: 0.055, blue: 0.078, alpha: 1.0)
+}
+
 /// Unified native macOS `NSOpenPanel` helper for selecting an `adb` binary without duplicating dialog setup.
 @MainActor
 enum OpalFilePanels {

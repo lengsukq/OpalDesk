@@ -203,9 +203,10 @@ private fun ExitSlotSummaryBanner(
                 color = OpalPalette.AccentBlue,
                 maxLines = 1,
             )
+            val resSummary = formatSlotResolutionSummary(selectedSlot, compact = true)
             val dpiSummary = if (selectedSlot.globalCustomDpi > 0) "${selectedSlot.globalCustomDpi} DPI" else stringResource(R.string.slot_auto_dpi)
             OpalText(
-                text = stringResource(R.string.slot_exit_saved_meta, dpiSummary, selectedSlot.appCustomDpis.size, selectedSlot.savedLayout.size),
+                text = stringResource(R.string.slot_exit_saved_meta, resSummary, dpiSummary, selectedSlot.appCustomDpis.size, selectedSlot.savedLayout.size),
                 fontSize = 10.5.sp,
                 color = OpalPalette.TextSecondary,
                 maxLines = 1,
@@ -254,9 +255,10 @@ private fun ExitSlotPickerList(
                         color = if (selected) OpalPalette.AccentBlue else OpalPalette.TextPrimary,
                         maxLines = 1,
                     )
+                    val resSummary = formatSlotResolutionSummary(slot, compact = true)
                     val dpiSummary = if (slot.globalCustomDpi > 0) "${slot.globalCustomDpi} DPI" else stringResource(R.string.slot_auto_dpi)
                     OpalText(
-                        text = stringResource(R.string.slot_meta_line, dpiSummary, slot.appCustomDpis.size, slot.savedLayout.size),
+                        text = stringResource(R.string.slot_meta_line, resSummary, dpiSummary, slot.appCustomDpis.size, slot.savedLayout.size),
                         fontSize = 10.sp,
                         color = OpalPalette.TextMuted,
                         maxLines = 1,

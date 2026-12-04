@@ -127,10 +127,8 @@ enum AdbDaemonBootstrapper {
                 echo "ERR_SWAP_JAR: failed to replace /data/local/tmp/opaldesk.jar" >&2
                 exit 22
               fi
-              appops set \(helperPackage) SYSTEM_ALERT_WINDOW allow 2>/dev/null
               appops set \(helperPackage) POST_NOTIFICATION allow 2>/dev/null
               appops set \(helperPackage) RUN_ANY_IN_BACKGROUND allow 2>/dev/null
-              appops set \(helperPackage) 10021 allow 2>/dev/null
               appops set \(helperPackage) ACCESS_RESTRICTED_SETTINGS allow 2>/dev/null
               pm grant \(helperPackage) android.permission.POST_NOTIFICATIONS 2>/dev/null
               pm grant \(helperPackage) android.permission.ACCESS_LOCAL_NETWORK 2>/dev/null
@@ -156,7 +154,7 @@ enum AdbDaemonBootstrapper {
           chown -h 2000:2000 /data/local/tmp/opaldesk.log 2>/dev/null
           LOG_DST=/data/local/tmp/opaldesk.log
         fi
-        chown -h 2000:2000 /data/local/tmp/opaldesk.jar /data/local/tmp/opaldesk.conf /data/local/tmp/opaldesk_apps.conf /data/local/tmp/opaldesk_healed_v2 2>/dev/null
+        chown -h 2000:2000 /data/local/tmp/opaldesk.jar /data/local/tmp/opaldesk.conf /data/local/tmp/opaldesk_apps.conf 2>/dev/null
         export CLASSPATH=/data/local/tmp/opaldesk.jar
         CUR_CTX=$(id -Z 2>/dev/null || echo "")
         case "$CUR_CTX" in

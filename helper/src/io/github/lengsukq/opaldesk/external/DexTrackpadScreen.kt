@@ -92,6 +92,7 @@ fun DexTrackpadScreen(
     onSwitchToLocalDesktop: () -> Unit,
     onOpenConsole: () -> Unit,
     onExitExternal: () -> Unit,
+    onImeBarVisibilityChanged: (Boolean) -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val resolvedBadgePrefix = badgePrefix.ifBlank { stringResource(R.string.trackpad_badge_default) }
@@ -108,6 +109,10 @@ fun DexTrackpadScreen(
     var dragLockToggled by remember { mutableStateOf(false) }
     var imeBarVisible by remember { mutableStateOf(false) }
     var imeDraft by remember { mutableStateOf("") }
+
+    LaunchedEffect(imeBarVisible) {
+        onImeBarVisibilityChanged(imeBarVisible)
+    }
 
     LaunchedEffect(status.connected, status.hostScreenOff) {
         if (status.connected && status.hostScreenOff) {

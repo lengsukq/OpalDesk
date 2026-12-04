@@ -119,3 +119,43 @@ public struct PopoutStreamGeometry: Sendable, Equatable {
         return Int((Double(min(width, height)) * 160.0 / Double(dpi)).rounded())
     }
 }
+
+/// Single source of truth for main-window resolution selection and canvas-following rules
+/// across windowed, native fullscreen, DeX, and mirror display modes.
+public enum DisplayResizePolicy {
+    public static func shouldAdaptWindowFrameOnSync(
+        preset: DisplayResolutionPreset,
+        isWindowFullscreen: Bool
+    ) -> Bool {
+        preset != .matchWindow && !isWindowFullscreen
+    }
+
+    public static func shouldFollowCanvasSize(
+        preset: DisplayResolutionPreset,
+        isWindowFullscreen: Bool,
+        isFullscreenTransitioning: Bool,
+        displayMode: OpalCastDisplayMode
+    ) -> Bool {
+        guard !isFullscreenTransitioning else { return false }
+        let isFullscreenFill = isWindowFullscreen && displayMode == .dex
+        return preset == .matchWindow || isFullscreenFill
+    }
+
+    public static func resolveTargetDimensions(
+        preset: DisplayResolutionPreset,
+        isWindowFullscreen: Bool,
+        displayMode: OpalCastDisplayMode,
+        canvasSize: CGSize,
+        backingScale: CGFloat,
+        maxLongEdge: Int
+    ) -> (width: Int, height: Int) {
+        if !(isWindowFullscreen && displayMode == .dex), let fixed = preset.fixedSize {
+            return fixed
+        }
+        return CoordinateMapper.aspectExactAdaptiveResolution(
+            viewSize: canvasSize,
+            backingScale: backingScale,
+            maxLongEdge: maxLongEdge
+        )
+    }
+}

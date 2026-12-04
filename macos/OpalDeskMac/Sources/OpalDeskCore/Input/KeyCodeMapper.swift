@@ -28,6 +28,24 @@ public struct MappedAndroidKey: Sendable, Equatable {
 /// Pure mapper translating macOS virtual `CGKeyCode` + `NSEvent.ModifierFlags`
 /// to Android `KeyEvent.KEYCODE_*` and `META_*` masks.
 public enum KeyCodeMapper {
+    /// Darwin `IOLLEvent.h` device-dependent modifier masks for Left/Right modifier disambiguation.
+    public enum DeviceModifierMask {
+        public static let leftControl: UInt = 0x0000_0001   // NX_DEVICELCTLKEYMASK
+        public static let leftShift: UInt = 0x0000_0002     // NX_DEVICELSHIFTKEYMASK
+        public static let rightShift: UInt = 0x0000_0004    // NX_DEVICERSHIFTKEYMASK
+        public static let leftCommand: UInt = 0x0000_0008   // NX_DEVICELCMDKEYMASK
+        public static let rightCommand: UInt = 0x0000_0010  // NX_DEVICERCMDKEYMASK
+        public static let leftOption: UInt = 0x0000_0020    // NX_DEVICELALTKEYMASK
+        public static let rightOption: UInt = 0x0000_0040   // NX_DEVICERALTKEYMASK
+        public static let rightControl: UInt = 0x0000_2000  // NX_DEVICERCTLKEYMASK
+
+        public static let allSides: UInt =
+            leftControl | rightControl
+            | leftShift | rightShift
+            | leftOption | rightOption
+            | leftCommand | rightCommand
+    }
+
     /// Virtual keys that trigger standard desktop shortcuts when combined with Command (`⌘`).
     private static let commandToCtrlKeyCodes: Set<UInt16> = [
         UInt16(kVK_ANSI_A), // Select All
@@ -56,6 +74,27 @@ public enum KeyCodeMapper {
         UInt16(kVK_ANSI_4), UInt16(kVK_ANSI_5), UInt16(kVK_ANSI_6),
         UInt16(kVK_ANSI_7), UInt16(kVK_ANSI_8), UInt16(kVK_ANSI_9)
     ]
+
+    /// Returns `true` when `DisplayCanvasNSView.performKeyEquivalent` should intercept a Command
+    /// shortcut and forward it directly to Android instead of letting `NSApp.mainMenu` hijack it
+    /// (for example `⌘W` closing the macOS window or `⌘N` opening a duplicate WindowGroup).
+    /// Explicit macOS & OpalDesk app shortcuts (`⌘Q`, `⌘,`, `⌘H`, `⌘M`, `⌘[`, `⌘⇧S/V/F/I/B/R/W`, `⌘⌥F/Q`)
+    /// are intentionally left to the menu bar.
+    public static func shouldInterceptCommandShortcutInCanvas(
+        macKeyCode: UInt16,
+        modifiers: NSEvent.ModifierFlags,
+        mapCommandToCtrl: Bool
+    ) -> Bool {
+        guard mapCommandToCtrl else { return false }
+        let relevant = modifiers.intersection([.command, .shift, .option, .control])
+        guard relevant.contains(.command), !relevant.contains(.control), !relevant.contains(.option) else {
+            return false
+        }
+        if relevant.contains(.shift) {
+            return macKeyCode == UInt16(kVK_ANSI_Z)
+        }
+        return commandToCtrlKeyCodes.contains(macKeyCode)
+    }
 
     /// Maps a macOS hardware virtual keyCode + modifier flags to Android keyCode & metaState.
     /// When `mapCommandToCtrl` is `true`, standard editing/navigation shortcuts like `⌘C/V/X/A/Z/W`
@@ -120,12 +159,35 @@ public enum KeyCodeMapper {
         }
     }
 
+    /// Returns the Darwin device-dependent bitmask for a sided modifier key (`kVK_*`),
+    /// allowing Left+Right Shift/Ctrl/Option/Command transitions to be disambiguated even when
+    /// the opposite side remains held.
+    public static func deviceSpecificModifierMask(for macKeyCode: UInt16) -> UInt? {
+        switch Int(macKeyCode) {
+        case kVK_Shift: return DeviceModifierMask.leftShift
+        case kVK_RightShift: return DeviceModifierMask.rightShift
+        case kVK_Control: return DeviceModifierMask.leftControl
+        case kVK_RightControl: return DeviceModifierMask.rightControl
+        case kVK_Option: return DeviceModifierMask.leftOption
+        case kVK_RightOption: return DeviceModifierMask.rightOption
+        case kVK_Command: return DeviceModifierMask.leftCommand
+        case kVK_RightCommand: return DeviceModifierMask.rightCommand
+        default: return nil
+        }
+    }
+
     /// Resolves whether a `flagsChanged` transition for `macKeyCode` is a key-down or key-up event.
+    /// When Darwin device-dependent side flags (`NX_DEVICEL*`/`NX_DEVICER*`) are present, checks the
+    /// exact side bit so releasing Right Shift while holding Left Shift accurately resolves `.up`.
     public static func modifierKeyAction(
         for macKeyCode: UInt16,
         currentFlags: NSEvent.ModifierFlags,
         previousFlags: NSEvent.ModifierFlags
     ) -> OpalCastKeyAction {
+        let hasDeviceSideBits = ((currentFlags.rawValue | previousFlags.rawValue) & DeviceModifierMask.allSides) != 0
+        if hasDeviceSideBits, let sideMask = deviceSpecificModifierMask(for: macKeyCode) {
+            return (currentFlags.rawValue & sideMask) != 0 ? .down : .up
+        }
         if let flag = modifierFlag(for: macKeyCode) {
             return currentFlags.contains(flag) ? .down : .up
         }

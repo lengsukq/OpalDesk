@@ -44,6 +44,10 @@ public final class VirtualDisplayStatusBarInset {
         return io.github.lengsukq.opaldesk.daemon.DisplayGeometryUtil.isVirtualDisplayStatusBarInsetSupported(sdkInt);
     }
 
+    static boolean shouldDisableInsetAttachment(Throwable t) {
+        return io.github.lengsukq.opaldesk.daemon.DisplayGeometryUtil.shouldDisableStatusBarInsetOnError(t);
+    }
+
     private static final class Entry {
         final WindowManager wm;
         final View view;
@@ -112,8 +116,7 @@ public final class VirtualDisplayStatusBarInset {
                 ok.set(true);
                 System.out.println("OPALDESK_STATUS_INSET_ATTACHED displayId=" + displayId + " h=" + heightPx);
             } catch (Throwable t) {
-                String msg = t.getMessage();
-                if (t instanceof IllegalStateException && msg != null && msg.contains("Unknown pid")) {
+                if (shouldDisableInsetAttachment(t)) {
                     windowAddUnsupported = true;
                 }
                 System.err.println("OPALDESK_STATUS_INSET_WARN displayId=" + displayId + ": " + t);

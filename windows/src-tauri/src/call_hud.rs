@@ -40,8 +40,9 @@ impl CallHudManager {
             *guard = Some(state.clone());
         }
         let win = ensure_call_hud_window(app)?;
+        let _ = win.set_focusable(false);
         position_top_right(&win);
-        let _ = win.show();
+        show_window_without_activating(&win);
         let _ = win.emit("opaldesk:call-state", &state);
         Ok(true)
     }
@@ -51,10 +52,21 @@ impl CallHudManager {
             *guard = None;
         }
         if let Some(win) = app.get_webview_window(CALL_HUD_LABEL) {
-            let _ = win.hide();
+            hide_window_silently(&win);
             return true;
         }
         false
+    }
+
+    /// Destroys the Call HUD window completely (used during app shutdown so a hidden HUD
+    /// never keeps the process alive as a zombie when `hide_to_tray_on_close` is false).
+    pub fn destroy(&self, app: &AppHandle) {
+        if let Ok(mut guard) = self.latest_state.lock() {
+            *guard = None;
+        }
+        if let Some(win) = app.get_webview_window(CALL_HUD_LABEL) {
+            let _ = win.destroy();
+        }
     }
 
     pub fn dispatch_action(&self, app: &AppHandle, action: Value) -> Result<bool, String> {
@@ -92,8 +104,68 @@ fn ensure_call_hud_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     let win = builder
         .build()
         .map_err(|e| format!("无法创建来电悬浮控制窗: {e}"))?;
+    let _ = win.set_focusable(false);
     position_top_right(&win);
     Ok(win)
+}
+
+fn show_window_without_activating(win: &WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(hwnd) = win.hwnd() {
+            #[link(name = "user32")]
+            extern "system" {
+                fn ShowWindow(hwnd: *mut std::ffi::c_void, n_cmd_show: i32) -> i32;
+                fn SetWindowPos(
+                    hwnd: *mut std::ffi::c_void,
+                    hwnd_insert_after: *mut std::ffi::c_void,
+                    x: i32,
+                    y: i32,
+                    cx: i32,
+                    cy: i32,
+                    u_flags: u32,
+                ) -> i32;
+            }
+            const SW_SHOWNOACTIVATE: i32 = 4;
+            const SWP_NOSIZE: u32 = 0x0001;
+            const SWP_NOMOVE: u32 = 0x0002;
+            const SWP_NOACTIVATE: u32 = 0x0010;
+            const SWP_SHOWWINDOW: u32 = 0x0040;
+            let raw_hwnd = hwnd.0 as *mut std::ffi::c_void;
+            let hwnd_topmost = (-1isize) as *mut std::ffi::c_void;
+            unsafe {
+                let _ = ShowWindow(raw_hwnd, SW_SHOWNOACTIVATE);
+                let _ = SetWindowPos(
+                    raw_hwnd,
+                    hwnd_topmost,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+            return;
+        }
+    }
+    let _ = win.show();
+}
+
+fn hide_window_silently(win: &WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(hwnd) = win.hwnd() {
+            #[link(name = "user32")]
+            extern "system" {
+                fn ShowWindow(hwnd: *mut std::ffi::c_void, n_cmd_show: i32) -> i32;
+            }
+            const SW_HIDE: i32 = 0;
+            unsafe {
+                let _ = ShowWindow(hwnd.0 as *mut std::ffi::c_void, SW_HIDE);
+            }
+        }
+    }
+    let _ = win.hide();
 }
 
 fn position_top_right(win: &WebviewWindow) {

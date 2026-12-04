@@ -453,7 +453,11 @@ public final class RemoteFileBrowserClient: Sendable {
     }
 
     /// Fails all in-flight RPCs, aborts active pulls (cleaning `.part` files), and terminates APK install streams.
-    public func handleSessionDisconnected(reason: String = "连接已断开") {
+    /// Pass `synchronousFileCleanup: true` during app termination so `.part` handles are closed and unlinked before exit.
+    public func handleSessionDisconnected(
+        reason: String = "连接已断开",
+        synchronousFileCleanup: Bool = false
+    ) {
         let (requests, pulls, installs): (
             [PendingRequest],
             [PendingPull],
@@ -484,8 +488,14 @@ public final class RemoteFileBrowserClient: Sendable {
             let cont = pull.continuation
             pull.continuation = nil
             cont?.resume(throwing: RemoteFileBrowserError.notConnected)
-            pullIOQueue.async {
-                Self.cleanupPullFileOnIOQueue(pull)
+            if synchronousFileCleanup {
+                pullIOQueue.sync {
+                    Self.cleanupPullFileOnIOQueue(pull)
+                }
+            } else {
+                pullIOQueue.async {
+                    Self.cleanupPullFileOnIOQueue(pull)
+                }
             }
         }
 

@@ -32,9 +32,6 @@ internal class CastImeBridgeView(
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
     }
 
-    private val keyCharMap: KeyCharacterMap? by lazy {
-        runCatching { KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD) }.getOrNull()
-    }
     private var activeInputType = DEFAULT_INPUT_TYPE
     private var imeShown = false
     private var keepHardwareImeFocus = false
@@ -65,6 +62,15 @@ internal class CastImeBridgeView(
                 onComposingChanged("")
                 clearFocus()
             }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus && keepHardwareImeFocus) {
+            keepHardwareImeFocus = false
+            onComposingChanged("")
+            clearFocus()
         }
     }
 
@@ -179,16 +185,9 @@ internal class CastImeBridgeView(
         val lines = raw.split('\n')
         lines.forEachIndexed { idx, segment ->
             if (segment.isNotEmpty()) {
-                if (segment.length <= 64 && segment.all { it.code in 0x20..0x7E }) {
-                    val events = keyCharMap?.getEvents(segment.toCharArray())
-                    if (events != null && events.isNotEmpty()) {
-                        for (ev in events) onSendKey(ev.action, ev.keyCode, ev.metaState)
-                    } else {
-                        onCommitText(segment)
-                    }
-                } else {
-                    onCommitText(segment)
-                }
+                // Route committed words/phrases atomically via onCommitText rather than bursting
+                // per-character key events over the network.
+                onCommitText(segment)
             }
             if (idx < lines.lastIndex) sendTap(KeyEvent.KEYCODE_ENTER)
         }

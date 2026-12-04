@@ -1,6 +1,5 @@
 package io.github.lengsukq.opaldesk.cast
 
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.nio.ByteBuffer
@@ -25,36 +24,6 @@ class OpalPeerUplinkCoalescerTest {
         bb.putInt(buttons)
         bb.putFloat(0f)
         return OpalPeerUplinkFrame(OpalPeerUplinkCoalescer.TYPE_INPUT_MOUSE, 0, 2L, bb.array())
-    }
-
-    @Test
-    fun resolvesDecoderOperatingRatesWithoutShortMaxValueOverclock() {
-        assertArrayEquals(
-            intArrayOf(60, 0),
-            OpalPeerUplinkCoalescer.resolveDecoderOperatingRates(60, supportsLowLatency = true),
-        )
-        assertArrayEquals(
-            intArrayOf(120, 0),
-            OpalPeerUplinkCoalescer.resolveDecoderOperatingRates(120, supportsLowLatency = true),
-        )
-        // Clamps low/high bounds cleanly.
-        assertArrayEquals(
-            intArrayOf(60, 0),
-            OpalPeerUplinkCoalescer.resolveDecoderOperatingRates(30, supportsLowLatency = true),
-        )
-        assertArrayEquals(
-            intArrayOf(165, 0),
-            OpalPeerUplinkCoalescer.resolveDecoderOperatingRates(240, supportsLowLatency = true),
-        )
-        // Without FEATURE_LowLatency, uses 120 fps floor (still far below Short.MAX_VALUE = 32767).
-        assertArrayEquals(
-            intArrayOf(120, 0),
-            OpalPeerUplinkCoalescer.resolveDecoderOperatingRates(60, supportsLowLatency = false),
-        )
-        assertArrayEquals(
-            intArrayOf(144, 0),
-            OpalPeerUplinkCoalescer.resolveDecoderOperatingRates(144, supportsLowLatency = false),
-        )
     }
 
     @Test
@@ -101,21 +70,5 @@ class OpalPeerUplinkCoalescerTest {
         assertEquals(scroll1, out[2]) // discrete scroll never dropped
         assertEquals(scroll2, out[3])
         assertEquals(key, out[4])     // key event never dropped
-    }
-
-    @Test
-    fun buildsMultiTierDecoderFallbackPlansEndingWithBareMinimalConfig() {
-        val lowLatPlans = OpalPeerUplinkCoalescer.buildDecoderConfigPlans(90, supportsLowLatency = true)
-        assertEquals(4, lowLatPlans.size)
-        assertEquals(OpalPeerUplinkCoalescer.DecoderConfigPlan(true, true, 90), lowLatPlans[0])
-        assertEquals(OpalPeerUplinkCoalescer.DecoderConfigPlan(true, true, 0), lowLatPlans[1])
-        assertEquals(OpalPeerUplinkCoalescer.DecoderConfigPlan(false, true, 0), lowLatPlans[2])
-        assertEquals(OpalPeerUplinkCoalescer.DecoderConfigPlan(false, false, 0), lowLatPlans[3])
-
-        val stdPlans = OpalPeerUplinkCoalescer.buildDecoderConfigPlans(90, supportsLowLatency = false)
-        assertEquals(3, stdPlans.size)
-        assertEquals(OpalPeerUplinkCoalescer.DecoderConfigPlan(false, true, 120), stdPlans[0])
-        assertEquals(OpalPeerUplinkCoalescer.DecoderConfigPlan(false, true, 0), stdPlans[1])
-        assertEquals(OpalPeerUplinkCoalescer.DecoderConfigPlan(false, false, 0), stdPlans[2])
     }
 }

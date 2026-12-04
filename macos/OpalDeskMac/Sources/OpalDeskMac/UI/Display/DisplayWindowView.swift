@@ -6,17 +6,38 @@ import SwiftUI
 /// Liquid Glass floating top hover bar, optional telemetry HUD, unified file-drop stage,
 /// and disconnect/reconnect recovery overlays.
 public struct DisplayWindowView: View {
+    private enum ToolbarLayout {
+        static let initialRevealSeconds: Double = 2.4
+        static let topHoverRevealSeconds: Double = 2.2
+        static let leaveHideDelaySeconds: Double = 0.45
+        static let clearZoneHideDelaySeconds: Double = 0.30
+        static let collapsedGrabberWidth: CGFloat = 44
+        static let collapsedGrabberHeight: CGFloat = 4
+        static let collapsedGrabberTopPadding: CGFloat = 6
+        static let windowedTopPadding: CGFloat = 8
+        static let fullscreenTopPadding: CGFloat = 40
+    }
+
     @Bindable public var model: AppModel
     @Environment(\.openWindow) private var openWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var isDragOverCanvas: Bool = false
     @State private var isInjectWarningDismissed: Bool = false
-    @State private var isHoveringTopEdge: Bool = false
+    @State private var toolbar = HoverToolbarController(
+        initialRevealSeconds: ToolbarLayout.initialRevealSeconds,
+        topHoverRevealSeconds: ToolbarLayout.topHoverRevealSeconds,
+        leaveHideDelaySeconds: ToolbarLayout.leaveHideDelaySeconds,
+        clearZoneHideDelaySeconds: ToolbarLayout.clearZoneHideDelaySeconds
+    )
     @State private var canvasFocusGeneration: Int = 0
 
     public init(model: AppModel) {
         self.model = model
+    }
+
+    private var shouldShowToolbar: Bool {
+        toolbar.isVisible(forceVisible: !model.isAuthenticated) && !isModalOverlayPresented
     }
 
     public var body: some View {
@@ -24,14 +45,31 @@ public struct DisplayWindowView: View {
         canvasStage
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
-            .background(DeXTheme.canvasBackground)
+            .background(CanvasTheme.canvasBackground)
             .preferredColorScheme(.dark)
-            .background(WindowChromeConfigurator(isImmersiveCanvas: true) { window in
-                model.mainDisplayWindow = window
-            })
+            .background(WindowChromeConfigurator(
+                isImmersiveCanvas: true,
+                onWindowChanged: { window in
+                    model.mainDisplayWindow = window
+                },
+                onFullscreenChanged: { isFs in
+                    model.handleMainWindowFullscreenChange(isFs)
+                },
+                onFullscreenTransitionChanged: { isTransitioning in
+                    model.handleMainWindowFullscreenTransition(isTransitioning)
+                }
+            ))
             .animation(OpalMotion.animation(OpalMotion.smooth, reduceMotion: reduceMotion), value: model.toastNotice)
             .animation(OpalMotion.animation(OpalMotion.smooth, reduceMotion: reduceMotion), value: model.injectStatus)
-            .animation(OpalMotion.animation(OpalMotion.quick, reduceMotion: reduceMotion), value: isHoveringTopEdge)
+            .animation(OpalMotion.animation(OpalMotion.quick, reduceMotion: reduceMotion), value: shouldShowToolbar)
+            .animation(OpalMotion.animation(OpalMotion.quick, reduceMotion: reduceMotion), value: model.isWindowFullscreen)
+            .onAppear { toolbar.onAppear() }
+            .onDisappear { toolbar.onDisappear() }
+            .onChange(of: model.isAuthenticated) { wasAuthenticated, isAuthenticated in
+                if !wasAuthenticated && isAuthenticated {
+                    toolbar.revealTemporarily(hideAfter: ToolbarLayout.initialRevealSeconds)
+                }
+            }
             .sheet(item: $model.remoteAppPickerContext) { ctx in
                 RemoteAppPickerSheet(model: model, context: ctx) {
                     model.closeRemoteAppPicker()
@@ -74,7 +112,7 @@ public struct DisplayWindowView: View {
 
     private var canvasStage: some View {
         ZStack {
-            DeXTheme.canvasBackground
+            CanvasTheme.canvasBackground
 
             InteractiveDisplayNSView(
                 videoRenderer: model.videoRenderer,
@@ -91,7 +129,7 @@ public struct DisplayWindowView: View {
                 ),
                 callbacks: model.streamBridge.makeCanvasCallbacks(
                     isAuthenticated: { model.isAuthenticated },
-                    toolbar: nil,
+                    toolbar: toolbar,
                     onFilesDropped: { model.handleDroppedFiles($0) },
                     onDragHoverChange: { hovering in
                         withAnimation(OpalMotion.animation(OpalMotion.hover, reduceMotion: reduceMotion)) {
@@ -104,14 +142,14 @@ public struct DisplayWindowView: View {
             .onChange(of: model.injectStatus) { _, newStatus in
                 if newStatus != .denied { isInjectWarningDismissed = false }
             }
-            .onChange(of: isHoveringTopEdge) { wasHovering, isHovering in
-                if wasHovering && !isHovering && !isModalOverlayPresented {
+            .onChange(of: shouldShowToolbar) { wasShowing, isShowing in
+                if wasShowing && !isShowing && !isModalOverlayPresented {
                     canvasFocusGeneration &+= 1
                 }
             }
             .onChange(of: isModalOverlayPresented) { wasPresented, isPresented in
                 if isPresented {
-                    isHoveringTopEdge = false
+                    toolbar.handleCanvasInteract()
                 } else if wasPresented {
                     canvasFocusGeneration &+= 1
                 }
@@ -119,7 +157,7 @@ public struct DisplayWindowView: View {
 
             topHoverControlBar
 
-            if model.isMainWindowRecording && !isHoveringTopEdge {
+            if model.isMainWindowRecording && !shouldShowToolbar {
                 VStack {
                     HStack {
                         recordingStatusPill
@@ -162,55 +200,52 @@ public struct DisplayWindowView: View {
 
     private var topHoverControlBar: some View {
         VStack(spacing: 0) {
-            VStack(spacing: OpalSpacing.xxs) {
-                ZStack(alignment: .top) {
-                    Color.clear
-                        .frame(height: 18)
-                        .frame(maxWidth: .infinity)
-                        .contentShape(Rectangle())
-
-                    if !isHoveringTopEdge {
-                        Capsule()
-                            .fill(.white.opacity(0.38))
-                            .overlay(Capsule().strokeBorder(.black.opacity(0.28), lineWidth: 0.6))
-                            .frame(width: 44, height: 4)
-                            .padding(.top, 5)
-                            .transition(.opacity)
-                    }
-                }
-
-                if isHoveringTopEdge {
-                    HStack(spacing: 5) {
-                        if let conn = model.activeConnection {
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(model.isAuthenticated ? Color.green : Color.orange)
-                                    .frame(width: 6, height: 6)
-                                Text(conn.deviceName)
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(.white.opacity(0.92))
-                                    .lineLimit(1)
-                            }
-                            .padding(.leading, 4)
-                            topBarDivider
+            if shouldShowToolbar {
+                HStack(spacing: 5) {
+                    if let conn = model.activeConnection {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(model.isAuthenticated ? Color.green : Color.orange)
+                                .frame(width: 6, height: 6)
+                            Text(conn.deviceName)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .lineLimit(1)
                         }
-
-                        mediaAndCaptureControls
+                        .padding(.leading, 4)
                         topBarDivider
-                        workspaceAndDisplayControls
-                        topBarDivider
-                        sessionExitControls
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .opalFloatingGlassCapsule()
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                }
-            }
-            .onHover { isHoveringTopEdge = $0 }
 
-            Spacer()
+                    mediaAndCaptureControls
+                    topBarDivider
+                    workspaceAndDisplayControls
+                    topBarDivider
+                    sessionExitControls
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .opalFloatingGlassCapsule()
+                // Clear macOS's sliding menu bar & fullscreen titlebar so controls stay clickable in fullscreen.
+                .padding(.top, model.isWindowFullscreen ? ToolbarLayout.fullscreenTopPadding : ToolbarLayout.windowedTopPadding)
+                .padding(.horizontal, OpalSpacing.md)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .onHover { toolbar.handleToolbarHover($0) }
+            } else {
+                Capsule()
+                    .fill(.white.opacity(0.38))
+                    .overlay(Capsule().strokeBorder(.black.opacity(0.28), lineWidth: 0.6))
+                    .frame(
+                        width: ToolbarLayout.collapsedGrabberWidth,
+                        height: ToolbarLayout.collapsedGrabberHeight
+                    )
+                    .padding(.top, ToolbarLayout.collapsedGrabberTopPadding)
+                    .transition(.opacity)
+            }
+
+            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity)
+        .allowsHitTesting(shouldShowToolbar)
     }
 
     @ViewBuilder
@@ -317,7 +352,18 @@ public struct DisplayWindowView: View {
             isActive: model.preferences.hideLocalCursor,
             tint: .cyan,
             help: OpalL10n.text("display.cursor.help")
-        ) { model.preferences.hideLocalCursor.toggle() }
+        ) {
+            model.preferences.hideLocalCursor.toggle()
+            model.popoutManager.updateHideLocalCursor(model.preferences.hideLocalCursor)
+        }
+
+        floatingTextPillButton(
+            title: model.isWindowFullscreen ? OpalL10n.text("display.window_exit_fullscreen_short") : OpalL10n.text("display.window_fullscreen_short"),
+            systemImage: model.isWindowFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+            isActive: model.isWindowFullscreen,
+            tint: .cyan,
+            help: model.isWindowFullscreen ? OpalL10n.text("display.window_exit_fullscreen_help") : OpalL10n.text("display.window_fullscreen_help")
+        ) { model.toggleMainWindowFullscreen() }
 
         Menu {
             ForEach(DisplayPresets.bitrateOptionsKbps, id: \.self) { kbps in

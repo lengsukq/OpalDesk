@@ -15,28 +15,28 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Crash-safe lifecycle manager for DeX IME locking, optional cert-pinned YuyanIme plugin
- * auto-activation, Display 0 smart handoff, and physical-keyboard soft-IME overrides.
+ * Crash-safe lifecycle manager for DeX IME locking, remote-cast silent bridge IME activation,
+ * Display 0 smart handoff, and physical-keyboard soft-IME overrides.
  *
  * <p>Pure Java 11 with zero hard Android Binder dependencies so every transition and crash-recovery
  * path is verified deterministically in JVM unit tests.
  */
 public final class DexImeManager {
+    static final long YIELD_RECLAIM_COOLDOWN_MS = 1_500L;
+
     public interface SystemImeBridge {
         String getDefaultInputMethodId();
         List<String> listEnabledInputMethodIds();
         boolean setDefaultInputMethodId(String imeId);
         int getShowImeWithHardKeyboard();
         boolean setShowImeWithHardKeyboard(int value);
-        default boolean isImePluginVerifiedAndInstalled() {
-            return false;
-        }
     }
 
     private final Object lock = new Object();
     private final DaemonConfig config;
     private final SystemImeBridge bridge;
     private final File backupFile;
+    private final java.util.function.LongSupplier clockMs;
 
     private boolean clientDexSessionActive = false;
     private boolean remoteSessionActive = false;
@@ -45,11 +45,17 @@ public final class DexImeManager {
     private boolean imeLockApplied = false;
     private boolean hardKbdOverrideApplied = false;
     private volatile boolean yieldedToDisplay0 = false;
+    private volatile long lastYieldOrReclaimMs = Long.MIN_VALUE;
 
     public DexImeManager(DaemonConfig config, SystemImeBridge bridge) {
+        this(config, bridge, () -> System.nanoTime() / 1_000_000L);
+    }
+
+    DexImeManager(DaemonConfig config, SystemImeBridge bridge, java.util.function.LongSupplier clockMs) {
         this.config = config;
         this.bridge = bridge;
         this.backupFile = (config != null) ? config.getImeBackupFile() : new File(DaemonConfig.DEFAULT_IME_BACKUP_PATH);
+        this.clockMs = (clockMs != null) ? clockMs : (() -> System.nanoTime() / 1_000_000L);
     }
 
     /**
@@ -105,14 +111,6 @@ public final class DexImeManager {
         }
     }
 
-    /** Reconciles IME state immediately when the optional YuyanIme plugin APK is installed or removed. */
-    public void onPluginPackageChanged() {
-        synchronized (lock) {
-            yieldedToDisplay0 = false;
-            reconcileLocked();
-        }
-    }
-
     public void onDaemonShutdown() {
         synchronized (lock) {
             clientDexSessionActive = false;
@@ -138,6 +136,10 @@ public final class DexImeManager {
                     || bridge == null) {
                 return "";
             }
+            long nowMs = clockMs.getAsLong();
+            if (lastYieldOrReclaimMs != Long.MIN_VALUE && (nowMs - lastYieldOrReclaimMs) < YIELD_RECLAIM_COOLDOWN_MS) {
+                return "";
+            }
             yieldedToDisplay0 = true;
             String cur = safeTrim(bridge.getDefaultInputMethodId());
             if (!orig.equals(cur)) {
@@ -148,6 +150,7 @@ public final class DexImeManager {
                     return "";
                 }
             }
+            lastYieldOrReclaimMs = nowMs;
             return orig;
         }
     }
@@ -161,8 +164,13 @@ public final class DexImeManager {
         if (!yieldedToDisplay0) return false;
         synchronized (lock) {
             if (!yieldedToDisplay0) return false;
+            long nowMs = clockMs.getAsLong();
+            if (lastYieldOrReclaimMs != Long.MIN_VALUE && (nowMs - lastYieldOrReclaimMs) < YIELD_RECLAIM_COOLDOWN_MS) {
+                return false;
+            }
             yieldedToDisplay0 = false;
             reconcileLocked();
+            lastYieldOrReclaimMs = nowMs;
             System.out.println("OPALDESK_IME_RECLAIMED_FOR_DEX active=" + getCurrentDefaultImeIdSafe());
             return true;
         }
@@ -196,14 +204,9 @@ public final class DexImeManager {
         return (val != null) ? val.trim() : "";
     }
 
-    public boolean isPluginImeInstalledSafe() {
-        return bridge != null && bridge.isImePluginVerifiedAndInstalled();
-    }
-
     /** Serializes the full authoritative IME & policy state for Helper UI inspection. */
     public String toStateJson(int effectiveWindowImePolicy, boolean physicalKeyboardDetected) {
         String currentIme = getCurrentDefaultImeIdSafe();
-        boolean pluginInstalled = isPluginImeInstalledSafe();
         List<String> enabledList = (bridge != null) ? bridge.listEnabledInputMethodIds() : Collections.emptyList();
         if (enabledList == null) enabledList = Collections.emptyList();
 
@@ -220,9 +223,6 @@ public final class DexImeManager {
                     .put("originalImeId", backedUpOriginalImeId)
                     .put("lockedImeId", config != null ? config.getDexLockedImeId() : "")
                     .put("bridgeImeId", BridgeProtocol.OPALDESK_BRIDGE_IME_ID)
-                    .put("pluginImeId", BridgeProtocol.OPALDESK_IME_PLUGIN_ID)
-                    .put("pluginImeInstalled", pluginInstalled)
-                    .put("pluginImeActive", BridgeProtocol.OPALDESK_IME_PLUGIN_ID.equals(currentIme))
                     .put("bridgeImeActive", BridgeProtocol.isManagedOpalImeId(currentIme))
                     .put("yieldedToDisplay0", yieldedToDisplay0)
                     .put("autoBridgeImeOnCast", config != null && config.isAutoBridgeImeOnCast())
@@ -239,36 +239,19 @@ public final class DexImeManager {
         }
     }
 
-    /** Backward-compatible 5-arg overload assuming the optional plugin APK is not installed. */
-    public static String resolveDesiredImeId(
-            boolean clientDexSessionActive,
-            boolean remoteSessionActive,
-            int dexImeDisplayMode,
-            String lockedImeId,
-            boolean autoBridgeImeOnCast) {
-        return resolveDesiredImeId(
-                clientDexSessionActive,
-                remoteSessionActive,
-                dexImeDisplayMode,
-                lockedImeId,
-                autoBridgeImeOnCast,
-                false);
-    }
-
     /**
-     * Resolves the effective target IME ID to lock for the current session state:
+     * Converged IME resolver (Auto + Optional User Lock):
      * <ul>
-     *   <li><b>Optional YuyanIme Companion Plugin installed ({@code pluginImeInstalled == true})</b>:
-     *       In {@code AUTO} and {@code ALWAYS_LOCAL} DeX/Cast sessions (unless the user explicitly
-     *       locked a different third-party IME), automatically activates
-     *       {@link BridgeProtocol#OPALDESK_IME_PLUGIN_ID}.</li>
-     *   <li><b>Plugin NOT installed ({@code pluginImeInstalled == false})</b>:
+     *   <li><b>Explicit user lock ({@code lockedImeId} non-empty)</b>:
+     *       Honors the user's chosen system IME (e.g. WeType) directly across sessions without
+     *       silently overriding it.</li>
+     *   <li><b>Auto mode ({@code lockedImeId} empty)</b>:
      *       <ul>
-     *         <li>During remote OpalCast sessions with {@code autoBridgeImeOnCast}: activates the
-     *             zero-UI {@link BridgeProtocol#OPALDESK_BRIDGE_IME_ID} pipe so remote PC/Tablet
-     *             receivers get direct UTF-8 commits without phone keyboard popups.</li>
-     *         <li>During local/external DeX sessions: honors any user-selected {@code lockedImeId},
-     *             otherwise returns {@code ""} so the user's native system IME remains untouched.</li>
+     *         <li>Remote OpalCast session ({@code remoteSessionActive && autoBridgeImeOnCast}):
+     *             uses the zero-UI {@link BridgeProtocol#OPALDESK_BRIDGE_IME_ID} pipe so the
+     *             remote receiver's own input method handles typing cleanly.</li>
+     *         <li>Local DeX &amp; wired external display: returns {@code ""} so the phone's native
+     *             system IME works directly untouched.</li>
      *       </ul>
      *   </li>
      * </ul>
@@ -278,39 +261,16 @@ public final class DexImeManager {
             boolean remoteSessionActive,
             int dexImeDisplayMode,
             String lockedImeId,
-            boolean autoBridgeImeOnCast,
-            boolean pluginImeInstalled) {
+            boolean autoBridgeImeOnCast) {
         if (!clientDexSessionActive && !remoteSessionActive) {
             return "";
         }
         String cleanLocked = (lockedImeId != null) ? lockedImeId.trim() : "";
-        if (BridgeProtocol.OPALDESK_IME_PLUGIN_ID.equals(cleanLocked) && !pluginImeInstalled) {
-            cleanLocked = "";
-        }
-
-        if (remoteSessionActive && autoBridgeImeOnCast) {
-            boolean explicitLocalThirdParty = (dexImeDisplayMode == BridgeProtocol.DEX_IME_DISPLAY_ALWAYS_LOCAL)
-                    && !cleanLocked.isEmpty()
-                    && !BridgeProtocol.isManagedOpalImeId(cleanLocked);
-            if (!explicitLocalThirdParty) {
-                if (BridgeProtocol.OPALDESK_IME_PLUGIN_ID.equals(cleanLocked) && pluginImeInstalled) {
-                    return BridgeProtocol.OPALDESK_IME_PLUGIN_ID;
-                }
-                // During remote casting (Mac / Windows / Android tablet receiver), always use the
-                // zero-UI OpalDeskImeService pipe so the receiver's own local IME handles CJK
-                // composition and commits UTF-8 cleanly without double-IME interception on the phone.
-                return BridgeProtocol.OPALDESK_BRIDGE_IME_ID;
-            }
-        }
-
         if (!cleanLocked.isEmpty()) {
             return cleanLocked;
         }
-
-        if (pluginImeInstalled
-                && autoBridgeImeOnCast
-                && dexImeDisplayMode != BridgeProtocol.DEX_IME_DISPLAY_FALLBACK_HOST) {
-            return BridgeProtocol.OPALDESK_IME_PLUGIN_ID;
+        if (remoteSessionActive && autoBridgeImeOnCast) {
+            return BridgeProtocol.OPALDESK_BRIDGE_IME_ID;
         }
         return "";
     }
@@ -339,14 +299,12 @@ public final class DexImeManager {
     }
 
     private void reconcileLockedImeLocked(boolean sessionActive) {
-        boolean pluginInstalled = bridge.isImePluginVerifiedAndInstalled();
         String desiredIme = resolveDesiredImeId(
                 clientDexSessionActive,
                 remoteSessionActive,
                 config.getDexImeDisplayMode(),
                 config.getDexLockedImeId(),
-                config.isAutoBridgeImeOnCast(),
-                pluginInstalled);
+                config.isAutoBridgeImeOnCast());
         if (!sessionActive || desiredIme.isEmpty()) {
             restoreImeOnlyLocked();
             return;
@@ -368,7 +326,6 @@ public final class DexImeManager {
         System.out.println("OPALDESK_IME_LOCK_APPLY target=" + desiredIme
                 + " prev=" + currentIme
                 + " orig=" + backedUpOriginalImeId
-                + " pluginInstalled=" + pluginInstalled
                 + " ok=" + ok);
         if (!ok && backedUpOriginalImeId.equals(currentIme)) {
             // Switch failed while still on original IME — no active override to keep backed up.

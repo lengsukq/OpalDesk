@@ -2,12 +2,18 @@ package io.github.lengsukq.opaldesk
 
 import android.content.Context
 import android.os.IBinder
+import io.github.lengsukq.opaldesk.diagnostics.OpalLogStore
+import io.github.lengsukq.opaldesk.external.ResolutionOutputChannel
+import io.github.lengsukq.opaldesk.external.SlotResolutionAction
+import io.github.lengsukq.opaldesk.external.SlotResolutionEvalInput
+import io.github.lengsukq.opaldesk.external.SlotResolutionPolicy
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
 import io.github.lengsukq.opaldesk.prefs.ProfileConfigStore
 import io.github.lengsukq.opaldesk.prefs.WorkspaceProfileConfig
 import io.github.lengsukq.opaldesk.protocol.BridgeProtocol
 import io.github.lengsukq.opaldesk.protocol.DexImeRuntimeState
 import io.github.lengsukq.opaldesk.protocol.DexImeStateParser
+import kotlin.math.roundToInt
 
 internal fun BridgeClient.setExternalDisplayModeAsyncImpl(
     displayId: Int,
@@ -36,6 +42,14 @@ internal fun BridgeClient.setExternalDisplayModeAsyncImpl(
             false
         }
         if (ok) {
+            if (displayId < 0) {
+                val activeRemoteId = _remoteStatusFlow.value.desktopDisplayId
+                remoteCustomResolutionOverriddenDisplayId =
+                    if ((width > 0 || height > 0 || fps > 0f) && activeRemoteId > 0) activeRemoteId else -1
+            } else if (displayId > 0) {
+                externalNative1To1ActiveDisplayId =
+                    if (scalingMode == BridgeProtocol.ExternalScaling.NATIVE_1TO1) displayId else -1
+            }
             refreshRemoteStatus()
             refreshStatus()
             BridgeService.requestExternalDisplayRescan(0L)
@@ -199,6 +213,155 @@ internal fun BridgeClient.syncProfileToDaemonAsyncImpl(
     }
 }
 
+internal fun BridgeClient.dispatchSlotResolutionAction(
+    targetDisplayId: Int,
+    action: SlotResolutionAction,
+    slotId: Int,
+    reason: String,
+) {
+    when (action) {
+        is SlotResolutionAction.ApplyCustom -> {
+            OpalLogStore.i(
+                "Slots",
+                "Applying Slot ${slotId + 1} custom resolution ${action.spec.width}x${action.spec.height}@${action.spec.fps}Hz " +
+                    "(scaling=${action.scalingMode}) [$reason]",
+            )
+            setExternalDisplayModeAsync(
+                displayId = targetDisplayId,
+                width = action.spec.width,
+                height = action.spec.height,
+                fps = action.spec.fps.toFloat(),
+                scalingMode = action.scalingMode,
+            )
+        }
+        is SlotResolutionAction.ApplyNative1To1 -> {
+            OpalLogStore.i(
+                "Slots",
+                "Applying Slot ${slotId + 1} 1:1 native ${action.nativeWidth}x${action.nativeHeight} [$reason]",
+            )
+            setExternalDisplayModeAsync(
+                displayId = targetDisplayId,
+                width = action.nativeWidth,
+                height = action.nativeHeight,
+                fps = 0f,
+                scalingMode = BridgeProtocol.ExternalScaling.NATIVE_1TO1,
+            )
+        }
+        is SlotResolutionAction.AutoNormalizeNative -> {
+            OpalLogStore.i(
+                "Slots",
+                "Auto-normalizing displayId=$targetDisplayId to native ${action.nativeWidth}x${action.nativeHeight} [$reason]",
+            )
+            setExternalDisplayModeAsync(
+                displayId = targetDisplayId,
+                width = action.nativeWidth,
+                height = action.nativeHeight,
+                fps = 0f,
+                scalingMode = BridgeProtocol.ExternalScaling.SMART_AUTO,
+            )
+        }
+        is SlotResolutionAction.RestoreNative -> {
+            OpalLogStore.i(
+                "Slots",
+                "Restoring native/negotiated resolution for Slot ${slotId + 1} (scaling=${action.scalingMode}) [$reason]",
+            )
+            setExternalDisplayModeAsync(
+                displayId = targetDisplayId,
+                width = 0,
+                height = 0,
+                fps = 0f,
+                scalingMode = action.scalingMode,
+            )
+        }
+        SlotResolutionAction.NoOp -> Unit
+    }
+}
+
+internal fun BridgeClient.applySlotResolutionForCurrentOutputImpl(
+    slot: WorkspaceProfileConfig,
+    ext: BridgeService.ExternalDisplayInfo?,
+    remote: io.github.lengsukq.opaldesk.protocol.RemoteStreamStatus,
+    previousNative1To1Active: Boolean,
+    restoreNativeIfUnset: Boolean,
+    reason: String,
+) {
+    if (!_statusFlow.value.connected) return
+    when {
+        ext != null -> {
+            val action = SlotResolutionPolicy.evaluate(
+                SlotResolutionEvalInput(
+                    channel = ResolutionOutputChannel.EXTERNAL_DISPLAY,
+                    slot = slot,
+                    currentWidth = ext.width,
+                    currentHeight = ext.height,
+                    currentFps = ext.refreshRateHz,
+                    nativeWidth = ext.nativeWidth,
+                    nativeHeight = ext.nativeHeight,
+                    isCustomSizeOverride = ext.isCustomSizeOverride,
+                    previousNative1To1Active = previousNative1To1Active ||
+                        externalNative1To1ActiveDisplayId == ext.displayId,
+                    hasAnisotropyDistortion = ext.hasAnisotropyDistortion,
+                    mirrorCollapsed = ext.logicalMirrorCollapsed,
+                    restoreNativeIfUnset = restoreNativeIfUnset,
+                ),
+            )
+            dispatchSlotResolutionAction(
+                targetDisplayId = ext.displayId,
+                action = action,
+                slotId = slot.id,
+                reason = "${reason}_ext",
+            )
+        }
+        remote.hasActiveDesktopCast -> {
+            val curHz = (remote.fpsX100 / 100f).roundToInt().coerceAtLeast(24)
+            val isOverridden = remoteCustomResolutionOverriddenDisplayId > 0 &&
+                remoteCustomResolutionOverriddenDisplayId == remote.desktopDisplayId
+            val action = SlotResolutionPolicy.evaluate(
+                SlotResolutionEvalInput(
+                    channel = ResolutionOutputChannel.REMOTE_CAST,
+                    slot = slot,
+                    currentWidth = remote.width,
+                    currentHeight = remote.height,
+                    currentFps = curHz,
+                    isCustomSizeOverride = isOverridden,
+                    restoreNativeIfUnset = restoreNativeIfUnset,
+                ),
+            )
+            dispatchSlotResolutionAction(
+                targetDisplayId = -1,
+                action = action,
+                slotId = slot.id,
+                reason = "${reason}_cast",
+            )
+        }
+    }
+}
+
+internal fun BridgeClient.switchProfileSlotAndApplyDisplayAsyncImpl(
+    ctx: Context?,
+    slotId: Int,
+    onDone: ((WorkspaceProfileConfig) -> Unit)?,
+) {
+    bindAppContext(ctx)
+    val previousSlot = ProfileConfigStore.workingConfig
+    val loaded = ProfileConfigStore.loadSlot(ctx, slotId)
+    val ext = BridgeService.externalDisplayFlow.value
+    val remote = _remoteStatusFlow.value
+
+    applySlotResolutionForCurrentOutputImpl(
+        slot = loaded,
+        ext = ext,
+        remote = remote,
+        previousNative1To1Active = previousSlot.externalNative1To1,
+        restoreNativeIfUnset = true,
+        reason = "manual_switch",
+    )
+
+    syncProfileToDaemonAsyncImpl(loaded) {
+        onDone?.invoke(loaded)
+    }
+}
+
 internal fun BridgeClient.syncProfileToDaemonSync(
     svc: IBinder,
     profile: WorkspaceProfileConfig,
@@ -310,6 +473,7 @@ internal fun BridgeClient.setMouseTargetAsyncImpl(
             0
         }
         refreshStatus()
+        refreshDexImeState()
         if (onDone != null) mainHandler.post { onDone(bound) }
     }
 }
@@ -332,6 +496,7 @@ internal fun BridgeClient.setLocalDesktopMousePinAsyncImpl(pinned: Boolean) {
                 d.writeInt(-1)
             },
         ) { it.readInt() }
+        refreshDexImeState()
     }
 }
 
@@ -349,6 +514,7 @@ internal fun BridgeClient.releaseExternalMouseRoutingAsyncImpl() {
             },
         ) { it.readInt() }
         refreshStatus()
+        refreshDexImeState()
     }
 }
 

@@ -11,6 +11,7 @@ import io.github.lengsukq.opaldesk.daemon.DisplayGeometryUtil;
 import io.github.lengsukq.opaldesk.daemon.compositor.CompositorEngine;
 import io.github.lengsukq.opaldesk.daemon.compositor.WindowSession;
 import io.github.lengsukq.opaldesk.daemon.input.ExternalMouseRouter;
+import io.github.lengsukq.opaldesk.daemon.input.ImeDisplayPolicyResolver;
 import io.github.lengsukq.opaldesk.daemon.input.MouseRoutingPolicy;
 import io.github.lengsukq.opaldesk.daemon.input.PerDisplayInputRouter;
 import io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol;
@@ -33,7 +34,9 @@ import java.util.function.IntSupplier;
  */
 final class OpalCastStandaloneSessionHandler {
     interface SessionCallbacks {
-        void onDesktopSessionAssigned(int sessionId);
+        boolean isSessionStillAlive(int sessionId);
+        boolean commitSessionIfAlive(int sessionId, OpalCastCompositorBridge.ActiveRemoteSession session);
+        void onSyncRemoteImeImmediate();
         void onRegisterMirrorListener();
         void onUnregisterMirrorListener();
         void onRefreshHostTopApp();
@@ -107,11 +110,11 @@ final class OpalCastStandaloneSessionHandler {
         };
     }
 
-    void releaseSessionVirtualDisplayLocked(OpalCastCompositorBridge.ActiveRemoteSession s, boolean removeTasks) {
-        if (s.vd == null) return;
-        int oldId = s.displayId;
-        if (removeTasks && oldId > 0) {
-            List<Integer> allTids = displayDriver.findAllTaskIdsOnDisplay(oldId);
+    void releaseVirtualDisplayResources(
+            VirtualDisplay vd, int oldDisplayId, boolean standalone, String appPackage, boolean removeTasks) {
+        if (vd == null) return;
+        if (removeTasks && oldDisplayId > 0) {
+            List<Integer> allTids = displayDriver.findAllTaskIdsOnDisplay(oldDisplayId);
             if (allTids != null && !allTids.isEmpty()) {
                 for (Integer tid : allTids) {
                     if (tid != null && tid > 0) {
@@ -119,45 +122,60 @@ final class OpalCastStandaloneSessionHandler {
                     }
                 }
             } else {
-                String expectedPkg = s.standalone ? s.appPackage : BridgeBuildConfig.HELPER_PACKAGE;
-                int topTid = displayDriver.findTopTaskIdOnDisplay(oldId, expectedPkg);
+                String expectedPkg = standalone ? appPackage : BridgeBuildConfig.HELPER_PACKAGE;
+                int topTid = displayDriver.findTopTaskIdOnDisplay(oldDisplayId, expectedPkg);
                 if (topTid > 0) {
                     displayDriver.removeTask(topTid);
                 }
             }
         }
-        try { s.vd.setSurface(null); } catch (RuntimeException ignored) {}
-        try { s.vd.release(); } catch (RuntimeException ignored) {}
-        s.vd = null;
-        s.displayId = -1;
-        s.vdUniqueId = "";
-        if (oldId > 0) {
-            inputRouter.releaseDisplayResources(oldId);
+        try { vd.setSurface(null); } catch (RuntimeException ignored) {}
+        try { vd.release(); } catch (RuntimeException ignored) {}
+        if (oldDisplayId > 0) {
+            inputRouter.releaseDisplayResources(oldDisplayId);
         }
     }
 
-    void bindVirtualDisplayMetadataLocked(OpalCastCompositorBridge.ActiveRemoteSession s, VirtualDisplay vd) {
+    void detachAndReleaseSessionVirtualDisplay(OpalCastCompositorBridge.ActiveRemoteSession s, boolean removeTasks) {
+        VirtualDisplay oldVd;
+        int oldId;
+        synchronized (s.lock) {
+            oldVd = s.vd;
+            oldId = s.displayId;
+            s.vd = null;
+            s.displayId = -1;
+            s.vdUniqueId = "";
+        }
+        releaseVirtualDisplayResources(oldVd, oldId, s.standalone, s.appPackage, removeTasks);
+    }
+
+    void bindVirtualDisplayMetadata(OpalCastCompositorBridge.ActiveRemoteSession s, VirtualDisplay vd) {
         Display disp = vd.getDisplay();
-        s.vd = vd;
-        s.displayId = disp.getDisplayId();
+        int dispId = disp.getDisplayId();
         String uid = VirtualDisplayFactory.getUniqueId(disp);
         if (uid == null || uid.isEmpty()) {
-            uid = services.getDisplayUniqueId(s.displayId);
+            uid = services.getDisplayUniqueId(dispId);
         }
-        s.vdUniqueId = uid != null ? uid : "";
+        synchronized (s.lock) {
+            s.vd = vd;
+            s.displayId = dispId;
+            s.vdUniqueId = uid != null ? uid : "";
+        }
     }
 
-    void populatePrimaryMirrorStateLocked(OpalCastCompositorBridge.ActiveRemoteSession s, int[] d0State) {
+    void populatePrimaryMirrorState(OpalCastCompositorBridge.ActiveRemoteSession s, int[] d0State) {
         int d0W = (d0State != null && d0State.length >= 4 && d0State[0] > 0) ? d0State[0] : 1080;
         int d0H = (d0State != null && d0State.length >= 4 && d0State[1] > 0) ? d0State[1] : 1920;
         int d0Dpi = (d0State != null && d0State.length >= 4 && d0State[2] > 0) ? d0State[2] : 420;
         int d0Rot = (d0State != null && d0State.length >= 4) ? DisplayGeometryUtil.normalizeRotation(d0State[3]) : 0;
-        s.mirrorSourceWidth = d0W;
-        s.mirrorSourceHeight = d0H;
-        s.mirrorSourceDpi = d0Dpi;
-        s.mirrorRotation = d0Rot;
         String d0Uid = services.getDisplayUniqueId(Display.DEFAULT_DISPLAY);
-        s.mirrorTargetUniqueId = (d0Uid != null) ? d0Uid : "";
+        synchronized (s.lock) {
+            s.mirrorSourceWidth = d0W;
+            s.mirrorSourceHeight = d0H;
+            s.mirrorSourceDpi = d0Dpi;
+            s.mirrorRotation = d0Rot;
+            s.mirrorTargetUniqueId = (d0Uid != null) ? d0Uid : "";
+        }
     }
 
     void launchRemoteDesktopHost(int displayId) {
@@ -183,6 +201,9 @@ final class OpalCastStandaloneSessionHandler {
     }
 
     void setupSession(int sessionId, int sinkType, OpalCastProtocol.HelloMsg hello) {
+        if (!callbacks.isSessionStillAlive(sessionId)) {
+            return;
+        }
         if (hello != null && hello.isAppCatalog()) {
             System.out.println("OPALDESK_REMOTE_CATALOG_SESSION_READY sid=" + sessionId);
             return;
@@ -195,98 +216,130 @@ final class OpalCastStandaloneSessionHandler {
         OpalCastCompositorBridge.ActiveRemoteSession s = new OpalCastCompositorBridge.ActiveRemoteSession(
                 sessionId, sinkType, standalone, false,
                 hello.appPackage, hello.appActivity, hello.appUserId, hello.clientPlatform);
-        synchronized (s.lock) {
-            configureInitialGeometryLocked(s, standalone, hello);
-            RemoteStreamSink sink = createAndStartSinkLocked(s, sessionId, sinkType);
-            if (sink == null) return;
 
-            VirtualDisplay vd = createSessionVirtualDisplayLocked(s, sessionId, standalone, sink);
-            if (vd == null || vd.getDisplay() == null) {
-                sink.stop();
-                server.disconnectSession(sessionId, "virtual_display_failed");
-                return;
-            }
-            bindVirtualDisplayMetadataLocked(s, vd);
-            if (!s.isMirror()) {
-                int remoteImePolicy = MouseRoutingPolicy.resolveRemoteOuterDisplayImePolicy(
-                        config.getDexImeDisplayMode(), config.isMuteHostImeOnCast(),
-                        s.vdTrusted, bridgeImeActiveSupplier.getAsBoolean());
-                services.configureVirtualDisplayWindowing(s.displayId, remoteImePolicy);
-            }
+        // Configure geometry, encoder sink, and VirtualDisplay completely outside s.lock so a
+        // concurrent disconnect on the socket reader thread never blocks behind MediaCodec/Binder IPC.
+        configureInitialGeometry(s, standalone, hello);
+        if (!callbacks.isSessionStillAlive(sessionId)) return;
 
-            s.clipboard = createSessionClipboard(sessionId, s, standalone);
-            s.fileReceiver = new FileTransferReceiver((transferId, status, pathOrError) ->
-                    server.sendFileTransferAck(sessionId, transferId, status, pathOrError));
-            s.audioRequested = hello.audioEnabled;
-            sessions.put(sessionId, s);
-
-            if (!standalone) {
-                callbacks.onDesktopSessionAssigned(sessionId);
-                if (s.isMirror()) {
-                    if (mouseRouter != null) mouseRouter.releaseToLocal();
-                    callbacks.onRegisterMirrorListener();
-                } else {
-                    launchRemoteDesktopHost(s.displayId);
-                    if (mouseRouter != null) {
-                        mouseRouter.setMouseTarget(config.getMouseTargetMode(), s.displayId);
-                    }
-                }
-            } else if (!s.appPackage.isEmpty()) {
-                config.recordAppLaunch(s.appPackage);
-                displayDriver.launchOrMoveFullscreenApp(
-                        s.appPackage, s.appActivity, s.appUserId, s.displayId, -1);
-                callbacks.onCompositorWindowsChanged();
-            }
-            mediaDevices.reconcileAudioOwner();
-            s.clipboard.onSessionStarted();
-            if (!standalone) {
-                callbacks.onRefreshHostTopApp();
-            }
-            callbacks.onPushDeviceState(s);
-            if (!standalone && hello.companionEvents) {
-                callbacks.onPushCompanionSnapshots(sessionId, true);
-            }
-            callbacks.onRemoteStateChanged();
-            System.out.println("OPALDESK_REMOTE_SESSION_READY sid=" + sessionId
-                    + " role=" + (standalone ? "standalone" : (s.isMirror() ? "mirror" : "desktop"))
-                    + " displayId=" + s.displayId + " " + s.width + "x" + s.height + "@" + s.fps
-                    + " vdUid=" + s.vdUniqueId);
+        RemoteStreamSink sink = createAndStartSink(s, sessionId, sinkType);
+        if (sink == null) return;
+        if (!callbacks.isSessionStillAlive(sessionId)) {
+            try { sink.stop(); } catch (RuntimeException ignored) {}
+            return;
         }
+
+        VirtualDisplay vd = createSessionVirtualDisplay(s, sessionId, standalone, sink);
+        if (vd == null || vd.getDisplay() == null) {
+            try { sink.stop(); } catch (RuntimeException ignored) {}
+            server.disconnectSession(sessionId, "virtual_display_failed");
+            return;
+        }
+        bindVirtualDisplayMetadata(s, vd);
+        s.clipboard = createSessionClipboard(sessionId, s, standalone);
+        s.fileReceiver = new FileTransferReceiver((transferId, status, pathOrError) ->
+                server.sendFileTransferAck(sessionId, transferId, status, pathOrError));
+        s.audioRequested = hello.audioEnabled;
+
+        if (!callbacks.commitSessionIfAlive(sessionId, s)) {
+            System.out.println("OPALDESK_REMOTE_SESSION_SETUP_ABORTED_DISCONNECTED sid=" + sessionId);
+            closeSessionResources(s);
+            return;
+        }
+
+        // Sync remote IME BEFORE applying display windowing & launching the hosted Activity so
+        // bridgeImeActive is already authoritative on frame 1 (no stale initial FALLBACK policy).
+        callbacks.onSyncRemoteImeImmediate();
+        if (s.closed) return;
+
+        if (!s.isMirror()) {
+            int remoteImePolicy = ImeDisplayPolicyResolver.resolveRemoteOuterDisplayImePolicy(
+                    config.getDexImeDisplayMode(), config.isMuteHostImeOnCast(),
+                    s.vdTrusted, bridgeImeActiveSupplier.getAsBoolean(),
+                    ImeDisplayPolicyResolver.hasLockedSystemIme(config));
+            services.configureVirtualDisplayWindowing(s.displayId, remoteImePolicy);
+        }
+        if (s.closed) return;
+
+        if (!standalone) {
+            if (s.isMirror()) {
+                if (mouseRouter != null) mouseRouter.releaseToLocal();
+                callbacks.onRegisterMirrorListener();
+            } else {
+                launchRemoteDesktopHost(s.displayId);
+                if (!s.closed && mouseRouter != null) {
+                    mouseRouter.setMouseTarget(config.getMouseTargetMode(), s.displayId);
+                }
+            }
+        } else if (!s.appPackage.isEmpty()) {
+            config.recordAppLaunch(s.appPackage);
+            displayDriver.launchOrMoveFullscreenApp(
+                    s.appPackage, s.appActivity, s.appUserId, s.displayId, -1);
+            callbacks.onCompositorWindowsChanged();
+        }
+        if (s.closed) return;
+
+        mediaDevices.reconcileAudioOwner();
+        if (s.closed) return;
+
+        ClipboardSyncService clip = s.clipboard;
+        if (clip != null) {
+            clip.onSessionStarted();
+        }
+        if (!standalone) {
+            callbacks.onRefreshHostTopApp();
+        }
+        if (s.closed) return;
+
+        callbacks.onPushDeviceState(s);
+        if (!standalone && hello.companionEvents) {
+            callbacks.onPushCompanionSnapshots(sessionId, true);
+        }
+        callbacks.onRemoteStateChanged();
+        System.out.println("OPALDESK_REMOTE_SESSION_READY sid=" + sessionId
+                + " role=" + (standalone ? "standalone" : (s.isMirror() ? "mirror" : "desktop"))
+                + " displayId=" + s.displayId + " " + s.width + "x" + s.height + "@" + s.fps
+                + " vdUid=" + s.vdUniqueId);
     }
 
     private void setupCompanionSession(int sessionId, int sinkType, OpalCastProtocol.HelloMsg hello) {
         OpalCastCompositorBridge.ActiveRemoteSession comp = new OpalCastCompositorBridge.ActiveRemoteSession(
                 sessionId, sinkType, false, true, "", "", 0, hello.clientPlatform);
-        synchronized (comp.lock) {
-            comp.width = 0;
-            comp.height = 0;
-            comp.dpi = 0;
-            comp.fps = 0f;
-            comp.bitrateKbps = 0;
-            comp.audioRequested = false;
-            comp.clipboard = new ClipboardSyncService(new ClipboardSyncService.ClipboardHost() {
-                @Override public void sendClipboardPush(long seq, String text) {
-                    server.sendClipboardPush(sessionId, seq, text);
-                }
-                @Override public void sendClipboardImagePush(long seq, byte[] pngData) {
-                    server.sendClipboardImagePush(sessionId, seq, pngData);
-                }
-                @Override public void triggerPasteKey() {
-                }
-            }, null, true);
-            comp.fileReceiver = new FileTransferReceiver((transferId, status, pathOrError) ->
-                    server.sendFileTransferAck(sessionId, transferId, status, pathOrError));
-            sessions.put(sessionId, comp);
-            comp.clipboard.onSessionStarted();
-            callbacks.onRefreshHostTopApp();
-            callbacks.onPushDeviceState(comp);
-            callbacks.onPushCompanionSnapshots(sessionId, true);
-            System.out.println("OPALDESK_REMOTE_COMPANION_SESSION_READY sid=" + sessionId
-                    + " sinkType=" + sinkType);
+        comp.width = 0;
+        comp.height = 0;
+        comp.dpi = 0;
+        comp.fps = 0f;
+        comp.bitrateKbps = 0;
+        comp.audioRequested = false;
+        comp.clipboard = new ClipboardSyncService(new ClipboardSyncService.ClipboardHost() {
+            @Override public void sendClipboardPush(long seq, String text) {
+                server.sendClipboardPush(sessionId, seq, text);
+            }
+            @Override public void sendClipboardImagePush(long seq, byte[] pngData) {
+                server.sendClipboardImagePush(sessionId, seq, pngData);
+            }
+            @Override public void triggerPasteKey() {
+            }
+        }, null, true);
+        comp.fileReceiver = new FileTransferReceiver((transferId, status, pathOrError) ->
+                server.sendFileTransferAck(sessionId, transferId, status, pathOrError));
+        if (!callbacks.commitSessionIfAlive(sessionId, comp)) {
+            closeSessionResources(comp);
+            return;
         }
+        ClipboardSyncService clip = comp.clipboard;
+        if (clip != null && !comp.closed) {
+            clip.onSessionStarted();
+        }
+        if (comp.closed) return;
+        callbacks.onRefreshHostTopApp();
+        callbacks.onPushDeviceState(comp);
+        callbacks.onPushCompanionSnapshots(sessionId, true);
+        System.out.println("OPALDESK_REMOTE_COMPANION_SESSION_READY sid=" + sessionId
+                + " sinkType=" + sinkType);
     }
 
-    private void configureInitialGeometryLocked(
+    private void configureInitialGeometry(
             OpalCastCompositorBridge.ActiveRemoteSession s,
             boolean standalone,
             OpalCastProtocol.HelloMsg hello) {
@@ -308,7 +361,7 @@ final class OpalCastStandaloneSessionHandler {
             boolean wantMirror = (hello.displayMode == OpalCastProtocol.DISPLAY_MODE_MIRROR);
             if (wantMirror) {
                 int[] d0 = services.getPrimaryDisplayState();
-                populatePrimaryMirrorStateLocked(s, d0);
+                populatePrimaryMirrorState(s, d0);
                 int[] mSpec = DisplayGeometryUtil.computeMirrorStreamSpec(
                         s.mirrorSourceWidth, s.mirrorSourceHeight, s.mirrorSourceDpi,
                         Math.max(s.dexWidth, s.dexHeight), 8);
@@ -334,7 +387,7 @@ final class OpalCastStandaloneSessionHandler {
                 reqBitrate, s.width, s.height, s.fps, s.codecPref, s.sinkType);
     }
 
-    private RemoteStreamSink createAndStartSinkLocked(
+    private RemoteStreamSink createAndStartSink(
             OpalCastCompositorBridge.ActiveRemoteSession s, int sessionId, int sinkType) {
         RemoteStreamSink sink = new RemoteStreamSink(sinkType, new RemoteStreamSink.FrameListener() {
             @Override public void onVideoConfig(OpalCastProtocol.VideoConfig cfg, long tsUs) {
@@ -383,7 +436,7 @@ final class OpalCastStandaloneSessionHandler {
         return sink;
     }
 
-    private VirtualDisplay createSessionVirtualDisplayLocked(
+    private VirtualDisplay createSessionVirtualDisplay(
             OpalCastCompositorBridge.ActiveRemoteSession s,
             int sessionId,
             boolean standalone,
@@ -419,19 +472,15 @@ final class OpalCastStandaloneSessionHandler {
             }
         }
         if (!s.isMirror()) {
+            // Standalone VirtualDisplays always live on standard DisplayManager (never on the
+            // temporary camera VirtualDevice) so toggling/closing remote camera never destroys them.
             String vdName = standalone
                     ? ("OpalDesk-App-" + UserProfileAppPolicy.formatAppKey(s.appPackage, s.appUserId))
                     : "OpalDesk-Remote";
             int[] candidates = standalone ? standaloneVdCandidates() : desktopVdCandidates();
             int[] chosenFlags = new int[1];
-            if (standalone) {
-                vd = mediaDevices.tryCreateStandaloneCameraVirtualDisplay(
-                        vdName, s.width, s.height, s.dpi, candidates, codecSurf, chosenFlags);
-            }
-            if (vd == null) {
-                vd = VirtualDisplayFactory.createWithFlagFallback(
-                        services.displayManager, vdName, s.width, s.height, s.dpi, candidates, 0f, codecSurf, chosenFlags);
-            }
+            vd = VirtualDisplayFactory.createWithFlagFallback(
+                    services.displayManager, vdName, s.width, s.height, s.dpi, candidates, 0f, codecSurf, chosenFlags);
             s.vdTrusted = (chosenFlags[0] & BridgeProtocol.VD_FLAG_TRUSTED) != 0;
         }
         return vd;
@@ -469,26 +518,42 @@ final class OpalCastStandaloneSessionHandler {
     }
 
     void closeSessionResources(OpalCastCompositorBridge.ActiveRemoteSession s) {
+        if (s == null) return;
+        ClipboardSyncService clip;
+        FileTransferReceiver fr;
+        VirtualDisplay oldVd;
+        int oldDisplayId;
+        RemoteStreamSink oldSink;
+        boolean wasMirror;
         synchronized (s.lock) {
             if (s.closed) return;
             s.closed = true;
-            int deskSid = desktopSessionIdSupplier.getAsInt();
-            if (!s.standalone && !s.companion && (deskSid == s.sessionId || deskSid < 0)) {
-                callbacks.onUnregisterMirrorListener();
-            }
-            if (s.clipboard != null) {
-                try { s.clipboard.onSessionEnded(); } catch (RuntimeException ignored) {}
-                s.clipboard = null;
-            }
-            if (s.fileReceiver != null) {
-                try { s.fileReceiver.abortAllTransfers(); } catch (RuntimeException ignored) {}
-                s.fileReceiver = null;
-            }
-            releaseSessionVirtualDisplayLocked(s, !s.isMirror());
-            if (s.sink != null) {
-                try { s.sink.stop(); } catch (RuntimeException ignored) {}
-                s.sink = null;
-            }
+            clip = s.clipboard;
+            s.clipboard = null;
+            fr = s.fileReceiver;
+            s.fileReceiver = null;
+            oldVd = s.vd;
+            oldDisplayId = s.displayId;
+            s.vd = null;
+            s.displayId = -1;
+            s.vdUniqueId = "";
+            oldSink = s.sink;
+            s.sink = null;
+            wasMirror = s.isMirror();
+        }
+        int deskSid = desktopSessionIdSupplier.getAsInt();
+        if (!s.standalone && !s.companion && (deskSid == s.sessionId || deskSid < 0)) {
+            callbacks.onUnregisterMirrorListener();
+        }
+        if (clip != null) {
+            try { clip.onSessionEnded(); } catch (RuntimeException ignored) {}
+        }
+        if (fr != null) {
+            try { fr.abortAllTransfers(); } catch (RuntimeException ignored) {}
+        }
+        releaseVirtualDisplayResources(oldVd, oldDisplayId, s.standalone, s.appPackage, !wasMirror);
+        if (oldSink != null) {
+            try { oldSink.stop(); } catch (RuntimeException ignored) {}
         }
     }
 }

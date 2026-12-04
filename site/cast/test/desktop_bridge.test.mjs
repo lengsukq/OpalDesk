@@ -319,3 +319,52 @@ test('clampCustomBitrateMbps enforces 4-100 Mbps safe bounds and auto adaptive A
   assert.equal(secondHealthy.changed, true);
   assert.ok(secondHealthy.nextKbps > 16000 && secondHealthy.nextKbps <= 60000);
 });
+
+test('desktop bridge uses raw Uint8Array IPC with percent-encoded headers and skipDiscovery option', async () => {
+  const calls = [];
+  const fakeWin = {
+    __TAURI__: {
+      core: {
+        async invoke(cmd, args, options) {
+          calls.push({ cmd, args, options });
+          if (cmd === 'desktop_runtime_info') {
+            return { clientId: 'win-test', adb: { available: false }, prefs: {} };
+          }
+          if (cmd === 'list_trusted_devices') return [];
+          if (cmd === 'save_binary_file') return { savedPath: 'C:\\Desktop\\shot.png', bytesWritten: args.byteLength };
+          if (cmd === 'write_file_download_chunk') return args.byteLength;
+          if (cmd === 'write_clipboard_png' || cmd === 'write_clipboard_text') return true;
+          return null;
+        },
+      },
+    },
+  };
+
+  const bridge = new OpalDesktopBridge(fakeWin);
+  await bridge.initialize({ skipDiscovery: true });
+  assert.equal(calls.some((c) => c.cmd === 'list_mdns_devices'), false);
+
+  const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const saved = await bridge.saveBinaryFile({ fileName: '微信 截图.png', bytes, targetDir: 'desktop' });
+  assert.equal(saved.bytesWritten, 8);
+  const saveCall = calls.find((c) => c.cmd === 'save_binary_file');
+  assert.ok(saveCall.args instanceof Uint8Array);
+  assert.equal(saveCall.options.headers['x-opal-file-name'], encodeURIComponent('微信 截图.png'));
+  assert.equal(saveCall.options.headers['x-opal-target-dir'], 'desktop');
+
+  await bridge.writeFileDownloadChunk({ sessionId: 'dl-9', bytes });
+  const chunkCall = calls.find((c) => c.cmd === 'write_file_download_chunk');
+  assert.ok(chunkCall.args instanceof Uint8Array);
+  assert.equal(chunkCall.options.headers['x-opal-session-id'], 'dl-9');
+
+  assert.equal(await bridge.writeClipboardText('hello'), true);
+  assert.equal(await bridge.writeClipboardImagePng(bytes), true);
+  const pngCall = calls.find((c) => c.cmd === 'write_clipboard_png');
+  assert.ok(pngCall.args instanceof Uint8Array);
+
+  await bridge.setCurrentWindowFullscreen(true);
+  await bridge.getCurrentWindowFullscreen();
+  const fsCall = calls.find((c) => c.cmd === 'set_current_window_fullscreen');
+  assert.deepEqual(fsCall?.args, { fullscreen: true });
+  assert.equal(calls.some((c) => c.cmd === 'get_current_window_fullscreen'), true);
+});

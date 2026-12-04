@@ -2,7 +2,6 @@ package io.github.lengsukq.opaldesk.compositor
 
 import android.content.Context
 import android.media.AudioManager
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -31,11 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -44,53 +40,109 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.lengsukq.opaldesk.R
-import io.github.lengsukq.opaldesk.ui.LocalOpalColors
+import io.github.lengsukq.opaldesk.prefs.DockCustomizationConfig
+import io.github.lengsukq.opaldesk.prefs.DockGlassStyle
+import io.github.lengsukq.opaldesk.prefs.DockPosition
+import io.github.lengsukq.opaldesk.prefs.DockSizePreset
+import io.github.lengsukq.opaldesk.protocol.BridgeProtocol
+import io.github.lengsukq.opaldesk.protocol.WindowTilingLayout
+import io.github.lengsukq.opaldesk.settings.DexSettingsCategory
 import io.github.lengsukq.opaldesk.ui.OpalButton
 import io.github.lengsukq.opaldesk.ui.OpalGlassSlider
 import io.github.lengsukq.opaldesk.ui.OpalPalette
+import io.github.lengsukq.opaldesk.ui.OpalSegmentedRow
 import io.github.lengsukq.opaldesk.ui.OpalText
 import io.github.lengsukq.opaldesk.ui.liquidGlassSurface
-import java.util.Locale
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
+import kotlinx.coroutines.delay
+
+/** Pure JVM-testable mapping from Control Center tab index (0..3) to DeX Settings deep-link category. */
+fun resolveDexSettingsCategoryForControlTab(tabIndex: Int): DexSettingsCategory = when (tabIndex) {
+    1 -> DexSettingsCategory.WINDOWS
+    2 -> DexSettingsCategory.DISPLAY_CAST
+    3 -> DexSettingsCategory.DOCK
+    else -> DexSettingsCategory.APPEARANCE
+}
 
 /**
- * Streamlined High-Frequency Liquid Glass Control Center Popover:
- * - Top status & battery header + prominent "DeX Settings ↗" glass pill
- * - High-frequency quick tiles (host blackout, trackpad, mute, force phone speaker, widgets, edit)
- * - Volume & brightness sliders
- * Deep configuration lives in the dedicated DeX Settings app.
+ * 4-Tab Workstation Liquid Glass Control Center Popover (`Quick` | `Windows` | `Display` | `Desktop`):
+ * - Compact status header + `?` guide shortcut
+ * - Top segmented tab bar directly beneath header (zero wasted vertical space)
+ * - Context-aware `DeX Settings` | `Console` | `Exit DeX` footer
  */
 @Composable
 fun MacControlCenterPopover(
     tray: SystemTrayInfo,
     totalWindows: Int,
+    focusedWindowId: Int = -1,
+    canvasW: Int = 1920,
+    canvasH: Int = 1200,
     displaySummary: String,
     inputBackendLabel: String,
+    targetFps: Int,
+    actualRefreshHz: Int = 60,
+    maxSupportedRefreshHz: Int = 60,
+    windowSupersampleMode: Int = BridgeProtocol.WindowSupersample.COMPAT,
+    isRemoteCast: Boolean = false,
+    externalUiScale: Float,
+    themeMode: Int,
+    wallpaperPreset: Int,
+    mouseTargetMode: Int,
     isExternalMonitor: Boolean,
     hostScreenOff: Boolean,
+    autoBlackoutOnCast: Boolean = false,
+    rootEnhanced: Boolean = false,
     showHostScreenToggle: Boolean,
+    showRemoteMediaSection: Boolean = false,
     showPhoneTrackpadSection: Boolean = false,
     phoneTrackpadVisible: Boolean = false,
+    showAutoTrackpadSwitch: Boolean = false,
+    autoShowPhoneTrackpad: Boolean = true,
+    topBarVisible: Boolean = false,
+    dockVisible: Boolean = true,
+    dockCustom: DockCustomizationConfig = DockCustomizationConfig(),
     isWidgetEditMode: Boolean = false,
-    maxHeight: Dp = 520.dp,
-    onOpenDexSettings: () -> Unit = {},
+    dexImeDisplayMode: Int = BridgeProtocol.DexImeDisplayMode.AUTO,
+    maxHeight: Dp = 580.dp,
+    initialTab: Int = 0,
+    onToggleTopBarVisible: (Boolean) -> Unit = {},
+    onToggleDockVisible: (Boolean) -> Unit = {},
+    onSelectDockPosition: (DockPosition) -> Unit = {},
+    onToggleDockOrbMode: (Boolean) -> Unit = {},
+    onToggleDockAutoHide: (Boolean) -> Unit = {},
+    onSelectDockSizePreset: (DockSizePreset) -> Unit = {},
+    onSelectDockGlassStyle: (DockGlassStyle) -> Unit = {},
+    onResetDockStyle: () -> Unit = {},
+    onOpenSystemSettings: ((String) -> Unit)? = null,
     onTogglePhoneTrackpad: () -> Unit = {},
+    onToggleAutoPhoneTrackpad: (Boolean) -> Unit = {},
+    onSelectTargetFps: (Int) -> Unit = {},
+    onSelectWindowSupersample: (Int) -> Unit = {},
+    onSelectUiScale: (Float) -> Unit = {},
     onToggleHostScreenPower: (Boolean) -> Unit,
+    onToggleAutoBlackout: (Boolean) -> Unit = {},
+    onSelectThemeMode: (Int) -> Unit = {},
+    onSelectWallpaper: (Int) -> Unit = {},
+    onPickCustomWallpaper: () -> Unit = {},
+    onSelectMouseTarget: (Int) -> Unit = {},
+    onOpenDpiSettings: () -> Unit = {},
+    onOpenResolutionSettings: (() -> Unit)? = null,
+    onToggleExternalImeSync: (Boolean) -> Unit = {},
+    onOpenImeSettings: () -> Unit = {},
+    onOpenKeyboardShortcuts: () -> Unit = {},
+    onOpenExpose: () -> Unit = {},
+    onApplyTilingLayout: (WindowTilingLayout) -> Unit = {},
+    onMinimizeAll: () -> Unit = {},
+    onCloseAll: () -> Unit = {},
     onOpenWidgetStore: () -> Unit = {},
     onToggleWidgetEditMode: () -> Unit = {},
+    onOpenFeatureGuide: () -> Unit = {},
+    onOpenDexSettings: (DexSettingsCategory) -> Unit = {},
+    onDismissPopover: () -> Unit = {},
     onOpenConsole: () -> Unit,
     onExitDesktop: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val ctx = LocalContext.current
-    val isZh = remember(ctx) {
-        val lang = runCatching {
-            ctx.resources.configuration.locales.takeIf { !it.isEmpty }?.get(0)?.language
-        }.getOrNull() ?: Locale.getDefault().language
-        lang.equals("zh", ignoreCase = true)
-    }
     val audioMgr = remember(ctx) { ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
     val maxVolume = remember(audioMgr) {
         (try { audioMgr?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) } catch (_: Throwable) { null } ?: 15).coerceAtLeast(1)
@@ -105,6 +157,9 @@ fun MacControlCenterPopover(
     var screenBrightness by remember(ctx) { mutableStateOf(ControlCenterActions.readInitialBrightness(ctx)) }
     var brightnessAuto by remember(ctx) { mutableStateOf(ControlCenterActions.isBrightnessAutomatic(ctx)) }
     var orientationMode by remember(ctx) { mutableIntStateOf(ControlCenterActions.readOrientationMode(ctx)) }
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 3)) }
+    var showMoreTiling by remember { mutableStateOf(false) }
+    var showRemoteAdvanced by remember { mutableStateOf(false) }
 
     fun applyMediaVolume(target: Int) {
         val clamped = target.coerceIn(0, maxVolume)
@@ -116,20 +171,24 @@ fun MacControlCenterPopover(
         }
     }
 
-    androidx.compose.runtime.LaunchedEffect(audioMgr) {
+    LaunchedEffect(audioMgr) {
         while (true) {
-            kotlinx.coroutines.delay(750L)
+            delay(750L)
             val latest = runCatching { audioMgr?.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrNull()
-            if (latest != null && latest != mediaVolume) { mediaVolume = latest.coerceIn(0, maxVolume); if (mediaVolume > 0) lastNonZeroVolume = mediaVolume }
+            if (latest != null && latest != mediaVolume) {
+                mediaVolume = latest.coerceIn(0, maxVolume)
+                if (mediaVolume > 0) lastNonZeroVolume = mediaVolume
+            }
         }
     }
+
     val shape = RoundedCornerShape(22.dp)
     val infoCardShape = RoundedCornerShape(14.dp)
     Column(
         modifier = modifier
-            .widthIn(max = 340.dp)
+            .widthIn(max = 360.dp)
             .fillMaxWidth()
-            .heightIn(max = maxHeight.coerceAtMost(520.dp))
+            .heightIn(max = maxHeight.coerceAtMost(580.dp))
             .liquidGlassSurface(
                 shape = shape,
                 fill = OpalPalette.LiquidPopoverFill,
@@ -139,10 +198,11 @@ fun MacControlCenterPopover(
             .pointerInput(Unit) { detectTapGestures {} }
             .padding(12.dp),
     ) {
+        // Header: Title + Live Window Pill + Status Summary + Compact Guide Trigger
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 4.dp, vertical = 2.dp),
+                .padding(horizontal = 3.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -178,23 +238,52 @@ fun MacControlCenterPopover(
                     )
                 }
             }
-            val batLabel = if (tray.charging) "⚡${tray.batteryPct}%" else "${tray.batteryPct}%"
-            val summaryText = if (displaySummary.isNotBlank()) "$displaySummary · $batLabel" else "$inputBackendLabel · $batLabel"
-            OpalText(
-                text = summaryText,
-                fontSize = 10.5.sp,
-                color = OpalPalette.TextSecondary,
-                maxLines = 1,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val batLabel = if (tray.charging) "⚡${tray.batteryPct}%" else "${tray.batteryPct}%"
+                val summaryText = if (displaySummary.isNotBlank()) "$displaySummary · $batLabel" else "$inputBackendLabel · $batLabel"
+                OpalText(
+                    text = summaryText,
+                    fontSize = 10.sp,
+                    color = OpalPalette.TextSecondary,
+                    maxLines = 1,
+                    modifier = Modifier.widthIn(max = 152.dp),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(OpalPalette.ChipFill)
+                        .border(0.7.dp, OpalPalette.BorderHairline, CircleShape)
+                        .clickable(onClick = onOpenFeatureGuide),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    OpalText(
+                        text = "?",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = OpalPalette.AccentCyan,
+                    )
+                }
+            }
         }
 
+        // Top 4-Tab Bar directly beneath Header
         Spacer(Modifier.height(8.dp))
-        DexSettingsCapsuleButton(
-            label = if (isZh) "DeX 设置 ↗" else "DeX Settings ↗",
-            onClick = onOpenDexSettings,
+        OpalSegmentedRow(
+            options = listOf(
+                stringResource(R.string.taskbar_cc_tab_quick),
+                stringResource(R.string.taskbar_cc_tab_windows),
+                stringResource(R.string.taskbar_cc_tab_display),
+                stringResource(R.string.taskbar_cc_tab_desktop),
+            ),
+            selectedIndex = selectedTab,
+            onSelect = { selectedTab = it },
         )
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(9.dp))
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -202,50 +291,133 @@ fun MacControlCenterPopover(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            ControlCenterQuickPanel(
-                isZh = isZh,
-                mediaVolume = mediaVolume,
-                maxVolume = maxVolume,
-                lastNonZeroVolume = lastNonZeroVolume,
-                screenBrightness = screenBrightness,
-                brightnessAuto = brightnessAuto,
-                orientationMode = orientationMode,
-                isExternalMonitor = isExternalMonitor,
-                hostScreenOff = hostScreenOff,
-                showHostScreenToggle = showHostScreenToggle,
-                showPhoneTrackpadSection = showPhoneTrackpadSection,
-                phoneTrackpadVisible = phoneTrackpadVisible,
-                isWidgetEditMode = isWidgetEditMode,
-                infoCardShape = infoCardShape,
-                onChangeOrientationMode = { next ->
-                    orientationMode = next
-                    ControlCenterActions.applyOrientationMode(ctx, next)
-                },
-                onToggleHostScreenPower = onToggleHostScreenPower,
-                onTogglePhoneTrackpad = onTogglePhoneTrackpad,
-                onOpenWidgetStore = onOpenWidgetStore,
-                onToggleWidgetEditMode = onToggleWidgetEditMode,
-                onApplyMediaVolume = ::applyMediaVolume,
-                onSetBrightnessAuto = {
-                    brightnessAuto = true
-                    ControlCenterActions.applyWindowBrightness(ctx, -1f)
-                },
-                onChangeBrightness = { v ->
-                    brightnessAuto = false
-                    screenBrightness = v
-                    ControlCenterActions.applyWindowBrightness(ctx, v)
-                },
-            )
+            when (selectedTab) {
+                0 -> ControlCenterQuickTab(
+                    tray = tray,
+                    selectedTabKey = selectedTab,
+                    focusedWindowId = focusedWindowId,
+                    audioMgr = audioMgr,
+                    mediaVolume = mediaVolume,
+                    maxVolume = maxVolume,
+                    lastNonZeroVolume = lastNonZeroVolume,
+                    screenBrightness = screenBrightness,
+                    brightnessAuto = brightnessAuto,
+                    orientationMode = orientationMode,
+                    isExternalMonitor = isExternalMonitor,
+                    hostScreenOff = hostScreenOff,
+                    rootEnhanced = rootEnhanced,
+                    showHostScreenToggle = showHostScreenToggle,
+                    showRemoteMediaSection = showRemoteMediaSection,
+                    showPhoneTrackpadSection = showPhoneTrackpadSection,
+                    phoneTrackpadVisible = phoneTrackpadVisible,
+                    showAutoTrackpadSwitch = showAutoTrackpadSwitch,
+                    autoShowPhoneTrackpad = autoShowPhoneTrackpad,
+                    dexImeDisplayMode = dexImeDisplayMode,
+                    showRemoteAdvanced = showRemoteAdvanced,
+                    infoCardShape = infoCardShape,
+                    onOpenSystemSettings = onOpenSystemSettings,
+                    onChangeOrientationMode = { next ->
+                        orientationMode = next
+                        ControlCenterActions.applyOrientationMode(ctx, next)
+                    },
+                    onToggleHostScreenPower = onToggleHostScreenPower,
+                    onTogglePhoneTrackpad = onTogglePhoneTrackpad,
+                    onToggleExternalImeSync = onToggleExternalImeSync,
+                    onApplyMediaVolume = ::applyMediaVolume,
+                    onSetBrightnessAuto = {
+                        brightnessAuto = true
+                        ControlCenterActions.applyWindowBrightness(ctx, -1f)
+                    },
+                    onChangeBrightness = { v ->
+                        brightnessAuto = false
+                        screenBrightness = v
+                        ControlCenterActions.applyWindowBrightness(ctx, v)
+                    },
+                    onToggleRemoteAdvanced = { showRemoteAdvanced = !showRemoteAdvanced },
+                    onToggleAutoPhoneTrackpad = onToggleAutoPhoneTrackpad,
+                    onDismissPopover = onDismissPopover,
+                )
+
+                1 -> ControlCenterWindowsTab(
+                    totalWindows = totalWindows,
+                    canvasW = canvasW,
+                    canvasH = canvasH,
+                    showMoreTiling = showMoreTiling,
+                    onToggleMoreTiling = { showMoreTiling = !showMoreTiling },
+                    onApplyTilingLayout = onApplyTilingLayout,
+                    onOpenExpose = onOpenExpose,
+                    onMinimizeAll = onMinimizeAll,
+                    onCloseAll = onCloseAll,
+                    onOpenDpiSettings = onOpenDpiSettings,
+                    onOpenImeSettings = onOpenImeSettings,
+                    onOpenKeyboardShortcuts = onOpenKeyboardShortcuts,
+                )
+
+                2 -> ControlCenterDisplayTab(
+                    canvasW = canvasW,
+                    canvasH = canvasH,
+                    targetFps = targetFps,
+                    actualRefreshHz = actualRefreshHz,
+                    maxSupportedRefreshHz = maxSupportedRefreshHz,
+                    windowSupersampleMode = windowSupersampleMode,
+                    isRemoteCast = isRemoteCast,
+                    externalUiScale = externalUiScale,
+                    mouseTargetMode = mouseTargetMode,
+                    isExternalMonitor = isExternalMonitor,
+                    hostScreenOff = hostScreenOff,
+                    autoBlackoutOnCast = autoBlackoutOnCast,
+                    showHostScreenToggle = showHostScreenToggle,
+                    infoCardShape = infoCardShape,
+                    onSelectTargetFps = onSelectTargetFps,
+                    onSelectWindowSupersample = onSelectWindowSupersample,
+                    onOpenResolutionSettings = onOpenResolutionSettings,
+                    onToggleAutoBlackout = onToggleAutoBlackout,
+                    onSelectUiScale = onSelectUiScale,
+                    onSelectMouseTarget = onSelectMouseTarget,
+                )
+
+                else -> ControlCenterDesktopTab(
+                    topBarVisible = topBarVisible,
+                    dockVisible = dockVisible,
+                    dockCustom = dockCustom,
+                    isWidgetEditMode = isWidgetEditMode,
+                    themeMode = themeMode,
+                    wallpaperPreset = wallpaperPreset,
+                    infoCardShape = infoCardShape,
+                    onToggleTopBarVisible = onToggleTopBarVisible,
+                    onToggleDockVisible = onToggleDockVisible,
+                    onSelectDockPosition = onSelectDockPosition,
+                    onToggleDockOrbMode = onToggleDockOrbMode,
+                    onToggleDockAutoHide = onToggleDockAutoHide,
+                    onSelectDockSizePreset = onSelectDockSizePreset,
+                    onSelectDockGlassStyle = onSelectDockGlassStyle,
+                    onResetDockStyle = onResetDockStyle,
+                    onOpenWidgetStore = onOpenWidgetStore,
+                    onToggleWidgetEditMode = onToggleWidgetEditMode,
+                    onSelectThemeMode = onSelectThemeMode,
+                    onSelectWallpaper = onSelectWallpaper,
+                    onPickCustomWallpaper = onPickCustomWallpaper,
+                )
+            }
         }
 
-        Spacer(Modifier.height(10.dp))
+        // Bottom 3-Button Workstation Footer (DeX Settings deep-links active tab category)
+        Spacer(Modifier.height(9.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            OpalButton(
+                label = stringResource(R.string.taskbar_cc_dex_settings),
+                compact = true,
+                filled = false,
+                accent = OpalPalette.AccentBlue,
+                onClick = { onOpenDexSettings(resolveDexSettingsCategoryForControlTab(selectedTab)) },
+                modifier = Modifier.weight(1.05f),
+            )
             OpalButton(
                 label = stringResource(R.string.taskbar_cc_console),
                 compact = true,
                 filled = false,
                 onClick = onOpenConsole,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(0.95f),
             )
             OpalButton(
                 label = stringResource(R.string.taskbar_cc_exit_dex),
@@ -256,77 +428,6 @@ fun MacControlCenterPopover(
                 modifier = Modifier.weight(1f),
             )
         }
-    }
-}
-
-@Composable
-private fun DexSettingsCapsuleButton(
-    label: String,
-    onClick: () -> Unit,
-) {
-    val colors = LocalOpalColors.current
-    val pillShape = RoundedCornerShape(15.dp)
-    val bgBrush = Brush.horizontalGradient(
-        listOf(
-            colors.accentBlue.copy(alpha = if (colors.isDark) 0.28f else 0.16f),
-            colors.accentCyan.copy(alpha = if (colors.isDark) 0.20f else 0.12f),
-        ),
-    )
-    val borderBrush = Brush.linearGradient(
-        listOf(
-            Color.White.copy(alpha = if (colors.isDark) 0.36f else 0.86f),
-            colors.accentBlue.copy(alpha = 0.56f),
-        ),
-    )
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(pillShape)
-            .background(bgBrush)
-            .border(1.dp, borderBrush, pillShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(
-                    Brush.linearGradient(listOf(colors.accentBlue, colors.accentCyan)),
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Canvas(modifier = Modifier.size(15.dp)) {
-                val cx = size.width * 0.5f
-                val cy = size.height * 0.5f
-                val sw = 1.55.dp.toPx()
-                val innerR = size.minDimension * 0.17f
-                val bodyR = size.minDimension * 0.33f
-                val toothOut = size.minDimension * 0.47f
-                drawCircle(color = Color.White, radius = innerR, center = Offset(cx, cy), style = Stroke(sw))
-                drawCircle(color = Color.White, radius = bodyR, center = Offset(cx, cy), style = Stroke(sw))
-                for (i in 0 until 8) {
-                    val rad = (i * 45.0) * PI / 180.0
-                    drawLine(
-                        color = Color.White,
-                        start = Offset(cx + (bodyR * cos(rad)).toFloat(), cy + (bodyR * sin(rad)).toFloat()),
-                        end = Offset(cx + (toothOut * cos(rad)).toFloat(), cy + (toothOut * sin(rad)).toFloat()),
-                        strokeWidth = sw,
-                        cap = StrokeCap.Round,
-                    )
-                }
-            }
-        }
-        OpalText(
-            text = label,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
-            color = colors.textPrimary,
-            maxLines = 1,
-            modifier = Modifier.weight(1f),
-        )
     }
 }
 

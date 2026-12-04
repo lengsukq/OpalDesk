@@ -33,6 +33,8 @@ import {
 } from './file_browser_view.js';
 
 const STORAGE_DIRECT_OPEN_MAX_MB = 'opaldesk-direct-open-max-mb-v1';
+const MAX_THUMBNAIL_CACHE_ENTRIES = 100;
+const MAX_TEMP_OPEN_CACHE_ENTRIES = 48;
 
 const $ = (id) => document.getElementById(id);
 
@@ -327,12 +329,48 @@ export class OpalFileBrowserController {
     });
   }
 
+  _getCachedThumbnail(path) {
+    const existing = this.thumbnailCache.get(path);
+    if (!existing) return '';
+    // Refresh LRU recency order
+    this.thumbnailCache.delete(path);
+    this.thumbnailCache.set(path, existing);
+    return existing;
+  }
+
+  _setCachedThumbnail(path, b64) {
+    if (!path || !b64) return;
+    if (this.thumbnailCache.has(path)) {
+      this.thumbnailCache.delete(path);
+    }
+    this.thumbnailCache.set(path, b64);
+    while (this.thumbnailCache.size > MAX_THUMBNAIL_CACHE_ENTRIES) {
+      const oldestKey = this.thumbnailCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.thumbnailCache.delete(oldestKey);
+    }
+  }
+
+  clearSessionCaches() {
+    this.thumbnailCache.clear();
+    this.storageSummary = null;
+    this.entries = [];
+    this.selectedPaths.clear();
+    const desktop = this.app.desktop;
+    if (desktop?.enabled && typeof desktop.removeTempPreviewFile === 'function') {
+      for (const localPath of this.tempOpenCache.values()) {
+        void desktop.removeTempPreviewFile(localPath);
+      }
+    }
+    this.tempOpenCache.clear();
+  }
+
   async _populateGridThumbnail(entry, container) {
     try {
-      let b64 = this.thumbnailCache.get(entry.path);
+      let b64 = this._getCachedThumbnail(entry.path);
       if (!b64) {
         b64 = await this.client.getThumbnail(entry.path);
-        if (b64) this.thumbnailCache.set(entry.path, b64);
+        if (b64) this._setCachedThumbnail(entry.path, b64);
       }
       if (!b64 || !container.isConnected) return;
       const img = document.createElement('img');
@@ -349,9 +387,9 @@ export class OpalFileBrowserController {
   async previewImage(entry) {
     this.setStatusBanner(t('fm.loadingPreview', { name: entry.name }));
     try {
-      const b64 = this.thumbnailCache.get(entry.path) || (await this.client.getThumbnail(entry.path));
+      const b64 = this._getCachedThumbnail(entry.path) || (await this.client.getThumbnail(entry.path));
       if (!b64) throw new Error(t('fm.thumbFail'));
-      this.thumbnailCache.set(entry.path, b64);
+      this._setCachedThumbnail(entry.path, b64);
       const img = $('fmPreviewImg');
       const title = $('fmPreviewTitle');
       if (img) img.src = b64.startsWith('data:') ? b64 : `data:image/jpeg;base64,${b64}`;
@@ -409,9 +447,15 @@ export class OpalFileBrowserController {
       const done = await desktop.finishFileDownload({ sessionId });
       sessionId = '';
       this.tempOpenCache.set(cacheKey, done.savedPath);
-      if (this.tempOpenCache.size > 48) {
+      if (this.tempOpenCache.size > MAX_TEMP_OPEN_CACHE_ENTRIES) {
         const oldestKey = this.tempOpenCache.keys().next().value;
-        if (oldestKey) this.tempOpenCache.delete(oldestKey);
+        if (oldestKey) {
+          const evictedPath = this.tempOpenCache.get(oldestKey);
+          this.tempOpenCache.delete(oldestKey);
+          if (evictedPath && typeof desktop.removeTempPreviewFile === 'function') {
+            void desktop.removeTempPreviewFile(evictedPath);
+          }
+        }
       }
       await desktop.openFileInOs(done.savedPath);
       this.setStatusBanner(t('fm.openedToast', { name: entry.name }), 'ok');

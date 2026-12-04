@@ -88,6 +88,7 @@ class CastViewerActivity : Activity() {
     private var lastInputModality = ReceiverPolicy.MODALITY_UNKNOWN
     private var lastTouchDownUptimeMs = 0L
     private var remoteApps: List<OpalCastClient.RemoteAppEntry> = emptyList()
+    private val heldForwardedKeyCodes = LinkedHashSet<Int>()
 
     private lateinit var rootFrame: FrameLayout
     private lateinit var surfaceView: SurfaceView
@@ -169,9 +170,31 @@ class CastViewerActivity : Activity() {
         onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb)
     }
 
+    override fun onPause() {
+        releaseHeldKeysAndResetIme()
+        super.onPause()
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) AndroidApiCompat.applyPeakRefreshAndImmersive(this)
+        if (hasFocus) {
+            AndroidApiCompat.applyPeakRefreshAndImmersive(this)
+        } else {
+            releaseHeldKeysAndResetIme()
+        }
+    }
+
+    private fun releaseHeldKeysAndResetIme() {
+        if (heldForwardedKeyCodes.isNotEmpty()) {
+            val snapshot = ArrayList(heldForwardedKeyCodes)
+            heldForwardedKeyCodes.clear()
+            for (code in snapshot) {
+                client?.sendKeyEvent(KeyEvent.ACTION_UP, code, 0, 0)
+            }
+        }
+        if (::imeBridgeView.isInitialized) {
+            imeBridgeView.hideIme()
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -205,6 +228,9 @@ class CastViewerActivity : Activity() {
                 val c = client ?: return@setOnTouchListener true
                 val isMouse = c.isMouseMotion(ev)
                 if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                    if (::imeBridgeView.isInitialized && imeBridgeView.isHardwareImeFocused && !imeBridgeView.isImeVisible) {
+                        imeBridgeView.hideIme()
+                    }
                     if (isMouse) {
                         lastInputModality = ReceiverPolicy.MODALITY_MOUSE
                     } else {
@@ -492,6 +518,8 @@ class CastViewerActivity : Activity() {
                 override fun onDisconnected(reason: String) {
                     runOnUiThread {
                         connected = false
+                        heldForwardedKeyCodes.clear()
+                        if (::imeBridgeView.isInitialized) imeBridgeView.hideIme()
                         stopLocalMicCaptureOnly()
                         stopLocalCameraCaptureOnly()
                         micEnabled = false
@@ -714,10 +742,17 @@ class CastViewerActivity : Activity() {
                 return super.dispatchKeyEvent(event)
             }
             val isPhysicalKey = isPhysicalKeyboardEvent(event)
-            if (isPhysicalKey && event.action == KeyEvent.ACTION_DOWN) {
-                lastInputModality = ReceiverPolicy.MODALITY_KEYBOARD
-                if (imeBridgeView.isImeVisible) {
-                    imeBridgeView.hideSoftKeyboardOnly()
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                if (event.keyCode == KeyEvent.KEYCODE_ESCAPE &&
+                    imeBridgeView.isHardwareImeFocused && !imeBridgeView.isImeVisible
+                ) {
+                    imeBridgeView.hideIme()
+                }
+                if (isPhysicalKey) {
+                    lastInputModality = ReceiverPolicy.MODALITY_KEYBOARD
+                    if (imeBridgeView.isImeVisible) {
+                        imeBridgeView.hideSoftKeyboardOnly()
+                    }
                 }
             }
             val isImeSwitchChord = event.keyCode == KeyEvent.KEYCODE_LANGUAGE_SWITCH ||
@@ -734,6 +769,11 @@ class CastViewerActivity : Activity() {
             }
             if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN) {
                 OpalCastClient.sharedSideBackDedup.recordBackKeyForwarded(now)
+            }
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                heldForwardedKeyCodes.add(event.keyCode)
+            } else if (event.action == KeyEvent.ACTION_UP) {
+                heldForwardedKeyCodes.remove(event.keyCode)
             }
             client?.sendKeyEvent(event.action, event.keyCode, event.metaState, event.repeatCount)
             return true
@@ -775,6 +815,7 @@ class CastViewerActivity : Activity() {
     }
 
     override fun onDestroy() {
+        releaseHeldKeysAndResetIme()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             (backInvokedCallback as? OnBackInvokedCallback)?.let { cb ->
                 runCatching { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(cb) }

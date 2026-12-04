@@ -30,6 +30,7 @@ public final class PopoutWindowManager {
     public static let maxConcurrentWindows: Int = PopoutHistoryLogic.maxConcurrentFloatingWindows
 
     public private(set) var controllers: [PopoutAppController] = []
+    public private(set) var focusedControllerId: UUID?
 
     @ObservationIgnored
     public var onControllersChanged: (() -> Void)?
@@ -38,6 +39,18 @@ public final class PopoutWindowManager {
     private var hosts: [UUID: PopoutWindowHost] = [:]
 
     public init() {}
+
+    /// Returns the popout controller whose `NSWindow` currently holds key focus, or `nil` when
+    /// another window (such as the main desktop canvas) is key.
+    public var activeKeyController: PopoutAppController? {
+        if let keyWindow = NSApp?.keyWindow,
+           let matched = controllers.first(where: { $0.hostWindow === keyWindow })
+        {
+            return matched
+        }
+        guard let focusedControllerId else { return nil }
+        return controllers.first { $0.id == focusedControllerId && $0.hostWindow?.isKeyWindow == true }
+    }
 
     public func existingController(for appPackage: String, userId: Int = 0) -> PopoutAppController? {
         let normalized = appPackage.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -64,7 +77,9 @@ public final class PopoutWindowManager {
         onPinChanged: @escaping (Bool) -> Void,
         onPreferenceChanged: ((PopoutAppPreferenceChange) -> Void)? = nil,
         onAuthTokenIssued: @escaping (_ deviceName: String, _ fingerprint: String, _ authToken: String) -> Void,
-        onFilesDropped: @escaping ([URL]) -> Void
+        onFilesDropped: @escaping ([URL]) -> Void,
+        onWriteClipboardPNG: ((Data) -> Void)? = nil,
+        onCommittedText: ((String) -> Void)? = nil
     ) -> PopoutOpenResult {
         let normalizedPkg = appPackage.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedPkg.isEmpty else {
@@ -110,9 +125,20 @@ public final class PopoutWindowManager {
         controller.hostWindow = window
         controller.applyWindowPinLevel()
 
-        let host = PopoutWindowHost(window: window) { [weak self, id = controller.id] in
-            self?.handleHostWindowClosed(id: id)
-        }
+        let host = PopoutWindowHost(
+            window: window,
+            onClose: { [weak self, id = controller.id] in
+                self?.handleHostWindowClosed(id: id)
+            },
+            onKeyFocusChanged: { [weak self, id = controller.id] isKey in
+                guard let self else { return }
+                if isKey {
+                    self.focusedControllerId = id
+                } else if self.focusedControllerId == id {
+                    self.focusedControllerId = nil
+                }
+            }
+        )
         window.delegate = host
 
         controller.onRequestClose = { [weak self, id = controller.id] in
@@ -121,6 +147,8 @@ public final class PopoutWindowManager {
         controller.onPinStateChanged = onPinChanged
         controller.onPreferenceChanged = onPreferenceChanged
         controller.onAuthTokenIssued = onAuthTokenIssued
+        controller.onWriteClipboardPNG = onWriteClipboardPNG
+        controller.onCommittedText = onCommittedText
 
         hosts[controller.id] = host
         controllers.append(controller)
@@ -154,6 +182,18 @@ public final class PopoutWindowManager {
         }
     }
 
+    public func updateMapCommandToCtrl(_ enabled: Bool) {
+        for controller in controllers {
+            controller.mapCommandToCtrl = enabled
+        }
+    }
+
+    public func updateHideLocalCursor(_ enabled: Bool) {
+        for controller in controllers {
+            controller.hideLocalCursor = enabled
+        }
+    }
+
     public func focusWindow(id: UUID) {
         guard let host = hosts[id] else { return }
         if host.window.isMiniaturized {
@@ -170,6 +210,7 @@ public final class PopoutWindowManager {
         }
         let controller = controllers.remove(at: idx)
         let host = hosts.removeValue(forKey: id)
+        if focusedControllerId == id { focusedControllerId = nil }
         controller.onRequestClose = nil
         controller.close(sendDisconnect: sendDisconnect)
         if let host {
@@ -196,6 +237,7 @@ public final class PopoutWindowManager {
         }
         let controller = controllers.remove(at: idx)
         hosts.removeValue(forKey: id)
+        if focusedControllerId == id { focusedControllerId = nil }
         controller.onRequestClose = nil
         controller.close(sendDisconnect: true)
         onControllersChanged?()
@@ -289,14 +331,30 @@ public final class PopoutWindowManager {
 private final class PopoutWindowHost: NSObject, NSWindowDelegate {
     let window: NSWindow
     private var onClose: (() -> Void)?
+    private var onKeyFocusChanged: ((Bool) -> Void)?
 
-    init(window: NSWindow, onClose: @escaping () -> Void) {
+    init(
+        window: NSWindow,
+        onClose: @escaping () -> Void,
+        onKeyFocusChanged: @escaping (Bool) -> Void
+    ) {
         self.window = window
         self.onClose = onClose
+        self.onKeyFocusChanged = onKeyFocusChanged
         super.init()
     }
 
+    func windowDidBecomeKey(_ notification: Notification) {
+        onKeyFocusChanged?(true)
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        onKeyFocusChanged?(false)
+    }
+
     func windowWillClose(_ notification: Notification) {
+        onKeyFocusChanged?(false)
+        onKeyFocusChanged = nil
         let cb = onClose
         onClose = nil
         cb?()

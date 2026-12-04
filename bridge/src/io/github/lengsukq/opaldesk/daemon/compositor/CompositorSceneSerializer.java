@@ -24,7 +24,6 @@ final class CompositorSceneSerializer {
             long seq,
             DaemonConfig config,
             VirtualDisplayPool vdPool,
-            int kbdRoutedDisplayId,
             boolean comboKbdOuter) {
         List<WindowSession> sorted = new ArrayList<>(sessions);
         sorted.sort(Comparator.comparingInt(w -> w.zOrder));
@@ -39,7 +38,6 @@ final class CompositorSceneSerializer {
                 .put("canvasDpi", config.getCanvasDpi())
                 .put("activeVdCount", vdPool.getActiveCount())
                 .put("maxVdCount", vdPool.getEffectiveMaxDisplays())
-                .put("kbdRoutedDisplayId", kbdRoutedDisplayId)
                 .put("comboKbdOuter", comboKbdOuter)
                 .putRaw("windows", arr.build())
                 .build();

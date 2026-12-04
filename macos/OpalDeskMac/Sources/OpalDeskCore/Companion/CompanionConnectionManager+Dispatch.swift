@@ -179,10 +179,6 @@ extension CompanionConnectionManager {
             }
         }
 
-        notificationBridge.start()
-        mediaBridge.start { [weak self] action in
-            _ = self?.sendMediaAction(action)
-        }
         onState?(.connected(deviceName: resolvedTarget.deviceName))
         _ = syncNotifications()
     }
@@ -222,13 +218,8 @@ extension CompanionConnectionManager {
                 return
             }
             guard !payload.pngData.isEmpty else { return }
-            let digest = ClipboardSyncManager.imageDigest(payload.pngData)
             let callback: (@Sendable (Int64, Data) -> Void)? = state.withLock { s in
                 guard s.clipboardSyncEnabled, !s.isMainSessionActive else { return nil }
-                if payload.seq > 0 && payload.seq <= s.lastRemoteClipboardSeq { return nil }
-                s.lastRemoteClipboardSeq = max(s.lastRemoteClipboardSeq, payload.seq)
-                guard s.lastClipboardDigest != digest else { return nil }
-                s.lastClipboardDigest = digest
                 return s.callbacks.onClipboardImageReceived
             }
             callback?(payload.seq, payload.pngData)
@@ -240,13 +231,8 @@ extension CompanionConnectionManager {
                 Self.logger.error("Failed to decode companion text CLIPBOARD_PUSH: \(error.localizedDescription, privacy: .public)")
                 return
             }
-            let digest = ClipboardSyncManager.textDigest(payload.text)
             let callback: (@Sendable (Int64, String) -> Void)? = state.withLock { s in
                 guard s.clipboardSyncEnabled, !s.isMainSessionActive else { return nil }
-                if payload.seq > 0 && payload.seq <= s.lastRemoteClipboardSeq { return nil }
-                s.lastRemoteClipboardSeq = max(s.lastRemoteClipboardSeq, payload.seq)
-                guard s.lastClipboardDigest != digest else { return nil }
-                s.lastClipboardDigest = digest
                 return s.callbacks.onClipboardTextReceived
             }
             callback?(payload.seq, payload.text)

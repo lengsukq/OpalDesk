@@ -61,8 +61,6 @@ fun ConsoleDisplaySettingsTab(
     var autoExtDisplay by remember { mutableStateOf(AppPrefs.isAutoExternalDisplayEnabled(ctx)) }
     val autoShowPhoneTrackpad by AppPrefs.autoShowPhoneTrackpadFlow.collectAsState()
     val autoBlackoutOnCast by AppPrefs.autoBlackoutOnCastFlow.collectAsState()
-    val autoCustomResEnabled by AppPrefs.autoCustomResolutionEnabledFlow.collectAsState()
-    val defaultCustomRes by AppPrefs.defaultCustomResolutionFlow.collectAsState()
     val globalShortcutsEnabled by AppPrefs.globalShortcutsEnabledFlow.collectAsState()
     val disabledShortcutIds by AppPrefs.disabledShortcutIdsFlow.collectAsState()
     val dexImeDisplayMode by AppPrefs.dexImeDisplayModeFlow.collectAsState()
@@ -71,6 +69,10 @@ fun ConsoleDisplaySettingsTab(
     val imeState by BridgeClient.imeStateFlow.collectAsState()
     val profileState by ProfileConfigStore.stateFlow.collectAsState()
     val workingProfile = profileState.workingConfig
+    val activeSlot = profileState.activeSavedSlot
+    val slotAutoCustomResEnabled = !activeSlot.isLocalOnlySlot && activeSlot.autoCustomResolutionEnabled
+    val slotNative1To1Enabled = !activeSlot.isLocalOnlySlot && activeSlot.externalNative1To1
+    val slotCustomRes = activeSlot.customResolution
     val isDark = OpalPalette.isDark
 
     LaunchedEffect(Unit) {
@@ -93,13 +95,18 @@ fun ConsoleDisplaySettingsTab(
                 iconKind = 0,
                 onClick = {
                     AppPrefs.setExternalUiScale(ctx, 1.25f)
-                    AppPrefs.setAutoCustomResolutionEnabled(ctx, false)
-                    AppPrefs.setExternalNative1To1Enabled(ctx, false)
+                    ProfileConfigStore.resetSlotResolutionToAuto(ctx, activeSlot.id)
                     AppPrefs.setTrackpadSensitivity(ctx, AppPrefs.DEFAULT_TRACKPAD_SENSITIVITY)
                     BridgeClient.setPointerSpeedAsync(AppPrefs.DEFAULT_TRACKPAD_SENSITIVITY)
                     BridgeClient.updateDisplayPrefsAsync(targetFps = 0, windowDpiScalePct = 100)
                     if (extDisplay != null) {
-                        BridgeClient.setExternalDisplayModeAsync(extDisplay.displayId, 0, 0, 0f)
+                        BridgeClient.setExternalDisplayModeAsync(
+                            extDisplay.displayId,
+                            0,
+                            0,
+                            0f,
+                            scalingMode = BridgeProtocol.ExternalScaling.FORCE_SYSTEM_AUTO,
+                        )
                     } else if (remote.connected) {
                         BridgeClient.setExternalDisplayModeAsync(-1, 0, 0, 0f)
                     }
@@ -279,7 +286,9 @@ fun ConsoleDisplaySettingsTab(
                 remote.height,
                 (remote.fpsX100 / 100f).roundToInt().coerceAtLeast(24),
             )
-            autoCustomResEnabled -> formatCompactResolutionBadge(defaultCustomRes.width, defaultCustomRes.height, defaultCustomRes.fps)
+            slotAutoCustomResEnabled && slotCustomRes != null ->
+                formatCompactResolutionBadge(slotCustomRes.width, slotCustomRes.height, slotCustomRes.fps)
+            slotNative1To1Enabled -> stringResource(R.string.slot_res_native_1to1)
             else -> stringResource(R.string.display_res_adaptive_edid)
         }
         OpalCollapsibleSectionCard(
@@ -288,7 +297,7 @@ fun ConsoleDisplaySettingsTab(
             sectionKey = ConsoleSectionKeys.CUSTOM_RESOLUTION,
             controller = navController,
             summaryText = resolutionSummary,
-            summaryAccent = if (extDisplay != null || remote.connected || autoCustomResEnabled) {
+            summaryAccent = if (extDisplay != null || remote.connected || slotAutoCustomResEnabled || slotNative1To1Enabled) {
                 OpalPalette.AccentCyan
             } else {
                 OpalPalette.TextSecondary
@@ -347,16 +356,10 @@ fun ConsoleDisplaySettingsTab(
         }
 
         // 8. Collapsible: DeX Input Method (IME)
-        val yuyanActive = imeState.pluginImeActive || DexImeCatalog.isYuyanPluginEnabledForDex(
-            pluginInstalled = imeState.pluginImeInstalled,
-            lockedImeId = dexLockedImeId,
-            autoBridgeOnCast = autoBridgeImeOnCast,
-            displayMode = dexImeDisplayMode,
-        )
-        val imeSummary = when {
-            yuyanActive -> stringResource(R.string.display_ime_yuyan_badge)
-            dexLockedImeId.isNotBlank() -> DexImeCatalog.fallbackLabelForImeId(dexLockedImeId).substringBefore(" (").take(10)
-            else -> DexImeCatalog.displayModeTitle(dexImeDisplayMode)
+        val imeSummary = if (dexLockedImeId.isNotBlank()) {
+            DexImeCatalog.fallbackLabelForImeId(dexLockedImeId).substringBefore(" (").take(10)
+        } else {
+            DexImeCatalog.displayModeTitle(dexImeDisplayMode)
         }
         OpalCollapsibleSectionCard(
             title = stringResource(R.string.display_ime_title),
@@ -364,7 +367,7 @@ fun ConsoleDisplaySettingsTab(
             sectionKey = ConsoleSectionKeys.DEX_IME,
             controller = navController,
             summaryText = imeSummary,
-            summaryAccent = if (yuyanActive || dexLockedImeId.isNotBlank()) {
+            summaryAccent = if (dexLockedImeId.isNotBlank()) {
                 OpalPalette.AccentEmerald
             } else {
                 OpalPalette.AccentBlue
