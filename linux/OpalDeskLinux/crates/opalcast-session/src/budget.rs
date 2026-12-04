@@ -53,6 +53,10 @@ impl FileBudget {
         if bytes == 0 {
             return running.load(Ordering::SeqCst);
         }
+        // This request can never fit, even if every other command drains.
+        if bytes > self.capacity {
+            return false;
+        }
         let mut remaining = lock(&self.remaining);
         loop {
             if !running.load(Ordering::SeqCst) {
@@ -129,6 +133,15 @@ mod tests {
         let budget = FileBudget::new(0);
         let running = AtomicBool::new(true);
         assert!(budget.acquire(0, &running));
+    }
+
+    #[test]
+    fn request_larger_than_capacity_fails_without_waiting() {
+        let budget = FileBudget::new(1024);
+        let running = AtomicBool::new(true);
+        assert!(!budget.acquire(1025, &running));
+        assert!(budget.acquire(1024, &running));
+        assert!(!FileBudget::new(0).acquire(1, &running));
     }
 
     #[test]

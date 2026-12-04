@@ -187,7 +187,8 @@ impl SessionHandle {
     /// previously queued chunks (each releases its bytes after the wire
     /// write, or after being dropped while disconnected), bounding the
     /// upload payload queued in memory at the budget capacity. Returns
-    /// `false` when the session terminated while waiting — the caller should
+    /// `false` when the session terminated or a single payload exceeds the
+    /// configured capacity (and could never be queued). The caller should
     /// abort the transfer.
     pub fn reserve_file_budget(&self, bytes: usize) -> bool {
         self.inner.shared.reserve_file_budget(bytes)

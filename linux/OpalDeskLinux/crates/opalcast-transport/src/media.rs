@@ -597,6 +597,10 @@ impl MediaReassembler {
             return Ok(None);
         }
         let shard_size = usize::from(header.shard_size);
+        if shard_size == 0 || shard_size > MAX_SHARD_BYTES {
+            self.skipped_geometry += 1;
+            return Ok(None);
+        }
         if datagram.len() < OPU1_HEADER_SIZE + shard_size {
             return Ok(None);
         }
@@ -972,7 +976,16 @@ mod tests {
         assert!(rs.accept(&bomb, 0).unwrap().is_none());
         assert_eq!(rs.pending_generations(), 0, "no slot may be allocated");
 
-        assert_eq!(rs.internal_rejection_counts()[1], geometry_before + 2);
+        // Zero-byte shards can otherwise reach expensive FEC recovery for
+        // free; oversized shards must also be rejected before caching.
+        let bomb = forge_opu1(9, 1, 0, 191, 1, 0);
+        assert!(rs.accept(&bomb, 0).unwrap().is_none());
+        let bomb = forge_opu1(9, 1, 0, 2, 1, (MAX_SHARD_BYTES + 1) as u16);
+        assert!(rs.accept(&bomb, 0).unwrap().is_none());
+        assert_eq!(rs.pending_generations(), 0);
+        assert_eq!(rs.pending_shard_bytes(), 0);
+
+        assert_eq!(rs.internal_rejection_counts()[1], geometry_before + 4);
     }
 
     /// The pending-byte budget bounds the payload cached across incomplete

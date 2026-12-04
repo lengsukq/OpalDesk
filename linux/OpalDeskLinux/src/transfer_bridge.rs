@@ -187,14 +187,18 @@ fn run_upload_pump(handle: SessionHandle, rx: Receiver<UploadMsg>) {
                 SenderPoll::Emit(command) => {
                     let bytes = transfer_payload_bytes(&command);
                     if bytes > 0 && !handle.reserve_file_budget(bytes) {
-                        // Session terminated while waiting for wire capacity:
-                        // drop the transfer without the abort chunk (the
-                        // session that would carry it is gone).
+                        // Session terminated or this chunk exceeds the
+                        // configured capacity: do not wait indefinitely.
                         opal_log!(
                             "FILE",
-                            "WARN upload aborted (session closed): {}",
+                            "WARN upload aborted (session closed or file budget too small): {}",
                             active.file_name()
                         );
+                        if handle.is_running() {
+                            if let Some(abort) = active.cancel("file budget too small") {
+                                let _ = handle.command(abort);
+                            }
+                        }
                         pending.clear();
                         break;
                     }
@@ -318,11 +322,16 @@ pub fn parse_uri_list(body: &str) -> Vec<PathBuf> {
         let Some(rest) = line.strip_prefix("file://") else {
             continue;
         };
-        // Strip the authority component ("file://localhost/tmp/x" and
-        // "file:///tmp/x" both resolve to "/tmp/x").
+        // Remote authorities are not local paths, even if the same path
+        // happens to exist on this machine.
         let raw_path = match rest.find('/') {
-            Some(index) => &rest[index..],
+            Some(index)
+                if rest[..index].is_empty() || rest[..index].eq_ignore_ascii_case("localhost") =>
+            {
+                &rest[index..]
+            }
             None => continue,
+            Some(_) => continue,
         };
         let path = percent_decode_path(raw_path);
         let candidate = PathBuf::from(&path);
@@ -412,6 +421,19 @@ mod tests {
         let paths = parse_uri_list(&body);
         assert_eq!(paths.len(), 1);
         assert_eq!(paths[0], file);
+    }
+
+    #[test]
+    fn uri_list_rejects_remote_authorities() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("local.txt");
+        std::fs::write(&file, b"local").expect("write");
+        let path = percent_encode_path(&file);
+        let body = format!("file://server{path}\nfile://evil%2ehost{path}\nfile://localhost{path}\nfile://LOCALHOST{path}\nfile://{path}\n");
+        assert_eq!(
+            parse_uri_list(&body),
+            vec![file.clone(), file.clone(), file]
+        );
     }
 
     /// Encoding must survive every character a file name may legally carry:

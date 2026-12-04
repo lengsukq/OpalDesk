@@ -133,8 +133,8 @@ check `video: H264 <WxH>` lines in the log to confirm the device followed.
 | `~/Downloads/OpalDesk/` | Landing directory for files pulled from the device |
 
 **"Forget this device"**: delete the host file from the trust store
-(`rm ~/.local/share/opaldesk/trust/<host-ip>` — the file name is the host you
-connected to) **and** remove the matching entry from `auth_tokens` in
+(`rm ~/.local/share/opaldesk/trust/<host-ip>.fp` — the file name is the host you
+connected to with a `.fp` suffix) **and** remove the matching entry from `auth_tokens` in
 `linux-client.json`. The next connection re-runs first-use pairing.
 
 To reset the client identity entirely, delete `linux-client.json`.

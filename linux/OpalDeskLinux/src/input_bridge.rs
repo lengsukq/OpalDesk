@@ -34,6 +34,7 @@ use std::os::fd::AsFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use wayland_client::protocol::{
     wl_data_device, wl_data_device_manager, wl_data_offer, wl_keyboard, wl_pointer, wl_registry,
@@ -98,6 +99,109 @@ struct Globals {
     text_input_manager: Option<(u32, u32)>,
 }
 
+/// Wayland v1-9 sends one key press/release pair; the client generates
+/// repeats using the seat's repeat_info, respecting xkb's per-key repeat flag.
+struct KeyRepeat {
+    interval: Option<Duration>,
+    delay: Duration,
+    active: Option<(u16, Instant)>,
+}
+
+impl Default for KeyRepeat {
+    fn default() -> Self {
+        // wl_keyboard v1-3 has no repeat_info; use the conventional fallback
+        // until a v4+ compositor supplies its rate/delay (including rate 0).
+        let mut repeat = Self {
+            interval: None,
+            delay: Duration::ZERO,
+            active: None,
+        };
+        repeat.configure(25, 600);
+        repeat
+    }
+}
+
+impl KeyRepeat {
+    fn configure(&mut self, rate: i32, delay: i32) {
+        self.interval =
+            (rate > 0 && delay >= 0).then(|| Duration::from_millis((1000 / rate as u64).max(1)));
+        self.delay = Duration::from_millis(delay.max(0) as u64);
+        if self.interval.is_none() {
+            self.active = None;
+        }
+    }
+
+    fn press(&mut self, key: u16, repeats: bool, now: Instant) {
+        self.active = if repeats && self.interval.is_some() {
+            Some((key, now + self.delay))
+        } else {
+            None
+        };
+    }
+
+    fn release(&mut self, key: u16) {
+        if self.active.is_some_and(|(pressed, _)| pressed == key) {
+            self.active = None;
+        }
+    }
+
+    fn timeout(&self, now: Instant) -> Option<Duration> {
+        self.active
+            .map(|(_, deadline)| deadline.saturating_duration_since(now))
+    }
+
+    fn due(&mut self, now: Instant) -> Option<u16> {
+        let (key, deadline) = self.active?;
+        if now < deadline {
+            return None;
+        }
+        self.active = Some((key, now + self.interval?));
+        Some(key)
+    }
+}
+
+#[cfg(test)]
+mod key_repeat_tests {
+    use super::*;
+
+    #[test]
+    fn repeat_obeys_delay_interval_release_and_focus_loss() {
+        let mut repeat = KeyRepeat::default();
+        let start = Instant::now();
+        repeat.configure(20, 250);
+        repeat.press(14, true, start);
+        assert_eq!(repeat.timeout(start), Some(Duration::from_millis(250)));
+        assert_eq!(repeat.due(start + Duration::from_millis(249)), None);
+        assert_eq!(repeat.due(start + Duration::from_millis(250)), Some(14));
+        assert_eq!(repeat.due(start + Duration::from_millis(299)), None);
+        assert_eq!(repeat.due(start + Duration::from_millis(300)), Some(14));
+        repeat.release(15);
+        assert!(repeat.active.is_some());
+        repeat.release(14);
+        assert_eq!(repeat.due(start + Duration::from_secs(1)), None);
+        repeat.press(14, true, start);
+        repeat.active = None; // wl_keyboard.leave
+        assert_eq!(repeat.due(start + Duration::from_secs(1)), None);
+    }
+
+    #[test]
+    fn rate_zero_and_nonrepeatable_keys_never_schedule() {
+        let mut repeat = KeyRepeat::default();
+        let now = Instant::now();
+        repeat.press(14, true, now);
+        assert_eq!(repeat.timeout(now), Some(Duration::from_millis(600)));
+        repeat.configure(0, 250);
+        repeat.press(14, true, now);
+        assert!(repeat.active.is_none());
+        repeat.configure(20, 250);
+        repeat.press(42, false, now); // modifier / non-repeatable xkb key
+        assert!(repeat.active.is_none());
+        repeat.press(14, true, now);
+        repeat.configure(0, 250);
+        assert!(repeat.active.is_none());
+    }
+}
+
 /// Per-thread Wayland + mapping state.
 struct InputState {
     shared: Arc<InputShared>,
@@ -107,6 +211,7 @@ struct InputState {
     xkb_context: xkb::Context,
     xkb_state: Option<xkb::State>,
     router: KeyboardRouter,
+    key_repeat: KeyRepeat,
     touch: TouchTracker,
     pointer_focused: bool,
     pointer_pos: (f32, f32),
@@ -157,6 +262,7 @@ impl InputState {
             xkb_context: xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
             xkb_state: None,
             router: KeyboardRouter::new(),
+            key_repeat: KeyRepeat::default(),
             touch: TouchTracker::new(CanvasGeometry::new(0, 0, 0, 0)),
             pointer_focused: false,
             pointer_pos: (0.0, 0.0),
@@ -203,6 +309,17 @@ impl InputState {
         if let Some(command) = command {
             let _ = session.command(command);
         }
+    }
+
+    fn send_key(&mut self, key: u16, action: opal_contract::KeyAction) {
+        // Recompute unicode on each repeat so modifier changes while held
+        // affect both the text and hardware-key routes.
+        let unicode = self.xkb_state.as_ref().and_then(|xkb_state| {
+            char::from_u32(xkb_state.key_get_utf32(xkb::Keycode::new(u32::from(key) + 8)))
+        });
+        let commands = self.router.on_key(key, action, unicode);
+        let route = self.route_keyboard();
+        self.send(&route, commands);
     }
 
     /// Pressed-button snapshot for the Android `buttons` bitmask, including
@@ -403,9 +520,47 @@ fn run(connection: &Connection, shared: Arc<InputShared>) -> Result<(), AppError
             };
             state.apply_ime_request(show);
         }
-        queue
-            .blocking_dispatch(&mut state)
-            .map_err(|e| AppError::Io(format!("input dispatch failed: {e}")))?;
+        if state.key_repeat.active.is_none() {
+            queue
+                .blocking_dispatch(&mut state)
+                .map_err(|e| AppError::Io(format!("input dispatch failed: {e}")))?;
+        } else {
+            queue
+                .dispatch_pending(&mut state)
+                .map_err(|e| AppError::Io(format!("input dispatch failed: {e}")))?;
+            // Drain releases before emitting a due repeat. A prepared read
+            // must be dropped on timeout to cancel it before the next poll.
+            if let Some(timeout) = state.key_repeat.timeout(Instant::now()) {
+                queue
+                    .flush()
+                    .map_err(|e| AppError::Io(format!("input flush failed: {e}")))?;
+                if let Some(guard) = queue.prepare_read() {
+                    let fd = guard.connection_fd();
+                    let mut fds = [rustix::event::PollFd::new(
+                        &fd,
+                        rustix::event::PollFlags::IN | rustix::event::PollFlags::ERR,
+                    )];
+                    let wait = rustix::event::Timespec::try_from(timeout)
+                        .map_err(|e| AppError::Io(format!("input timer failed: {e}")))?;
+                    let ready = match rustix::event::poll(&mut fds, Some(&wait)) {
+                        Ok(ready) => ready,
+                        Err(rustix::io::Errno::INTR) => 0,
+                        Err(err) => return Err(AppError::Io(format!("input poll failed: {err}"))),
+                    };
+                    if ready > 0 {
+                        guard
+                            .read()
+                            .map_err(|e| AppError::Io(format!("input read failed: {e}")))?;
+                    }
+                }
+            }
+            queue
+                .dispatch_pending(&mut state)
+                .map_err(|e| AppError::Io(format!("input dispatch failed: {e}")))?;
+            if let Some(key) = state.key_repeat.due(Instant::now()) {
+                state.send_key(key, opal_contract::KeyAction::Down);
+            }
+        }
     }
 }
 
@@ -726,6 +881,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, KeyboardData> for InputState {
                         match keymap {
                             Some(keymap) => {
                                 state.xkb_state = Some(xkb::State::new(&keymap));
+                                state.key_repeat.active = None;
                             }
                             None => opal_log!("INPUT", "WARN xkb keymap compile failed"),
                         }
@@ -743,6 +899,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, KeyboardData> for InputState {
                     WEnum::Value(wl_keyboard::KeyState::Released) => opal_contract::KeyAction::Up,
                     _ => return,
                 };
+                if action == opal_contract::KeyAction::Up {
+                    state.key_repeat.release(key as u16);
+                }
                 // Client shortcut: F11 (evdev 87) toggles window fullscreen
                 // locally — consumed here, never forwarded to the device.
                 if key == 87 {
@@ -764,19 +923,15 @@ impl Dispatch<wl_keyboard::WlKeyboard, KeyboardData> for InputState {
                     }
                     return;
                 }
-                // Degraded mode when xkb failed to compile the keymap (F2):
-                // forward the hardware key with `unicode = None` instead of
-                // dropping it — the phone-side KeyCharacterMap decodes
-                // letters, and control keys (Backspace/arrows/Enter/chords)
-                // work unchanged. Only the xkb-dependent plain-text path
-                // (printable chars → INPUT_TEXT) is lost.
-                let unicode = state.xkb_state.as_ref().and_then(|xkb_state| {
-                    // wl_keyboard.key carries evdev codes; xkb keycodes are +8.
-                    char::from_u32(xkb_state.key_get_utf32(xkb::Keycode::new(key + 8)))
-                });
-                let commands = state.router.on_key(key as u16, action, unicode);
-                let route = state.route_keyboard();
-                state.send(&route, commands);
+                if action == opal_contract::KeyAction::Down {
+                    let repeats = state.xkb_state.as_ref().is_none_or(|xkb_state| {
+                        xkb_state
+                            .get_keymap()
+                            .key_repeats(xkb::Keycode::new(key + 8))
+                    });
+                    state.key_repeat.press(key as u16, repeats, Instant::now());
+                }
+                state.send_key(key as u16, action);
             }
             wl_keyboard::Event::Modifiers {
                 mods_depressed,
@@ -790,8 +945,11 @@ impl Dispatch<wl_keyboard::WlKeyboard, KeyboardData> for InputState {
             wl_keyboard::Event::Leave { .. } => {
                 // Keyboard focus lost: no key may stay logically stuck.
                 state.router.reset();
+                state.key_repeat.active = None;
             }
-            wl_keyboard::Event::RepeatInfo { .. } => {}
+            wl_keyboard::Event::RepeatInfo { rate, delay } => {
+                state.key_repeat.configure(rate, delay);
+            }
             _ => {}
         }
     }
@@ -987,11 +1145,13 @@ impl Dispatch<wl_data_device::WlDataDevice, DeviceData> for InputState {
                 state.drag_offer = Some(offer);
             }
             wl_data_device::Event::Leave => {
-                state.drag_offer = None;
+                if let Some(offer) = state.drag_offer.take() {
+                    offer.destroy();
+                }
             }
             wl_data_device::Event::Drop => {
                 if let Some(offer) = state.drag_offer.take() {
-                    handle_drop(&offer, &state.shared);
+                    handle_drop(offer, &state.shared);
                 }
             }
             wl_data_device::Event::Selection { .. } => {
@@ -1069,7 +1229,18 @@ fn accept_drag_offer(offer: &wl_data_offer::WlDataOffer, serial: u32) {
 
 /// Finalizes a drag-in: picks the most useful MIME type, receives it through
 /// a socketpair, resolves local file paths (uri-list) and queues uploads.
-fn handle_drop(offer: &wl_data_offer::WlDataOffer, shared: &Arc<InputShared>) {
+struct DestroyOfferOnDrop<'a>(&'a wl_data_offer::WlDataOffer);
+
+impl Drop for DestroyOfferOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.destroy();
+    }
+}
+
+fn handle_drop(offer: wl_data_offer::WlDataOffer, shared: &Arc<InputShared>) {
+    // Every return path (including socket/read failure and unsupported MIME)
+    // must destroy the offer; after finish, destroy is the only legal request.
+    let _destroy = DestroyOfferOnDrop(&offer);
     let mimes = offer
         .data::<OfferData>()
         .map(|data| {
