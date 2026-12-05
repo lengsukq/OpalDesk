@@ -1,0 +1,23 @@
+[package]
+name = "opalcast-transport"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "TLS (TOFU) raw OPD1 stream + UDP OPU1/FEC media transport for the OpalDesk Linux client (owner: agent T)."
+
+# Allowed dependency set: docs/LINUX_AGENT_TASK_SPLIT.md §5.5.
+[dependencies]
+opal-contract = { path = "../opal-contract" }
+opalcast-protocol = { path = "../opalcast-protocol" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "io-util", "sync"] }
+# The `ring` provider avoids the cmake requirement of the default aws-lc-rs build.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+aes-gcm = "0.10"
+bytes = "1"
+# Same `ring` version already compiled for the rustls provider; used only for
+# the SHA-256 certificate fingerprints of the TOFU trust store (no new build).
+ring = "0.17"
+
+[dev-dependencies]
+# Self-signed certificates for in-process TLS test servers only (§5.5).
+rcgen = "0.13"

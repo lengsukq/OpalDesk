@@ -1,0 +1,4 @@
+# Stable toolchain, intentionally NOT pinned to a specific version so the
+# already-installed stable toolchain is reused without triggering a download.
+[toolchain]
+channel = "stable"
