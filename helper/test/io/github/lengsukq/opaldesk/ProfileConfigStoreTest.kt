@@ -17,6 +17,21 @@ import org.junit.Test
 class ProfileConfigStoreTest {
 
     @Test
+    fun windowMemoryAdjustmentFlagSurvivesSlotRoundTrip() {
+        val slots = ProfileConfigStore.defaultSlots().toMutableList()
+        slots[0] = slots[0].copy(appWindowBounds = mapOf(
+            "com.example.default" to SavedAppWindowBounds(0.1f, 0.1f, 0.5f, 0.8f, userAdjusted = false),
+            "com.example.map" to SavedAppWindowBounds(0.1f, 0.1f, 0.8f, 0.5f),
+        ))
+        val parsed = ProfileConfigStore.fromJson(ProfileConfigStore.toJson(
+            ProfileStoreState(activeSlotId = 0, slots = slots, workingConfig = slots[0])
+        ))!!.activeSavedSlot
+        assertFalse(parsed.appWindowBounds.getValue("com.example.default").userAdjusted)
+        assertTrue(parsed.appWindowBounds.getValue("com.example.map").userAdjusted)
+        assertTrue(parsed.formatAppBoundsForDaemon().contains("FLOATING,0"))
+    }
+
+    @Test
     fun relativeAppScaleSurvivesSlotSerializationWithoutBecomingAbsoluteDpi() {
         val scale = ProfileConfigStore.encodeAppScalePercent(125)
         val slots = ProfileConfigStore.defaultSlots().toMutableList()

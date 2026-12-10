@@ -485,7 +485,6 @@ internal fun BridgeClient.restoreSavedLayoutAsyncImpl(
     windows = profile.savedLayout,
     canvasW = canvasW,
     canvasH = canvasH,
-    forceSyncBounds = false,
     onDone = onDone,
 )
 
@@ -493,7 +492,6 @@ internal fun BridgeClient.restoreLayoutWindowsAsync(
     windows: List<io.github.lengsukq.opaldesk.prefs.SavedLayoutWindow>,
     canvasW: Int,
     canvasH: Int,
-    forceSyncBounds: Boolean = true,
     onDone: ((Int) -> Unit)? = null,
 ) {
     if (windows.isEmpty()) {
@@ -516,10 +514,9 @@ internal fun BridgeClient.restoreLayoutWindowsAsync(
             val b = (entry.bottomRatio * h).toInt()
             val winId = openWindowImpl(entry.pkg, entry.activityClass, l, t, r, b, entry.userId, grant = grant, idle = idle)
             if (winId > 0) {
+                // Existing windows also need the explicit saved frame, not merely focus.
+                if (!updateWindowFrameSync(winId, l, t, r, b, entry.presentation, grant, idle)) continue
                 restored++
-                if (forceSyncBounds || entry.presentation != BridgeProtocol.Presentation.FLOATING) {
-                    updateWindowFrameSync(winId, l, t, r, b, entry.presentation, grant, idle)
-                }
                 if (entry.minimized) {
                     performWindowActionSync(winId, BridgeProtocol.WinAction.MINIMIZE, grant, idle)
                 }

@@ -168,7 +168,7 @@ final class CompositorLayoutManager {
         }
         if (BridgeProtocol.PRES_FLOATING.equals(ws.presentation)
                 && !BridgeProtocol.PRES_FLOATING.equals(nextPres)) {
-            ws.restoreFrame = ws.frame;
+            ws.restoreFrame = ws.preAutoOrientationFrame != null ? ws.preAutoOrientationFrame : ws.frame;
         }
 
         int topBarInsetDp = config.getTopBarReservedDp();
@@ -190,6 +190,7 @@ final class CompositorLayoutManager {
                 || wasFullscreen != nextFullscreen;
         ws.frame = nextFrame;
         ws.presentation = nextPres;
+        ws.preAutoOrientationFrame = null;
         long now = System.currentTimeMillis();
         focusWindowLocked(sessions, ws, now);
 
@@ -250,6 +251,7 @@ final class CompositorLayoutManager {
         boolean fullscreen = BridgeProtocol.PRES_FULLSCREEN.equals(ws.presentation);
         boolean maximized = BridgeProtocol.PRES_MAXIMIZED.equals(ws.presentation);
         if (!floating && !fullscreen && !maximized) return false;
+        if (floating && ws.userAdjustedGeometry && direction != AppOrientationPolicy.FREE) return false;
         if (direction == AppOrientationPolicy.KEEP) return false;
         if (!floating) {
             int cw = config.getCanvasWidth(), ch = config.getCanvasHeight(), dpi = config.getCanvasDpi();
@@ -396,13 +398,7 @@ final class CompositorLayoutManager {
         int canvasW = config.getCanvasWidth();
         int canvasH = config.getCanvasHeight();
         int canvasDpi = config.getCanvasDpi();
-        int topBarInsetDp = config.getTopBarReservedDp();
-        ws.presentation = BridgeProtocol.PRES_FLOATING;
-        ws.frame = (ws.restoreFrame != null && !ws.restoreFrame.isEmpty())
-                ? WindowSnapGeometry.clampWindowFrame(ws.restoreFrame, canvasW, canvasH, canvasDpi, topBarInsetDp)
-                : WindowSnapGeometry.computeInitialWindowFrame(
-                        0, canvasW, canvasH, canvasDpi, config.getDockReservedBottomDp(), topBarInsetDp,
-                        config.getDockReservedLeftDp(), config.getDockReservedRightDp());
+        restoreFromFullscreenLocked(ws, canvasW, canvasH, canvasDpi);
         int[] spec = computeWindowSpecLocked(ws.frame, false, ws.pkg);
         ws.contentWidth = spec[0];
         ws.contentHeight = spec[1];
@@ -417,9 +413,10 @@ final class CompositorLayoutManager {
                 : (ws.restoreFrame != null && !ws.restoreFrame.isEmpty() ? ws.restoreFrame : ws.frame);
         if (ws.preAutoOrientationFrame != null) rectToSave = ws.preAutoOrientationFrame;
         String presToSave = BridgeProtocol.PRES_FULLSCREEN.equals(ws.presentation)
-                ? BridgeProtocol.PRES_FLOATING : ws.presentation;
+                ? (ws.preFullscreenPresentation == null ? BridgeProtocol.PRES_FLOATING : ws.preFullscreenPresentation)
+                : ws.presentation;
         config.rememberWindowBounds(
-                ws.pkg, rectToSave, config.getCanvasWidth(), config.getCanvasHeight(), presToSave);
+                ws.pkg, rectToSave, config.getCanvasWidth(), config.getCanvasHeight(), presToSave, ws.userAdjustedGeometry);
     }
 
     private IntRect computeRotatedWindowFrameLocked(
@@ -550,9 +547,11 @@ final class CompositorLayoutManager {
         int canvasW = config.getCanvasWidth();
         int canvasH = config.getCanvasHeight();
         int canvasDpi = config.getCanvasDpi();
+        ws.userAdjustedGeometry = true;
         if (BridgeProtocol.PRES_FLOATING.equals(ws.presentation)) {
-            ws.restoreFrame = ws.frame;
+            ws.restoreFrame = ws.preAutoOrientationFrame != null ? ws.preAutoOrientationFrame : ws.frame;
         }
+        ws.preAutoOrientationFrame = null;
         ws.presentation = snapPresentation;
         ws.frame = WindowSnapGeometry.computeSnapFrame(
                 snapPresentation, canvasW, canvasH, canvasDpi,

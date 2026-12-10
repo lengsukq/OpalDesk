@@ -172,7 +172,8 @@ public final class WindowProfileStore {
                         float r = Float.parseFloat(parts[2].trim());
                         float b = Float.parseFloat(parts[3].trim());
                         String pres = parts.length >= 5 ? parts[4].trim() : BridgeProtocol.PRES_FLOATING;
-                        appWindowBounds.put(pkg, new SavedWindowBounds(l, t, r, b, pres));
+                        appWindowBounds.put(pkg, new SavedWindowBounds(l, t, r, b, pres,
+                                parts.length < 6 || !"0".equals(parts[5].trim())));
                     } catch (NumberFormatException ignored) {
                     }
                 }
@@ -192,7 +193,7 @@ public final class WindowProfileStore {
                     sb.append(e.getKey()).append('=')
                             .append(String.format(Locale.US, "%.4f,%.4f,%.4f,%.4f,",
                                     b.leftRatio, b.topRatio, b.rightRatio, b.bottomRatio))
-                            .append(b.presentation).append('\n');
+                            .append(b.presentation).append(',').append(b.userAdjusted ? 1 : 0).append('\n');
                 }
             }
             try {
@@ -303,6 +304,7 @@ public final class WindowProfileStore {
                     .put("r", Math.round(b.rightRatio * 10000f))
                     .put("b", Math.round(b.bottomRatio * 10000f))
                     .put("p", b.presentation)
+                    .put("u", b.userAdjusted ? 1 : 0)
                     .build();
             boundsObj.putRaw(e.getKey(), entryJson);
         }
@@ -344,7 +346,8 @@ public final class WindowProfileStore {
                 float r = Float.parseFloat(parts[2].trim());
                 float b = Float.parseFloat(parts[3].trim());
                 String pres = parts.length >= 5 ? parts[4].trim() : BridgeProtocol.PRES_FLOATING;
-                out.put(pkg, new SavedWindowBounds(l, t, r, b, pres));
+                out.put(pkg, new SavedWindowBounds(l, t, r, b, pres,
+                        parts.length < 6 || !"0".equals(parts[5].trim())));
             } catch (NumberFormatException ignored) {
             }
         }

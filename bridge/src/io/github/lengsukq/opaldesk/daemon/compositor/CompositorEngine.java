@@ -327,16 +327,19 @@ public final class CompositorEngine {
 
             boolean hasSiblingSamePkg = hasAnyWindowForPackageLocked(pkg);
             IntRect initialFrame;
+            boolean userAdjustedGeometry = false;
             String initialPres = BridgeProtocol.PRES_FLOATING;
             int dockInsetDp = config.getDockReservedBottomDp();
             int topBarInsetDp = config.getTopBarReservedDp();
             if (reqRight - reqLeft >= DisplayGeometryUtil.MIN_WINDOW_EDGE_PX
                     && reqBottom - reqTop >= DisplayGeometryUtil.MIN_WINDOW_EDGE_PX) {
+                userAdjustedGeometry = true;
                 initialFrame = WindowSnapGeometry.clampWindowFrame(
                         new IntRect(reqLeft, reqTop, reqRight, reqBottom), canvasW, canvasH, canvasDpi, topBarInsetDp);
             } else if (!hasSiblingSamePkg) {
                 DaemonConfig.SavedWindowBounds remembered = config.getSavedWindowBounds(pkg);
                 if (remembered != null) {
+                    userAdjustedGeometry = remembered.userAdjusted;
                     initialPres = remembered.presentation;
                     if (!BridgeProtocol.PRES_FLOATING.equals(initialPres)
                             && !BridgeProtocol.PRES_FULLSCREEN.equals(initialPres)) {
@@ -369,6 +372,7 @@ public final class CompositorEngine {
                     winId, pkg, safeUserId, profileType, safeCls, label, initialFrame,
                     spec[0], spec[1], spec[2], now);
             created.presentation = initialPres;
+            created.userAdjustedGeometry = userAdjustedGeometry;
             created.independentTask = independent;
             if (widgetAction) {
                 created.widgetActionUntilMs = now + WIDGET_ACTION_WAIT_MS;
@@ -567,6 +571,9 @@ public final class CompositorEngine {
             if (activityKey.equals(target.orientationActivityKey) && target.orientationRequest == request) return false;
             target.orientationActivityKey = activityKey;
             target.orientationRequest = request;
+            // Retain the latest app request for deliberate fullscreen/maximize actions,
+            // but never reshape an explicitly chosen floating window.
+            if (target.userAdjustedGeometry && BridgeProtocol.PRES_FLOATING.equals(target.presentation)) return false;
             boolean resized = layoutManager.applyAppOrientationLocked(target, direction, System.currentTimeMillis(), pending);
             System.out.println("OPALDESK_ORIENTATION_REQUEST wid=" + target.windowId + " task=" + taskId
                     + " display=" + displayId + " request=" + request + " source=" + (runtimeRequest ? "runtime" : "manifest")
@@ -624,18 +631,14 @@ public final class CompositorEngine {
                     || BridgeProtocol.PRES_STAGE_RESTORE.equals(presentation);
             if (stage) {
                 layoutManager.applyAppOrientationLocked(ws, AppOrientationPolicy.FREE, System.currentTimeMillis(), pending);
-            } else if (ws.frame.left != left || ws.frame.top != top || ws.frame.right != right
-                    || ws.frame.bottom != bottom || (presentation != null && !presentation.equals(ws.presentation))) {
-                ws.preAutoOrientationFrame = null;
+            } else {
+                ws.userAdjustedGeometry = true;
+                // Snap transitions preserve the original floating geometry, not a transient app fit.
             }
             layoutManager.applyFrameUpdateLocked(
                     sessionsById.values(), ws, left, top, right, bottom, presentation, pending);
-            if (!stage && config.isFollowAppOrientation() && !ws.manualOrientationOverride
-                    && ws.orientationRequest != Integer.MIN_VALUE
-                    && !BridgeProtocol.PRES_FLOATING.equals(ws.presentation)) {
-                layoutManager.applyAppOrientationLocked(ws, AppOrientationPolicy.direction(ws.orientationRequest),
-                        System.currentTimeMillis(), pending);
-            }
+            if (!stage) ws.preAutoOrientationFrame = null;
+            // An explicit layout restore/snap wins over an earlier automatic orientation request.
             stateSeq.incrementAndGet();
         }
         flushPendingResizes(pending);
@@ -770,6 +773,7 @@ public final class CompositorEngine {
                     break;
                 case BridgeProtocol.WIN_ACTION_TOGGLE_ORIENTATION:
                     ws.manualOrientationOverride = true;
+                    ws.userAdjustedGeometry = true;
                     ws.preAutoOrientationFrame = null;
                     layoutManager.applyToggleOrientationLocked(sessionsById.values(), ws, now, pendingResizes);
                     stateSeq.incrementAndGet();

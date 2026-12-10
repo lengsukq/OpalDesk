@@ -52,6 +52,7 @@ public final class DaemonConfig {
         public final float rightRatio;
         public final float bottomRatio;
         public final String presentation;
+        public final boolean userAdjusted;
 
         public SavedWindowBounds(
                 float leftRatio,
@@ -59,12 +60,18 @@ public final class DaemonConfig {
                 float rightRatio,
                 float bottomRatio,
                 String presentation) {
+            this(leftRatio, topRatio, rightRatio, bottomRatio, presentation, true);
+        }
+
+        public SavedWindowBounds(float leftRatio, float topRatio, float rightRatio,
+                float bottomRatio, String presentation, boolean userAdjusted) {
             this.leftRatio = clampRatio(leftRatio, -0.5f, 0.95f);
             this.topRatio = clampRatio(topRatio, 0.0f, 0.95f);
             this.rightRatio = clampRatio(rightRatio, this.leftRatio + 0.10f, 1.5f);
             this.bottomRatio = clampRatio(bottomRatio, this.topRatio + 0.10f, 1.2f);
             this.presentation = (presentation != null && !presentation.isEmpty())
                     ? presentation : BridgeProtocol.PRES_FLOATING;
+            this.userAdjusted = userAdjusted;
         }
 
         private static float clampRatio(float v, float lo, float hi) {
@@ -88,13 +95,18 @@ public final class DaemonConfig {
 
         public static SavedWindowBounds fromCanvasRect(
                 IntRect frame, int canvasW, int canvasH, String presentation) {
+            return fromCanvasRect(frame, canvasW, canvasH, presentation, true);
+        }
+
+        public static SavedWindowBounds fromCanvasRect(
+                IntRect frame, int canvasW, int canvasH, String presentation, boolean userAdjusted) {
             if (frame == null || frame.isEmpty() || canvasW <= 0 || canvasH <= 0) return null;
             return new SavedWindowBounds(
                     frame.left / (float) canvasW,
                     frame.top / (float) canvasH,
                     frame.right / (float) canvasW,
                     frame.bottom / (float) canvasH,
-                    presentation);
+                    presentation, userAdjusted);
         }
     }
 
@@ -570,8 +582,13 @@ public final class DaemonConfig {
     }
 
     public void rememberWindowBounds(String pkg, IntRect frame, int curCanvasW, int curCanvasH, String presentation) {
+        rememberWindowBounds(pkg, frame, curCanvasW, curCanvasH, presentation, true);
+    }
+
+    public void rememberWindowBounds(String pkg, IntRect frame, int curCanvasW, int curCanvasH,
+            String presentation, boolean userAdjusted) {
         if (!PackagePolicy.isValidPackageName(pkg) || frame == null || frame.isEmpty()) return;
-        SavedWindowBounds bounds = SavedWindowBounds.fromCanvasRect(frame, curCanvasW, curCanvasH, presentation);
+        SavedWindowBounds bounds = SavedWindowBounds.fromCanvasRect(frame, curCanvasW, curCanvasH, presentation, userAdjusted);
         if (bounds == null) return;
         synchronized (lock) {
             if (appWindowBounds.size() < 512 || appWindowBounds.containsKey(pkg)) {

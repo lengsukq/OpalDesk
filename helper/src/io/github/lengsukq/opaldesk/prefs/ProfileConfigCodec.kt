@@ -91,6 +91,7 @@ internal object ProfileConfigCodec {
                 rightRatio = o.int("r", 7000) / 10000f,
                 bottomRatio = o.int("b", 8000) / 10000f,
                 presentation = o.str("p", BridgeProtocol.Presentation.FLOATING),
+                userAdjusted = o.int("u", 1) != 0,
             )
         }
         return parsed
@@ -162,6 +163,7 @@ internal object ProfileConfigCodec {
                 append(",\"r\":").append((b.rightRatio * 10000f).roundToInt())
                 append(",\"b\":").append((b.bottomRatio * 10000f).roundToInt())
                 append(",\"p\":").append(MiniJson.quote(b.presentation))
+                append(",\"u\":").append(if (b.userAdjusted) 1 else 0)
                 append('}')
             }
             append('}')
@@ -225,6 +227,7 @@ internal object ProfileConfigCodec {
                                 rightRatio = bo.int("r", 7000) / 10000f,
                                 bottomRatio = bo.int("b", 8000) / 10000f,
                                 presentation = bo.str("p", BridgeProtocol.Presentation.FLOATING),
+                                userAdjusted = bo.int("u", 1) != 0,
                             )
                         }
                     }

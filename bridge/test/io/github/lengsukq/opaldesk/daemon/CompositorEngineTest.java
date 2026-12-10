@@ -1022,6 +1022,73 @@ public class CompositorEngineTest {
     }
 
     @Test
+    public void userAdjustedWindowRetainsItsSizeAfterReopenAndAppOrientationRequest() {
+        File conf = new File(tmpDir.getRoot(), "user-layout-memory.conf");
+        DaemonConfig cfg = new DaemonConfig(conf);
+        cfg.updateRuntimeConfig(BridgeProtocol.INPUT_BACKEND_AUTO, 4, 1920, 1080, 240);
+        CompositorEngine engine = new CompositorEngine(cfg,
+                new VirtualDisplayPool(new RecordingDriver(), 4, false), new FakeRuntime(), null);
+        String pkg = "com.example.map";
+        int wid = engine.openOrFocusWindow(pkg, "", 0, 0, 0, 0);
+        assertTrue(engine.updateWindowFrame(wid, 100, 120, 1100, 720, BridgeProtocol.PRES_FLOATING));
+        IntRect expected = engine.getWindowSnapshot(wid).frame;
+        assertTrue(engine.performWindowAction(wid, BridgeProtocol.WIN_ACTION_CLOSE, null));
+        DaemonConfig loaded = new DaemonConfig(conf);
+        loaded.loadAll();
+        assertTrue(loaded.getSavedWindowBounds(pkg).userAdjusted);
+        CompositorEngine reopened = new CompositorEngine(loaded,
+                new VirtualDisplayPool(new RecordingDriver(), 4, false), new FakeRuntime(), null);
+        int next = reopened.openOrFocusWindow(pkg, "", 0, 0, 0, 0);
+        reopened.attachWindowSurface(next, new Object(), 0, 0, 0, 60f);
+        reopened.reconcileWithSystemTasks();
+        WindowSession ws = reopened.getWindowSnapshot(next);
+        assertEquals(expected.width(), ws.frame.width());
+        assertEquals(expected.height(), ws.frame.height());
+        assertFalse(reopened.onAppOrientationRequested(ws.taskId, ws.displayId, pkg + "/.Map", 1, true));
+        assertEquals(expected.width(), ws.frame.width());
+        assertEquals(expected.height(), ws.frame.height());
+    }
+
+    @Test
+    public void untouchedWindowStillFollowsAppAfterReopen() {
+        DaemonConfig cfg = new DaemonConfig(new File(tmpDir.getRoot(), "untouched-memory.conf"));
+        cfg.updateRuntimeConfig(BridgeProtocol.INPUT_BACKEND_AUTO, 4, 1920, 1080, 240);
+        CompositorEngine engine = new CompositorEngine(cfg,
+                new VirtualDisplayPool(new RecordingDriver(), 4, false), new FakeRuntime(), null);
+        String pkg = "com.example.video";
+        int id = engine.openOrFocusWindow(pkg, "", 0, 0, 0, 0);
+        assertTrue(engine.performWindowAction(id, BridgeProtocol.WIN_ACTION_CLOSE, null));
+        assertFalse(cfg.getSavedWindowBounds(pkg).userAdjusted);
+        int reopened = engine.openOrFocusWindow(pkg, "", 0, 0, 0, 0);
+        engine.attachWindowSurface(reopened, new Object(), 0, 0, 0, 60f);
+        engine.reconcileWithSystemTasks();
+        WindowSession ws = engine.getWindowSnapshot(reopened);
+        assertTrue(engine.onAppOrientationRequested(ws.taskId, ws.displayId, pkg + "/.Video", 0, true));
+        assertTrue(ws.contentWidth > ws.contentHeight);
+    }
+
+    @Test
+    public void explicitTaskLayoutSupersedesTransientAppOrientation() {
+        DaemonConfig cfg = new DaemonConfig(new File(tmpDir.getRoot(), "restored-layout.conf"));
+        cfg.updateRuntimeConfig(BridgeProtocol.INPUT_BACKEND_AUTO, 4, 1920, 1080, 240);
+        CompositorEngine engine = new CompositorEngine(cfg,
+                new VirtualDisplayPool(new RecordingDriver(), 4, false), new FakeRuntime(), null);
+        String pkg = "com.example.map";
+        int id = engine.openOrFocusWindow(pkg, "", 0, 0, 0, 0);
+        engine.attachWindowSurface(id, new Object(), 0, 0, 0, 60f);
+        engine.reconcileWithSystemTasks();
+        WindowSession ws = engine.getWindowSnapshot(id);
+        assertTrue(engine.onAppOrientationRequested(ws.taskId, ws.displayId, pkg + "/.Home", 0, true));
+        assertNotNull(ws.preAutoOrientationFrame);
+        assertTrue(engine.updateWindowFrame(id, 100, 120, 1100, 720, BridgeProtocol.PRES_FLOATING));
+        assertNull(ws.preAutoOrientationFrame);
+        IntRect restored = ws.frame;
+        assertFalse(engine.onAppOrientationRequested(ws.taskId, ws.displayId, pkg + "/.Map", 1, true));
+        assertEquals(restored.width(), ws.frame.width());
+        assertEquals(restored.height(), ws.frame.height());
+    }
+
+    @Test
     public void testUpdateWindowFrameDoesNotChurnZOrderWhenAlreadyTopFocused() {
         File confF = new File(tmpDir.getRoot(), "zorder_main.conf");
         File profF = new File(tmpDir.getRoot(), "zorder_prof.conf");

@@ -22,9 +22,10 @@ data class SavedAppWindowBounds(
     val rightRatio: Float,
     val bottomRatio: Float,
     val presentation: String = BridgeProtocol.Presentation.FLOATING,
+    val userAdjusted: Boolean = true,
 ) {
     fun toDaemonLine(pkg: String): String =
-        "$pkg=${String.format(Locale.US, "%.4f,%.4f,%.4f,%.4f,%s", leftRatio, topRatio, rightRatio, bottomRatio, presentation)}"
+        "$pkg=${String.format(Locale.US, "%.4f,%.4f,%.4f,%.4f,%s,%d", leftRatio, topRatio, rightRatio, bottomRatio, presentation, if (userAdjusted) 1 else 0)}"
 }
 
 /**

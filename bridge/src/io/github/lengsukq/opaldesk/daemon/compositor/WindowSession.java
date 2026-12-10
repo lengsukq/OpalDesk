@@ -34,6 +34,8 @@ public final class WindowSession {
     /** Transient app-requested orientation never replaces the user's saved geometry. */
     public IntRect preAutoOrientationFrame;
     public boolean manualOrientationOverride;
+    /** User-chosen floating geometry, including explicitly restored task layouts. */
+    public boolean userAdjustedGeometry;
     public String orientationActivityKey = "";
     public int orientationRequest = Integer.MIN_VALUE;
 
@@ -159,7 +161,8 @@ public final class WindowSession {
         if (!profileType.isEmpty()) {
             b.put("profileType", profileType);
         }
-        if (!manualOrientationOverride && orientationRequest != Integer.MIN_VALUE && preStageFrame == null) {
+        if (!manualOrientationOverride && orientationRequest != Integer.MIN_VALUE && preStageFrame == null
+                && !(userAdjustedGeometry && BridgeProtocol.PRES_FLOATING.equals(presentation))) {
             b.put("appOrientationDirection", AppOrientationPolicy.direction(orientationRequest));
         }
         if (preAutoOrientationFrame != null) {

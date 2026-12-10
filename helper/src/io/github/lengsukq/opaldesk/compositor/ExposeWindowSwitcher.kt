@@ -161,7 +161,6 @@ internal fun WorkspaceExposeHost(
                 windows = preset.windows,
                 canvasW = canvasW,
                 canvasH = canvasH,
-                forceSyncBounds = true,
             )
         },
         onDeleteTaskLayout = { preset ->
