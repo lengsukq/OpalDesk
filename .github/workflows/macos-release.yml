@@ -1,0 +1,71 @@
+name: Build & Publish macOS Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing version tag to attach the macOS archive to'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Validate version and unchanged tagged application source
+        env:
+          TAG: ${{ inputs.release_tag }}
+        shell: bash
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git rev-parse --verify "refs/tags/$TAG"
+          VER="$(sed -nE 's/.*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' helper/build.gradle.kts | head -n 1)"
+          test "$TAG" = "v$VER"
+          # CI/test fixes may be newer than the immutable release tag.
+          # Do not attach a different application build to an existing release.
+          git diff --exit-code "refs/tags/$TAG" HEAD -- macos/OpalDeskMac/Sources macos/OpalDeskMac/Package.swift macos/OpalDeskMac/Package.resolved scripts/build-macos-app.sh scripts/generate-macos-icon.swift helper/build.gradle.kts
+          echo "TARGET_TAG=$TAG" >> "$GITHUB_ENV"
+
+      - name: Build, Test & Package OpalCast.app
+        env:
+          OPALDESK_CI_VIRTUAL_MAC: '1'
+          OPALDESK_SENTRY_DSN: ${{ secrets.OPALDESK_SENTRY_DSN }}
+          OPALDESK_SENTRY_TUNNEL_URL: ${{ secrets.OPALDESK_SENTRY_TUNNEL_URL }}
+          OPALDESK_FEEDBACK_STATUS_URL: ${{ secrets.OPALDESK_FEEDBACK_STATUS_URL }}
+        shell: bash
+        run: |
+          (cd macos/OpalDeskMac && swift test && swift build -c release)
+          bash scripts/build-macos-app.sh --skip-build
+          ARCHIVE="build/out/OpalCast_${TARGET_TAG}-macos.zip"
+          ditto -c -k --sequesterRsrc --keepParent build/out/OpalCast.app "$ARCHIVE"
+          codesign --verify --deep --strict build/out/OpalCast.app
+          unzip -tq "$ARCHIVE"
+          echo "MACOS_ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
+
+      - name: Upload macOS Build Artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: OpalCast-macOS_${{ env.TARGET_TAG }}
+          path: ${{ env.MACOS_ARCHIVE }}
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Attach macOS archive to existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if ! gh release view "$TARGET_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TARGET_TAG" --verify-tag --repo "$GITHUB_REPOSITORY" \
+              --title "OpalDesk $TARGET_TAG" --notes-file "scripts/$TARGET_TAG-notes.md" \
+              || gh release view "$TARGET_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
+          fi
+          gh release upload "$TARGET_TAG" "$MACOS_ARCHIVE" --clobber --repo "$GITHUB_REPOSITORY"

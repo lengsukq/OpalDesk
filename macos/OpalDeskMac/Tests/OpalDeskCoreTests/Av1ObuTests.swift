@@ -22,7 +22,13 @@ struct Av1ObuTests {
         #expect(OpalCastFrame.av1DecodeFailed().flags == 1)
     }
 
-    @Test("Hardware AV1 decodes actual OBU frame to screenshot", .enabled(if: Av1Obu.hardwareDecodeSupported))
+    // GitHub-hosted macOS VMs may advertise AV1 hardware capability while
+    // failing real hardware-only VideoToolbox decode. Keep this acceptance
+    // test mandatory on capable physical Macs, not on explicitly virtual CI.
+    @Test("Hardware AV1 decodes actual OBU frame to screenshot",
+          .enabled(if: Av1Obu.hardwareDecodeSupported &&
+                   ProcessInfo.processInfo.environment["OPALDESK_CI_VIRTUAL_MAC"] != "1",
+                   "Requires usable physical AV1 hardware"))
     func decode() async throws {
         let renderer = await MainActor.run { VideoDisplayRenderer() }
         renderer.configure(VideoConfigPayload(codec: .av1, width: 128, height: 128, dpi: 160, rotation: 0, fpsX100: 6000, displayMode: .dex, csd: Data()))

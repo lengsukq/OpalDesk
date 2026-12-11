@@ -423,6 +423,7 @@ jobs:
         id: package_macos
         shell: bash
         env:
+          OPALDESK_CI_VIRTUAL_MAC: '1'
           OPALDESK_SENTRY_DSN: ${{ secrets.OPALDESK_SENTRY_DSN }}
           OPALDESK_SENTRY_TUNNEL_URL: ${{ secrets.OPALDESK_SENTRY_TUNNEL_URL }}
           OPALDESK_FEEDBACK_STATUS_URL: ${{ secrets.OPALDESK_FEEDBACK_STATUS_URL }}
