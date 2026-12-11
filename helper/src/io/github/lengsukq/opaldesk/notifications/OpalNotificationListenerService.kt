@@ -40,6 +40,7 @@ class OpalNotificationListenerService : NotificationListenerService() {
         OpalCallControlBridge.clearCallNotifications(applicationContext)
         OpalNotificationStore.bindService(null)
         super.onListenerDisconnected()
+        OpalNotificationStore.refreshAccessState(applicationContext)
     }
 
     override fun onDestroy() {

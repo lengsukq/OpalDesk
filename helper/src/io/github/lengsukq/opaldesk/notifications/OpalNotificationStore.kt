@@ -4,8 +4,13 @@ import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
+import android.service.notification.NotificationListenerService
 import io.github.lengsukq.opaldesk.BridgeClient
+import io.github.lengsukq.opaldesk.diagnostics.OpalLogStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -199,6 +204,37 @@ object OpalNotificationStore {
     @Volatile
     private var activeService: OpalNotificationListenerService? = null
 
+    private val rebindHandler by lazy { Handler(Looper.getMainLooper()) }
+    private var rebindPending = false
+    private var lastRebindAttemptMs: Long? = null
+
+    /**
+     * A grant survives an APK update, but some OEMs fail to reconnect the service.
+     * Request the platform rebind without toggling the grant or enabling a revoked
+     * listener. Coalesce requests from startup, resume and disconnect.
+     */
+    @Synchronized
+    private fun requestRebindIfNeeded(ctx: Context) {
+        val app = ctx.applicationContext
+        if (rebindPending || !NotificationRebindPolicy.shouldRequest(
+                granted = isAccessGranted(app), connected = _listenerConnectedFlow.value,
+                lastAttemptMs = lastRebindAttemptMs, nowMs = SystemClock.elapsedRealtime())) return
+        rebindPending = true
+        rebindHandler.postDelayed({
+            synchronized(this) {
+                rebindPending = false
+                if (!NotificationRebindPolicy.shouldRequest(
+                        granted = isAccessGranted(app), connected = _listenerConnectedFlow.value,
+                        lastAttemptMs = lastRebindAttemptMs, nowMs = SystemClock.elapsedRealtime())) return@synchronized
+                lastRebindAttemptMs = SystemClock.elapsedRealtime()
+                val component = ComponentName(app, OpalNotificationListenerService::class.java)
+                runCatching { NotificationListenerService.requestRebind(component) }
+                    .onSuccess { OpalLogStore.i("Notifications", "listener_rebind_requested") }
+                    .onFailure { OpalLogStore.w("Notifications", "listener_rebind_failed type=${it.javaClass.simpleName}") }
+            }
+        }, 1_500L)
+    }
+
     fun bindService(service: OpalNotificationListenerService?) {
         activeService = service
         _listenerConnectedFlow.value = service != null
@@ -341,6 +377,7 @@ object OpalNotificationStore {
     fun refreshAccessState(ctx: Context): Boolean {
         val granted = isAccessGranted(ctx)
         _accessGrantedFlow.value = granted
+        if (granted && !_listenerConnectedFlow.value) requestRebindIfNeeded(ctx)
         return granted
     }
 
@@ -350,10 +387,10 @@ object OpalNotificationStore {
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         val nmGranted = runCatching { nm?.isNotificationListenerAccessGranted(cn) == true }.getOrDefault(false)
         if (nmGranted) return true
-        val enabled = Settings.Secure.getString(ctx.contentResolver, "enabled_notification_listeners").orEmpty()
-        return enabled.contains(cn.flattenToString()) ||
-            enabled.contains(cn.flattenToShortString()) ||
-            enabled.contains(ctx.packageName)
+        val enabled = runCatching {
+            Settings.Secure.getString(ctx.contentResolver, "enabled_notification_listeners")
+        }.getOrNull().orEmpty()
+        return enabled.split(':').any { ComponentName.unflattenFromString(it) == cn }
     }
 
     fun openNotificationAccessSettings(ctx: Context) {

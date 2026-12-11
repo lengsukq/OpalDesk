@@ -17,5 +17,6 @@ class OpalDeskApplication : Application() {
         OpalLogStore.init(this)
         FeedbackHistoryStore.init(this)
         OpalSentry.init(this)
+        io.github.lengsukq.opaldesk.notifications.OpalNotificationStore.refreshAccessState(this)
     }
 }
