@@ -172,6 +172,8 @@ class OpalCastWebApp {
       onRequestIdr: () => this.sendOpalFrame(TYPE_REQUEST_IDR),
       onStats: (st) => {
         this.remoteFps = st.fps;
+        this.av1DecodeMs = st.av1DecodeMs;
+        this.videoDecodeQueueSize = st.queueSize;
         this.updateTelemetry();
       },
       onLog: (level, msg) => this.diagnostics?.log(level, 'Video', msg),
@@ -290,7 +292,7 @@ class OpalCastWebApp {
     this.diagnostics?.log(
       'I',
       'Video',
-      `WebCodecs probe h264=${caps.h264} (hw=${Boolean(caps.h264Hw)}) hevc=${caps.hevc}`
+      `WebCodecs probe h264=${caps.h264} (hw=${Boolean(caps.h264Hw)}) hevc=${caps.hevc} av1=${caps.av1}`
     );
     const badge = $('codecBadge');
     if (!caps.supported) {
@@ -303,7 +305,9 @@ class OpalCastWebApp {
       const codecSelect = $('castCodecSelect');
       if (codecSelect) {
         const merged = resolveMergedCastPrefs(this.desktop);
-        codecSelect.value = resolveAutoCodecPreference({ hevcSupported: caps.hevc, savedCodec: merged.preferredCodec });
+        const av1Opt = codecSelect.querySelector('option[value="av1"]');
+        if (av1Opt) av1Opt.disabled = !caps.av1;
+        codecSelect.value = resolveAutoCodecPreference({ hevcSupported: caps.hevc, av1Supported: caps.av1, savedCodec: merged.preferredCodec });
         if (!caps.hevc) {
           const hevcOpt = codecSelect.querySelector('option[value="hevc"]');
           if (hevcOpt) hevcOpt.textContent = t('cast.codecHevcNoHw');

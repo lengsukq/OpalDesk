@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { OpalVideoDecoder, probeVideoCodecs } from '../js/video_decoder.js';
-import { FLAG_VIDEO_KEYFRAME, VIDEO_CODEC_H264, VIDEO_CODEC_HEVC } from '../js/protocol.js';
+import { FLAG_VIDEO_KEYFRAME, VIDEO_CODEC_H264, VIDEO_CODEC_HEVC, VIDEO_CODEC_AV1 } from '../js/protocol.js';
+import { parseAv1Config } from '../js/av1.js';
 
 const H264_CSD = new Uint8Array([
   0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x2a, 0xac, 0xd9,
@@ -122,6 +123,17 @@ test('OpalVideoDecoder rebuilds and cascades from hw-avcc-ll to auto-annexb-ll o
   dec.decodeFrame(H264_P_FRAME, 0, 3000n);
   assert.equal(created[1].decodedChunks.length, 2);
   assert.equal(decodedLogs.some((l) => l.msg.includes('First frame decoded')), true);
+});
+
+test('AV1 parses a real Main8 OBU stream and initializes from inline sequence header', () => {
+  const sample = Uint8Array.of(0x12, 0x00, 0x0a, 0x0b, 0x02, 0x00, 0x00, 0x05, 0x19, 0xbf, 0xff, 0x12, 0xbe, 0x40, 0x10, 0x32, 0x11, 0x10, 0x00, 0x8b, 0x00, 0x81, 0x45, 0x08, 0x20, 0x40, 0x00, 0x00, 0x03, 0x24, 0xff, 0xcc, 0x87, 0x4f);
+  assert.equal(parseAv1Config(sample).codecString, 'av01.0.00M.08');
+  const { FakeVideoDecoder, created } = makeFakeDecoderClass();
+  const decoder = new OpalVideoDecoder(null, { VideoDecoderClass: FakeVideoDecoder, EncodedVideoChunkClass: FakeEncodedVideoChunk });
+  decoder.configure({ codec: VIDEO_CODEC_AV1, width: 128, height: 128, fpsX100: 6000, csdAnnexB: new Uint8Array() });
+  decoder.decodeFrame(sample, FLAG_VIDEO_KEYFRAME, 1n);
+  assert.deepEqual(created[0].decodedChunks[0].data, sample);
+  decoder.reset();
 });
 
 test('OpalVideoDecoder automatically downgrades HEVC session to H.264 when all HEVC tiers fail', () => {
@@ -357,5 +369,31 @@ test('OpalVideoDecoder still recovers on decode errors after resize and ignores 
 test('probeVideoCodecs returns capabilities via injected VideoDecoderClass', async () => {
   const { FakeVideoDecoder } = makeFakeDecoderClass();
   const caps = await probeVideoCodecs(FakeVideoDecoder);
-  assert.deepEqual(caps, { supported: true, h264: true, h264Hw: true, hevc: true });
+  assert.deepEqual(caps, { supported: true, h264: true, h264Hw: true, hevc: true, av1: false });
+});
+
+test('AV1 OBU configuration and keyframe sequence reinjection', () => {
+  const csd = Uint8Array.of(0x0a, 0x0b, 0x02, 0x00, 0x00, 0x05, 0x19, 0xbf, 0xff, 0x12, 0xbe, 0x40, 0x10);
+  const frame = Uint8Array.of(0x32, 1, 0x00);
+  const { FakeVideoDecoder, created } = makeFakeDecoderClass();
+  const decoder = new OpalVideoDecoder(null, { VideoDecoderClass: FakeVideoDecoder, EncodedVideoChunkClass: FakeEncodedVideoChunk });
+  assert.ok(parseAv1Config(csd));
+  assert.equal(parseAv1Config(Uint8Array.of(0x0a, 8, 0)), null);
+  assert.equal(decoder.configure({ codec: VIDEO_CODEC_AV1, width: 1920, height: 1080, fpsX100: 6000, csdAnnexB: csd }), true);
+  decoder.decodeFrame(frame, FLAG_VIDEO_KEYFRAME, 1n);
+  assert.equal(created[0].configs[0].description, undefined);
+  assert.deepEqual(created[0].decodedChunks[0].data, new Uint8Array([...csd, ...frame]));
+  decoder.reset();
+});
+
+test('AV1 decoder error triggers session fallback to HEVC', () => {
+  const { FakeVideoDecoder } = makeFakeDecoderClass({ failWhen: () => true });
+  const fallback = [];
+  const decoder = new OpalVideoDecoder(null, { VideoDecoderClass: FakeVideoDecoder, EncodedVideoChunkClass: FakeEncodedVideoChunk, onCodecFallback: c => fallback.push(c) });
+  decoder.configure({ codec: VIDEO_CODEC_AV1, width: 1920, height: 1080, fpsX100: 6000, csdAnnexB: Uint8Array.of(0x0a, 0x0b, 0x02, 0x00, 0x00, 0x05, 0x19, 0xbf, 0xff, 0x12, 0xbe, 0x40, 0x10) });
+  decoder.decodeFrame(Uint8Array.of(0x32, 1, 0x00), FLAG_VIDEO_KEYFRAME, 1n);
+  assert.deepEqual(fallback, ['hevc']);
+  assert.equal(decoder.configure({ codec: VIDEO_CODEC_AV1, width: 1920, height: 1080, fpsX100: 6000, csdAnnexB: Uint8Array.of(0x0a, 0x0b, 0x02, 0x00, 0x00, 0x05, 0x19, 0xbf, 0xff, 0x12, 0xbe, 0x40, 0x10) }), false);
+  assert.deepEqual(fallback, ['hevc']);
+  decoder.reset();
 });

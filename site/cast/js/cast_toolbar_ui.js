@@ -22,6 +22,7 @@ import {
   TYPE_MIC_CONFIG,
   TYPE_SYSTEM_ACTION,
   VIDEO_CODEC_HEVC,
+  VIDEO_CODEC_AV1,
 } from './protocol.js';
 import { loadSavedDevices, REVEAL_HANDLE_HOVER_DELAY_MS } from './cast_storage.js';
 import { t } from './i18n.js';
@@ -516,7 +517,10 @@ export function updateTelemetry(app) {
   const parts = [`${app.remoteWidth}×${app.remoteHeight}`];
   if (app.remoteFps > 0) parts.push(`${app.remoteFps}fps`);
   if (app.lastRttMs > 0) parts.push(`${app.lastRttMs}ms`);
-  parts.push(app.remoteCodecId === VIDEO_CODEC_HEVC ? 'HEVC' : 'H.264');
+  parts.push(app.remoteCodecId === VIDEO_CODEC_AV1 ? 'AV1' : app.remoteCodecId === VIDEO_CODEC_HEVC ? 'HEVC' : 'H.264');
+  if (app.remoteCodecId === VIDEO_CODEC_AV1 && app.av1DecodeMs != null) {
+    parts.push(`decode ${app.av1DecodeMs}ms / q${app.videoDecodeQueueSize || 0}`);
+  }
   if (app.bitrateMode === 'auto') {
     parts.push(
       app.autoAdaptiveBitrateKbps > 0

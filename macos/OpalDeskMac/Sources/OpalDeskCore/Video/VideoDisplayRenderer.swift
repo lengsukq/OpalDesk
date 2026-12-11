@@ -62,6 +62,9 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
     private struct DecoderState: @unchecked Sendable {
         var codec: OpalCastVideoCodec = .hevc
         var parameterSets = ExtractedParameterSets()
+        var av1Sequence: Av1Obu.Sequence?
+        var av1FailureSent = false
+        var av1FallbackGeneration: UInt64 = 0
         var formatDescription: CMVideoFormatDescription?
         var awaitingKeyframe: Bool = true
         var pendingDecodeFrames: Int = 0
@@ -85,8 +88,10 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
     private let state = OSAllocatedUnfairLock(initialState: DecoderState())
     private let callbacks = OSAllocatedUnfairLock<(
         onRequestIDR: (@Sendable () -> Void)?,
-        onMetricsUpdate: (@Sendable (VideoRendererMetrics) -> Void)?
-    )>(initialState: (nil, nil))
+        onMetricsUpdate: (@Sendable (VideoRendererMetrics) -> Void)?,
+        onAv1DecodeFailed: (@Sendable () -> Void)?,
+        onAv1FallbackTimeout: (@Sendable () -> Void)?
+    )>(initialState: (nil, nil, nil, nil))
     private let frameTaps = OSAllocatedUnfairLock<[UUID: EncodedFrameTap]>(initialState: [:])
 
     @MainActor
@@ -100,11 +105,15 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
 
     public func setCallbacks(
         onRequestIDR: (@Sendable () -> Void)?,
-        onMetricsUpdate: (@Sendable (VideoRendererMetrics) -> Void)?
+        onMetricsUpdate: (@Sendable (VideoRendererMetrics) -> Void)?,
+        onAv1DecodeFailed: (@Sendable () -> Void)? = nil,
+        onAv1FallbackTimeout: (@Sendable () -> Void)? = nil
     ) {
         callbacks.withLock {
             $0.onRequestIDR = onRequestIDR
             $0.onMetricsUpdate = onMetricsUpdate
+            $0.onAv1DecodeFailed = onAv1DecodeFailed
+            $0.onAv1FallbackTimeout = onAv1FallbackTimeout
         }
     }
 
@@ -275,6 +284,8 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
     public func reset() {
         let resetGeneration: UInt64 = state.withLock { s in
             s.streamGeneration &+= 1
+            s.av1FailureSent = false
+            s.av1FallbackGeneration &+= 1
             s.pendingDecodeFrames = 0
             s.awaitingKeyframe = true
             s.cachedGopSamples.removeAll(keepingCapacity: false)
@@ -288,6 +299,7 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
             let stillCurrent: Bool = self.state.withLock { s in
                 guard s.streamGeneration == resetGeneration else { return false }
                 s.parameterSets = ExtractedParameterSets()
+                s.av1Sequence = nil
                 s.formatDescription = nil
                 s.awaitingKeyframe = true
                 s.firstFramePending = true
@@ -314,7 +326,10 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
             let extracted = AnnexBParser.extractParameterSets(from: units, codec: config.codec)
 
             let createdFormat: CMVideoFormatDescription?
-            if extracted.isComplete(for: config.codec) {
+            let av1Sequence = config.codec == .av1 ? Av1Obu.sequence(in: config.csd) : nil
+            if config.codec == .av1 {
+                createdFormat = av1Sequence.flatMap { Av1Obu.formatDescription(sequence: $0, width: Int(config.width), height: Int(config.height)) }
+            } else if extracted.isComplete(for: config.codec) {
                 do {
                     createdFormat = try AnnexBParser.makeFormatDescription(from: extracted, codec: config.codec)
                 } catch {
@@ -327,8 +342,13 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
 
             let metricsSnapshot: VideoRendererMetrics? = self.state.withLock { s in
                 guard s.streamGeneration == configGeneration else { return nil }
+                if config.codec != .av1 {
+                    s.av1FailureSent = false
+                    s.av1FallbackGeneration &+= 1
+                }
                 s.codec = config.codec
                 s.parameterSets = extracted
+                s.av1Sequence = av1Sequence
                 s.formatDescription = createdFormat
                 s.awaitingKeyframe = true
                 s.firstFramePending = true
@@ -395,26 +415,44 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
         guard !payload.isEmpty else { return }
 
         let renderer = sampleRenderer
+        let codec = state.withLock { $0.codec }
+        if codec == .av1 && state.withLock({ $0.av1FailureSent }) { return }
         if renderer.status == .failed {
+            if codec == .av1 {
+                reportAv1Failure()
+                return
+            }
             OpalDeskLog.warn("video", "Renderer failed; flushing and requesting IDR: \(renderer.error?.localizedDescription ?? "unknown")")
             renderer.flush()
             state.withLock { $0.awaitingKeyframe = true }
             requestIDRThrottled()
         }
 
-        let codec = state.withLock { $0.codec }
-        let ranges = AnnexBParser.splitNALRanges(from: payload, codec: codec)
-        guard !ranges.isEmpty else { return }
+        let ranges = codec == .av1 ? [] : AnnexBParser.splitNALRanges(from: payload, codec: codec)
+        guard codec == .av1 || !ranges.isEmpty else { return }
 
         // Handle inline SPS/PPS/VPS updates only when parameter-set NALs are actually present.
-        if flags.contains(.configInline) || AnnexBParser.hasParameterSetNAL(in: ranges, codec: codec) {
+        if codec == .av1 {
+            if flags.contains(.keyframe), let sequence = Av1Obu.sequence(in: payload) {
+                let (previous, width, height) = state.withLock { ($0.av1Sequence, $0.metrics.width, $0.metrics.height) }
+                if sequence != previous || state.withLock({ $0.formatDescription == nil }) {
+                    let desc = Av1Obu.formatDescription(sequence: sequence, width: width, height: height)
+                    state.withLock { s in
+                        s.av1Sequence = sequence
+                        s.formatDescription = desc
+                        s.awaitingKeyframe = true
+                    }
+                    renderer.flush()
+                }
+            }
+        } else if flags.contains(.configInline) || AnnexBParser.hasParameterSetNAL(in: ranges, codec: codec) {
             let inlineParams = AnnexBParser.extractParameterSets(from: payload, ranges: ranges, codec: codec)
             if !inlineParams.sps.isEmpty || !inlineParams.pps.isEmpty || !inlineParams.vps.isEmpty {
                 updateParameterSetsIfChanged(inlineParams, codec: codec)
             }
         }
 
-        let (vclByteCount, containsKeyframeNAL) = AnnexBParser.inspectLengthPrefixed(ranges: ranges, codec: codec)
+        let (vclByteCount, containsKeyframeNAL) = codec == .av1 ? (payload.count, false) : AnnexBParser.inspectLengthPrefixed(ranges: ranges, codec: codec)
         guard vclByteCount > 0 else { return }
 
         let isKeyframe = flags.contains(.keyframe) || containsKeyframeNAL
@@ -435,6 +473,10 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
         }
 
         guard let formatDescription = formatDesc, !shouldDropForIDR else {
+            if codec == .av1 && isKeyframe && formatDesc == nil {
+                reportAv1Failure()
+                return
+            }
             requestIDRThrottled()
             return
         }
@@ -458,6 +500,7 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
             timestampUs: timestampUs,
             isKeyframe: isKeyframe
         ) else {
+            if codec == .av1 { reportAv1Failure() }
             state.withLock { $0.metrics.droppedFrames += 1 }
             return
         }
@@ -505,6 +548,32 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
         }
 
         recordDecodedFrame(byteCount: payload.count, formatDescription: formatDescription)
+    }
+
+    private func reportAv1Failure() {
+        let generation: UInt64? = state.withLock { s in
+            guard s.codec == .av1, !s.av1FailureSent else { return nil }
+            s.av1FailureSent = true
+            s.av1FallbackGeneration &+= 1
+            return s.av1FallbackGeneration
+        }
+        if let generation {
+            OpalDeskLog.warn("video", "AV1 decoding failed; requesting session codec downgrade")
+            retryAv1Fallback(generation: generation, attempt: 0)
+        }
+    }
+
+    private func retryAv1Fallback(generation: UInt64, attempt: Int) {
+        guard state.withLock({ $0.av1FailureSent && $0.codec == .av1 && $0.av1FallbackGeneration == generation }) else { return }
+        if attempt >= 10 {
+            OpalDeskLog.warn("video", "AV1 codec downgrade timed out")
+            callbacks.withLock { $0.onAv1FallbackTimeout }?()
+            return
+        }
+        callbacks.withLock { $0.onAv1DecodeFailed }?()
+        decodeQueue.asyncAfter(deadline: .now() + 1) { [weak self] in
+            self?.retryAv1Fallback(generation: generation, attempt: attempt + 1)
+        }
     }
 
     private func updateParameterSetsIfChanged(_ incoming: ExtractedParameterSets, codec: OpalCastVideoCodec) {
@@ -595,12 +664,12 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
         }
 
         let destBytes = UnsafeMutableRawPointer(dataPointer).assumingMemoryBound(to: UInt8.self)
-        let written = AnnexBParser.writeLengthPrefixed(
-            from: sourcePayload,
-            ranges: ranges,
-            codec: codec,
-            into: destBytes
-        )
+        let written: Int
+        if codec == .av1 {
+            written = sourcePayload.copyBytes(to: UnsafeMutableBufferPointer(start: destBytes, count: dataLength))
+        } else {
+            written = AnnexBParser.writeLengthPrefixed(from: sourcePayload, ranges: ranges, codec: codec, into: destBytes)
+        }
         guard written == dataLength else {
             OpalDeskLog.video.warning("Length-prefixed write mismatch: expected=\(dataLength) written=\(written)")
             return nil
@@ -715,10 +784,14 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
         guard !sampleBuffers.isEmpty else { return nil }
 
         var session: VTDecompressionSession?
+        let isAv1 = CMFormatDescriptionGetMediaSubType(formatDescription) == kCMVideoCodecType_AV1
+        let specification: CFDictionary? = isAv1
+            ? [kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder as String: true] as CFDictionary
+            : nil
         let createStatus = VTDecompressionSessionCreate(
             allocator: kCFAllocatorDefault,
             formatDescription: formatDescription,
-            decoderSpecification: nil,
+            decoderSpecification: specification,
             imageBufferAttributes: nil,
             outputCallback: nil,
             decompressionSessionOut: &session

@@ -55,6 +55,10 @@ public struct OpalCastFrame: Sendable, Equatable {
         OpalCastFrame(type: .requestIdr)
     }
 
+    public static func av1DecodeFailed() -> OpalCastFrame {
+        OpalCastFrame(type: .requestIdr, flags: 0x01)
+    }
+
     public static func inputMouse(_ payload: InputMousePayload) -> OpalCastFrame {
         OpalCastFrame(type: .inputMouse, payload: payload.encode())
     }

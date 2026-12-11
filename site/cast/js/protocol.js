@@ -57,6 +57,8 @@ export const TYPE_CALL_ACTION = 0x35;
 
 export const VIDEO_CODEC_H264 = 1;
 export const VIDEO_CODEC_HEVC = 2;
+export const VIDEO_CODEC_AV1 = 3;
+export const FLAG_IDR_AV1_DECODE_FAILED = 1;
 export const AUDIO_CODEC_AAC_LC = 1;
 
 export const FLAG_VIDEO_KEYFRAME = 0x01;
@@ -245,7 +247,8 @@ export function fitDimensionsToMaxBounds(reqW, reqH, maxW, maxH, align = 8) {
   return { width: w, height: h };
 }
 
-export function resolveAutoCodecPreference({ hevcSupported = false, savedCodec = '' } = {}) {
+export function resolveAutoCodecPreference({ hevcSupported = false, av1Supported = false, savedCodec = '' } = {}) {
+  if (savedCodec === 'av1' && av1Supported) return 'av1';
   if (savedCodec === 'hevc' || savedCodec === 'h264') {
     if (savedCodec === 'hevc' && !hevcSupported) return 'h264';
     return savedCodec;
@@ -257,6 +260,7 @@ export function encodeHello({
   clientName = 'OpalCast Web',
   clientId = '',
   preferredCodec = 'h264',
+  av1FallbackHevc = false,
   width = 1920,
   height = 1080,
   dpi = 220,
@@ -297,6 +301,7 @@ export function encodeHello({
     appPackage,
     appActivity,
   };
+  if (preferredCodec === 'av1') payloadObj.av1FallbackHevc = Boolean(av1FallbackHevc);
   if (normalizedAppUserId > 0) {
     payloadObj.appUserId = normalizedAppUserId;
   }

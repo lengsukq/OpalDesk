@@ -47,7 +47,7 @@ export function loadCodecPref() {
 
 export function saveCodecPref(codec) {
   try {
-    if (codec === 'hevc' || codec === 'h264') {
+    if (['av1', 'hevc', 'h264'].includes(codec)) {
       localStorage.setItem(STORAGE_CODEC, codec);
     }
   } catch {
@@ -98,7 +98,7 @@ export function loadLocalCastPrefs() {
 
 export function saveLocalCastPrefs(patch = {}) {
   try {
-    if (patch.preferredCodec === 'hevc' || patch.preferredCodec === 'h264') {
+    if (['av1', 'hevc', 'h264'].includes(patch.preferredCodec)) {
       localStorage.setItem(STORAGE_CODEC, patch.preferredCodec);
     }
     if (typeof patch.targetFps === 'number' && SUPPORTED_FPS_OPTIONS.includes(patch.targetFps)) {

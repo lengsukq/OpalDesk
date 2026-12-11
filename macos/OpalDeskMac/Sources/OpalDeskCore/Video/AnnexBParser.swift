@@ -43,6 +43,8 @@ public struct ExtractedParameterSets: Sendable, Equatable {
         case .hevc:
             let validVPS = !vps.isEmpty && vps.allSatisfy { !$0.isEmpty }
             return validVPS && validSPS && validPPS
+        case .av1:
+            return false
         }
     }
 }
@@ -83,7 +85,7 @@ public enum AnnexBParser {
     /// Zero-copy Annex-B start-code scanner returning byte ranges inside `data` (relative to `0..<data.count`).
     public static func splitNALRanges(from data: Data, codec: OpalCastVideoCodec) -> [AnnexBNALRange] {
         let count = data.count
-        guard count >= 4 else { return [] }
+        guard codec != .av1, count >= 4 else { return [] }
 
         return data.withUnsafeBytes { rawBuf -> [AnnexBNALRange] in
             guard let base = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return [] }
@@ -145,6 +147,7 @@ public enum AnnexBParser {
                 if r.nalType == h264SPS || r.nalType == h264PPS { return true }
             case .hevc:
                 if r.nalType == hevcVPS || r.nalType == hevcSPS || r.nalType == hevcPPS { return true }
+            case .av1: return false
             }
         }
         return false
@@ -174,6 +177,7 @@ public enum AnnexBParser {
                     } else if r.nalType == hevcPPS {
                         result.pps.append(Data(bytes: base.advanced(by: r.range.lowerBound), count: r.range.count))
                     }
+                case .av1: break
                 }
             }
         }
@@ -201,6 +205,7 @@ public enum AnnexBParser {
                 } else if unit.nalType == hevcPPS {
                     result.pps.append(unit.data)
                 }
+            case .av1: break
             }
         }
         return result
@@ -212,6 +217,7 @@ public enum AnnexBParser {
             return nalType == h264SPS || nalType == h264PPS || nalType == h264AUD
         case .hevc:
             return nalType == hevcVPS || nalType == hevcSPS || nalType == hevcPPS || nalType == hevcAUD
+        case .av1: return false
         }
     }
 
@@ -225,6 +231,7 @@ public enum AnnexBParser {
             return nalType == h264IDR
         case .hevc:
             return nalType == hevcIDRW || nalType == hevcIDRN || nalType == hevcCRA
+        case .av1: return false
         }
     }
 
@@ -322,6 +329,8 @@ public enum AnnexBParser {
             orderedSets = parameterSets.sps + parameterSets.pps
         case .hevc:
             orderedSets = parameterSets.vps + parameterSets.sps + parameterSets.pps
+        case .av1:
+            throw AnnexBError.incompleteParameterSets(codec)
         }
         guard orderedSets.allSatisfy({ !$0.isEmpty }) else {
             throw AnnexBError.incompleteParameterSets(codec)
@@ -356,6 +365,7 @@ public enum AnnexBParser {
                             extensions: nil,
                             formatDescriptionOut: &formatDescription
                         )
+                    case .av1: return kCMFormatDescriptionError_InvalidParameter
                     }
                 }
             }
@@ -390,6 +400,7 @@ public enum AnnexBParser {
             nalType = headerByte & 0x1F
         case .hevc:
             nalType = (headerByte >> 1) & 0x3F
+        case .av1: return
         }
         ranges.append(AnnexBNALRange(range: start..<end, nalType: nalType))
     }

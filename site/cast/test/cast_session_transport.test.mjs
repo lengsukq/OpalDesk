@@ -14,6 +14,28 @@ test('socket teardown releases held inputs before clearing authentication and cl
   assert.equal(app.ws, null);
 });
 
+test('AV1 downgrade sends a session control request without changing preferences or closing transport', async () => {
+  const oldSetTimeout = globalThis.setTimeout;
+  const scheduled = [];
+  globalThis.setTimeout = fn => { scheduled.push(fn); return 1; };
+  try {
+    const sent = [];
+    const app = {
+      connected: true, ws: {}, remoteCodecId: 3, codecCaps: { hevc: true },
+      showToast() {}, sendOpalFrame(type, flags) { sent.push([type, flags]); },
+      persistCastPrefs() { assert.fail('AV1 preference must be preserved'); },
+    };
+    handleAutoCodecFallback(app, 'hevc');
+    assert.deepEqual(sent, [[0x22, 1]]);
+    scheduled.shift()(); // first request lost
+    assert.equal(sent.length, 2);
+    app.remoteCodecId = 2; // VIDEO_CONFIG acknowledged
+    scheduled.shift()();
+    assert.equal(sent.length, 2);
+    assert.equal(app.hevcFallbackInProgress, false);
+  } finally { globalThis.setTimeout = oldSetTimeout; }
+});
+
 test('automatic HEVC downgrade keeps current mute instead of lobby audio preference', { timeout: 2000 }, async () => {
   const oldDocument = globalThis.document;
   const oldWebSocket = globalThis.WebSocket;
@@ -36,12 +58,12 @@ test('automatic HEVC downgrade keeps current mute instead of lobby audio prefere
         audio: { muted, reset() { this.muted = false; } },
         video: { reset() {} }, mic: { stop() {} }, camera: { stop() {} },
         syncMicUi() {}, syncCameraUi() {}, syncBlackoutUi() {}, syncRemoteFullscreenUi() {},
-        persistCastPrefs() {}, showToast() {}, sendOpalFrame() { events.push('disconnect'); },
+        persistCastPrefs() { assert.fail('Automatic downgrade must not overwrite user settings'); }, showToast() {}, sendOpalFrame() { events.push('disconnect'); },
         startCastConnection(options) { resume(options); },
       };
       elements.set('castAudioCheck', { checked: muted });
       handleAutoCodecFallback(app, 'h264');
-      assert.deepEqual(await reconnected, { audioOverride: !muted });
+      assert.deepEqual(await reconnected, { audioOverride: !muted, codecOverride: 'h264' });
       assert.ok(events.indexOf('release') < events.indexOf('disconnect'));
     }
   } finally {

@@ -307,7 +307,7 @@ export function computeAdaptiveAutoBitrateStep({
 }
 
 export function normalizeCastPrefs(raw = {}) {
-  const codec = raw?.preferredCodec === 'hevc' || raw?.preferredCodec === 'h264'
+  const codec = ['av1', 'hevc', 'h264'].includes(raw?.preferredCodec)
     ? raw.preferredCodec
     : '';
   const fpsNum = Number(raw?.targetFps || 0);

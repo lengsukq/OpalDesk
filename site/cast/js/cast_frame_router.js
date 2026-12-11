@@ -35,6 +35,7 @@ import {
   TYPE_PONG,
   TYPE_VIDEO_CONFIG,
   TYPE_VIDEO_FRAME,
+  VIDEO_CODEC_AV1,
 } from './protocol.js';
 import { getSavedToken, saveDeviceRecord } from './cast_storage.js';
 import { t } from './i18n.js';
@@ -186,6 +187,11 @@ export function handleDownlinkFrame(app, frame) {
     case TYPE_VIDEO_CONFIG: {
       const cfg = decodeVideoConfig(frame.payload);
       app.remoteCodecId = cfg.codec;
+      if (cfg.codec !== VIDEO_CODEC_AV1) {
+        app.hevcFallbackInProgress = false;
+        app.av1DecodeMs = null;
+        app.videoDecodeQueueSize = 0;
+      }
       app.video.configure(cfg);
       break;
     }

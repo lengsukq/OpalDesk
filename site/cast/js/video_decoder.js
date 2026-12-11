@@ -18,7 +18,8 @@ import {
   parameterSetsEqual,
   splitNalUnits,
 } from './annexb.js';
-import { FLAG_VIDEO_KEYFRAME, VIDEO_CODEC_H264, VIDEO_CODEC_HEVC } from './protocol.js';
+import { FLAG_VIDEO_KEYFRAME, VIDEO_CODEC_H264, VIDEO_CODEC_HEVC, VIDEO_CODEC_AV1 } from './protocol.js';
+import { parseAv1Config } from './av1.js';
 
 const MAX_DECODE_QUEUE = 4;
 const MAX_TRANSIENT_RETRIES = 2;
@@ -37,12 +38,21 @@ const HEVC_DECODE_TIERS = Object.freeze([
 ]);
 
 export function getDecoderTiers(codecId) {
+  if (codecId === VIDEO_CODEC_AV1) return AV1_DECODE_TIERS;
   return codecId === VIDEO_CODEC_HEVC ? HEVC_DECODE_TIERS : H264_DECODE_TIERS;
 }
 
+function parameterBytesEqual(a, b) {
+  return !!a && !!b && a.length === b.length && a.every((value, i) => value === b[i]);
+}
+
+const AV1_DECODE_TIERS = Object.freeze([
+  Object.freeze({ format: 'obu', hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true, label: 'av1-hw-obu-ll' }),
+]);
+
 export async function probeVideoCodecs(VideoDecoderClass = globalThis.VideoDecoder) {
   if (typeof VideoDecoderClass === 'undefined') {
-    return { supported: false, h264: false, h264Hw: false, hevc: false };
+    return { supported: false, h264: false, h264Hw: false, hevc: false, av1: false };
   }
   const check = async (codec, hardwareAcceleration = 'prefer-hardware') => {
     try {
@@ -57,11 +67,33 @@ export async function probeVideoCodecs(VideoDecoderClass = globalThis.VideoDecod
     } catch {
       return false;
     }
+    if (this.codecId === VIDEO_CODEC_AV1) {
+      const start = this.av1Pending.get(frame.timestamp);
+      if (start !== undefined) {
+        // Low-latency stream: hidden/reference-only OBUs need not produce an output.
+        for (const ts of this.av1Pending.keys()) {
+          if (ts <= frame.timestamp) this.av1Pending.delete(ts);
+        }
+        const latency = performance.now() - start;
+        this.av1DecodeMs = this.av1DecodeMs ? this.av1DecodeMs * 0.9 + latency * 0.1 : latency;
+        if (this.av1DecodeMs > Math.max(100, 4000 / this.fps)) {
+          if (this.av1SlowSince === null) this.av1SlowSince = performance.now();
+          if (performance.now() - this.av1SlowSince >= 3000) {
+            frame.close();
+            this.handleAllTiersExhausted('Sustained AV1 decode latency');
+            return;
+          }
+        } else if (this.decoder?.decodeQueueSize < MAX_DECODE_QUEUE) {
+          this.av1SlowSince = null;
+        }
+      }
+    }
   };
   const h264Hw = (await check('avc1.64002a', 'prefer-hardware')) || (await check('avc1.42e01f', 'prefer-hardware'));
   const h264 = h264Hw || (await check('avc1.64002a', 'no-preference')) || (await check('avc1.42e01f', 'no-preference'));
   const hevc = (await check('hvc1.1.6.L123.90', 'prefer-hardware')) || (await check('hvc1.1.6.L120.90', 'prefer-hardware'));
-  return { supported: h264 || hevc, h264, h264Hw, hevc };
+  const av1 = await check('av01.0.09M.08');
+  return { supported: h264 || hevc || av1, h264, h264Hw, hevc, av1 };
 }
 
 function isParameterSetComplete(ps, codecId) {
@@ -127,6 +159,9 @@ export class OpalVideoDecoder {
     this.currentFps = 0;
     this.droppedFrames = 0;
     this.lastIdrReqMs = 0;
+    this.av1Pending = new Map();
+    this.av1SlowSince = null;
+    this.av1DecodeMs = 0;
   }
 
   getActiveTier() {
@@ -140,6 +175,11 @@ export class OpalVideoDecoder {
       return false;
     }
     const prevCodecId = this.codecId;
+    if (![VIDEO_CODEC_H264, VIDEO_CODEC_HEVC, VIDEO_CODEC_AV1].includes(videoConfig.codec)) {
+      this.reset();
+      this.onError('Unsupported video codec: ' + videoConfig.codec);
+      return false;
+    }
     this.codecId = videoConfig.codec;
     this.width = videoConfig.width;
     this.height = videoConfig.height;
@@ -148,6 +188,31 @@ export class OpalVideoDecoder {
     const csdCopy = videoConfig.csdAnnexB instanceof Uint8Array
       ? new Uint8Array(videoConfig.csdAnnexB)
       : new Uint8Array(videoConfig.csdAnnexB || 0);
+    if (this.codecId === VIDEO_CODEC_AV1) {
+      if (prevCodecId === VIDEO_CODEC_AV1 && this.hevcFallbackTriggered) return false;
+      const prior = this.lastVideoConfig;
+      if (prevCodecId === VIDEO_CODEC_AV1 && prior &&
+          prior.width === videoConfig.width && prior.height === videoConfig.height &&
+          prior.fpsX100 === videoConfig.fpsX100 &&
+          parameterBytesEqual(csdCopy, prior.csdAnnexB) &&
+          this.decoder?.state === 'configured') return true;
+      this.closeDecoderQuietly();
+      this.lastVideoConfig = { ...videoConfig, csdAnnexB: csdCopy };
+      this.currentPs = null;
+      this.cfgInfo = parseAv1Config(csdCopy);
+      this.cachedCsdAnnexB = this.cfgInfo?.sequence || null;
+      this.tierIndex = 0;
+      this.exhausted = false;
+      this.hevcFallbackTriggered = false;
+      this.transientRetriesInTier = 0;
+      this.awaitingKeyFrame = true;
+      this.onResize(this.width, this.height, this.fps);
+      if (!this.cfgInfo) {
+        this.requestIdrThrottled(true);
+        return true; // sequence header may arrive in-band on the first keyframe
+      }
+      return this.configureAtCurrentTier('av1_config', true);
+    }
     const units = splitNalUnits(csdCopy, this.codecId);
     const ps = extractParameterSets(units, this.codecId);
     const cfgInfo = buildConfigForCodec(ps, this.codecId);
@@ -283,10 +348,10 @@ export class OpalVideoDecoder {
     this.exhausted = true;
     this.closeDecoderQuietly();
     const codecLabel = this.cfgInfo?.codecString || String(this.codecId);
-    if (this.codecId === VIDEO_CODEC_HEVC && !this.hevcFallbackTriggered && typeof this.onCodecFallback === 'function') {
+    if ((this.codecId === VIDEO_CODEC_HEVC || this.codecId === VIDEO_CODEC_AV1) && !this.hevcFallbackTriggered && typeof this.onCodecFallback === 'function') {
       this.hevcFallbackTriggered = true;
-      this.onLog('W', `HEVC exhausted all decoder tiers (${codecLabel}: ${detail}); triggering automatic H.264 fallback`);
-      this.onCodecFallback('h264', `${codecLabel}: ${detail}`);
+      this.onLog('W', `${codecLabel} exhausted all decoder tiers: ${detail}; triggering codec fallback`);
+      this.onCodecFallback(this.codecId === VIDEO_CODEC_AV1 ? 'hevc' : 'h264', `${codecLabel}: ${detail}`);
       return;
     }
     this.onError(`视频解码异常 (${codecLabel}): ${detail}`);
@@ -325,6 +390,10 @@ export class OpalVideoDecoder {
   }
 
   decodeFrame(annexB, flags, timestampUs) {
+    if (this.codecId === VIDEO_CODEC_AV1) {
+      this.decodeAv1Frame(annexB, flags, timestampUs);
+      return;
+    }
     if (!this.lastVideoConfig || !this.cfgInfo) return;
     if ((!this.decoder || this.decoder.state === 'closed') && !this.exhausted) {
       this.configureAtCurrentTier('lazy_recreate', true);
@@ -348,7 +417,12 @@ export class OpalVideoDecoder {
       return;
     }
 
-    if (!isKey && this.decoder.decodeQueueSize >= MAX_DECODE_QUEUE) {
+    if (this.decoder.decodeQueueSize >= MAX_DECODE_QUEUE) {
+      if (this.av1SlowSince === null) this.av1SlowSince = now;
+      if (now - this.av1SlowSince >= 3000) {
+        this.handleAllTiersExhausted('Sustained AV1 decoder queue pressure');
+        return;
+      }
       this.droppedFrames++;
       this.awaitingKeyFrame = true;
       this.requestIdrThrottled(false);
@@ -374,6 +448,54 @@ export class OpalVideoDecoder {
     } catch (err) {
       this.handleDecoderError(this.decoderGen, err);
     }
+  }
+
+  decodeAv1Frame(payload, flags, timestampUs) {
+    if (!this.lastVideoConfig || this.exhausted) return;
+    const isKey = Boolean(flags & FLAG_VIDEO_KEYFRAME);
+    const bytes = payload instanceof Uint8Array ? payload : new Uint8Array(payload);
+    if (!bytes.length) return;
+    const now = performance.now();
+    const oldest = this.av1Pending.values().next().value;
+    // Measure submit-to-output latency only while actual frames are outstanding.
+    // A static desktop or network idle must not be interpreted as a slow decoder.
+    if (oldest !== undefined && now - oldest > 3000) {
+      this.handleAllTiersExhausted('AV1 decoder output stalled');
+      return;
+    }
+    let inlineConfig = null;
+    if (isKey) {
+      const cfg = inlineConfig = parseAv1Config(bytes);
+      if (cfg && (!this.cfgInfo || !parameterBytesEqual(cfg.sequence, this.cachedCsdAnnexB))) {
+        this.cfgInfo = cfg;
+        this.cachedCsdAnnexB = cfg.sequence;
+        if (!this.configureAtCurrentTier('av1_inline_config', true)) return;
+      }
+    }
+    if (!this.cfgInfo) {
+      if (isKey) this.handleAllTiersExhausted('Missing AV1 sequence header');
+      else this.requestIdrThrottled(false);
+      return;
+    }
+    if ((!this.decoder || this.decoder.state === 'closed') && !this.configureAtCurrentTier('av1_recreate', true)) return;
+    if (this.awaitingKeyFrame && !isKey) { this.requestIdrThrottled(false); return; }
+    if (!isKey && this.decoder.decodeQueueSize >= MAX_DECODE_QUEUE) {
+      this.droppedFrames++;
+      this.awaitingKeyFrame = true;
+      this.requestIdrThrottled(false);
+      return;
+    }
+    const data = isKey && !inlineConfig ? concatUint8Arrays(this.cachedCsdAnnexB, bytes) : bytes;
+    try {
+      // Bounded diagnostics only for AV1, no per-frame allocation on the existing codecs.
+      if (this.av1Pending.size >= 64) {
+        this.handleAllTiersExhausted('AV1 decoder output backlog exceeded');
+        return;
+      }
+      this.av1Pending.set(Number(timestampUs), now);
+      this.decoder.decode(new this.EncodedVideoChunkClass({ type: isKey ? 'key' : 'delta', timestamp: Number(timestampUs), data }));
+      if (isKey) this.awaitingKeyFrame = false;
+    } catch (err) { this.handleDecoderError(this.decoderGen, err); }
   }
 
   handleDecodedFrame(frame, gen) {
@@ -438,6 +560,7 @@ export class OpalVideoDecoder {
         height: this.height,
         queueSize: this.decoder ? this.decoder.decodeQueueSize : 0,
         dropped: this.droppedFrames,
+        av1DecodeMs: this.codecId === VIDEO_CODEC_AV1 ? Math.round(this.av1DecodeMs) : null,
       });
     }
   }
@@ -452,6 +575,9 @@ export class OpalVideoDecoder {
 
   closeDecoderQuietly() {
     this.decoderGen++;
+    this.av1Pending.clear();
+    this.av1SlowSince = null;
+    this.av1DecodeMs = 0;
     if (!this.decoder) return;
     try {
       if (this.decoder.state !== 'closed') this.decoder.close();

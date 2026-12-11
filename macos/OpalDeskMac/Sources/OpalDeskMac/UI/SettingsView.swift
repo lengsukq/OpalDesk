@@ -168,7 +168,7 @@ struct OpalSettingsContentView: View {
                     options: [
                         OpalSegmentOption(value: OpalCastVideoCodec.hevc, label: "HEVC"),
                         OpalSegmentOption(value: OpalCastVideoCodec.h264, label: "H.264"),
-                    ],
+                    ] + (Av1Obu.hardwareDecodeSupported ? [OpalSegmentOption(value: OpalCastVideoCodec.av1, label: OpalL10n.text("settings.codec.av1_beta"))] : []),
                     compact: true
                 )
             }

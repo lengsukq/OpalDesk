@@ -32,8 +32,11 @@ import {
   TYPE_HELLO,
   TYPE_PING,
   TYPE_RESIZE_CONFIG,
+  TYPE_REQUEST_IDR,
+  FLAG_IDR_AV1_DECODE_FAILED,
   TYPE_SYSTEM_ACTION,
   VIDEO_CODEC_HEVC,
+  VIDEO_CODEC_AV1,
 } from './protocol.js';
 import { resolvePopoutLaunchGeometry } from './standalone_prefs.js';
 import {
@@ -132,17 +135,17 @@ export async function ensureDesktopTlsTunnel(app, host, port, wsPath, explicitPi
   return app.desktop.startTlsWsTunnel(host, port, wsPath, evalRes.actualFingerprint);
 }
 
-export async function startCastConnection(app, { audioOverride = null } = {}) {
+export async function startCastConnection(app, { audioOverride = null, codecOverride = null } = {}) {
   if (app.castConnectInFlight) return;
   app.castConnectInFlight = true;
   try {
-    await startCastConnectionInternal(app, audioOverride);
+    await startCastConnectionInternal(app, audioOverride, codecOverride);
   } finally {
     app.castConnectInFlight = false;
   }
 }
 
-async function startCastConnectionInternal(app, audioOverride) {
+async function startCastConnectionInternal(app, audioOverride, codecOverride) {
   app.setCastError('');
   $('castTrustBox').hidden = true;
 
@@ -313,7 +316,23 @@ export async function openCastWebSocket(app, wsUrl, host, port, isUsb, audioOver
     }
     if (app.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
     app.connected = true;
-    const reqCodec = $('castCodecSelect')?.value || 'h264';
+    const chosenCodec = codecOverride || $('castCodecSelect')?.value || 'h264';
+    let reqCodec = chosenCodec;
+    if (chosenCodec === 'av1') {
+      let supported = false;
+      if (app.codecCaps?.av1) {
+        try {
+          const level = reqSpec.width * reqSpec.height * reqSpec.fps > 267386880 ? '15' :
+            reqSpec.width * reqSpec.height * reqSpec.fps > 133693440 ? '13' : '09';
+          supported = Boolean((await globalThis.VideoDecoder.isConfigSupported({
+            codec: 'av01.0.' + level + 'M.08', codedWidth: reqSpec.width, codedHeight: reqSpec.height,
+            hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true
+          })).supported);
+        } catch { /* fall back below */ }
+      }
+      if (app.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+      if (!supported) reqCodec = app.codecCaps?.hevc ? 'hevc' : 'h264';
+    }
     app.diagnostics?.log(
       'I',
       'Video',
@@ -323,6 +342,7 @@ export async function openCastWebSocket(app, wsUrl, host, port, isUsb, audioOver
       clientName: detectBrowserName(),
       clientId: app.clientId,
       preferredCodec: reqCodec,
+      av1FallbackHevc: Boolean(app.codecCaps?.hevc),
       width: reqSpec.width,
       height: reqSpec.height,
       dpi: reqSpec.dpi,
@@ -414,18 +434,41 @@ export function computeInitialStreamSpec(app) {
 }
 
 export function handleAutoCodecFallback(app, nextCodec, detail = '') {
-  if (nextCodec !== 'h264' || app.hevcFallbackInProgress || !app.connected) return;
+  if (!['hevc', 'h264'].includes(nextCodec) || app.hevcFallbackInProgress || !app.connected) return;
+  const av1Failure = nextCodec === 'hevc';
+  if (nextCodec === 'hevc' && !app.codecCaps?.hevc) nextCodec = 'h264';
+  if (av1Failure) {
+    const ws = app.ws;
+    const startedAt = performance.now();
+    app.hevcFallbackInProgress = true;
+    app.showToast(t('cast.av1AutoFallbackToast'));
+    const retry = () => {
+      if (app.ws !== ws || !app.connected || app.remoteCodecId !== VIDEO_CODEC_AV1) {
+        if (app.ws === ws) app.hevcFallbackInProgress = false;
+        return;
+      }
+      if (performance.now() - startedAt >= 10000) {
+        const audioOverride = !app.audio.muted;
+        app.hevcFallbackInProgress = false;
+        disconnectCast(app, '');
+        app.startCastConnection({ audioOverride, codecOverride: nextCodec });
+        return;
+      }
+      app.sendOpalFrame(TYPE_REQUEST_IDR, FLAG_IDR_AV1_DECODE_FAILED);
+      setTimeout(retry, 1000);
+    };
+    retry();
+    return;
+  }
   app.hevcFallbackInProgress = true;
-  if ($('castCodecSelect')) $('castCodecSelect').value = 'h264';
-  app.persistCastPrefs({ preferredCodec: 'h264' });
-  app.diagnostics?.log('W', 'Video', `Auto-downgrading session HEVC -> H.264 (${detail})`);
+  app.diagnostics?.log('W', 'Video', `Auto-downgrading session -> ${nextCodec} (${detail})`);
   const audioOverride = !app.audio.muted;
   disconnectCast(app, '');
-  app.showToast(t('cast.hevcAutoFallbackToast'));
+  app.showToast(t(av1Failure ? 'cast.av1AutoFallbackToast' : 'cast.hevcAutoFallbackToast'));
   setTimeout(() => {
     app.hevcFallbackInProgress = false;
     if (!app.connected) {
-      app.startCastConnection({ audioOverride });
+      app.startCastConnection({ audioOverride, codecOverride: nextCodec });
     }
   }, 250);
 }
@@ -537,6 +580,7 @@ export async function sendDroppedFiles(app, files) {
 }
 
 export function disconnectCast(app, reasonMessage = '') {
+  app.hevcFallbackInProgress = false;
   // Flush held input while the authenticated transport can still deliver releases.
   app.input.setEnabled(false);
   if (app.ws && app.ws.readyState === WebSocket.OPEN && app.authenticated) {
@@ -593,6 +637,7 @@ export function disconnectCast(app, reasonMessage = '') {
 }
 
 export function teardownCastSocket(app) {
+  app.hevcFallbackInProgress = false;
   app.fileBrowserClient?.reset(t('cast.errDisconnected'));
   if (app.fileBrowserClient && app.fileBrowser?.client === app.fileBrowserClient) app.fileBrowser.clearSessionCaches?.();
   app.input.setEnabled(false);
@@ -642,7 +687,7 @@ export function evaluateAutoAdaptiveBitrate(app) {
     isWired: app.transportMode === 'usb',
     width: app.remoteWidth,
     height: app.remoteHeight,
-    preferHevc: app.remoteCodecId === VIDEO_CODEC_HEVC,
+    preferHevc: app.remoteCodecId === VIDEO_CODEC_HEVC || app.remoteCodecId === VIDEO_CODEC_AV1,
     healthyStreak: app.autoHealthyStreak,
   });
   app.autoHealthyStreak = step.healthyStreak;

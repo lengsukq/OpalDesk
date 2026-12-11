@@ -113,7 +113,7 @@ extension AppModel {
         streamBridge.sendHello(HelloPayload(
             clientName: StreamSessionBridge.localClientName,
             clientId: discovery.trustStore.clientId,
-            preferredCodec: preferences.preferredCodec.preferredName,
+            preferredCodec: preferences.preferredCodec.supportedPreferredName,
             width: initialSize.width,
             height: initialSize.height,
             dpi: selectedDPI,

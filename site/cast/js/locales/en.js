@@ -107,6 +107,8 @@ export default Object.freeze({
   'cast.codecH264': 'H.264 (Recommended · Universal)',
   'cast.codecHevc': 'HEVC / H.265 (High Quality)',
   'cast.codecHevcNoHw': 'HEVC / H.265 (No HW decode detected)',
+  'cast.codecAv1': 'AV1 (Beta)',
+  'cast.av1AutoFallbackToast': 'AV1 decoding failed; switching codec',
   'cast.fpsLabel': 'Target FPS',
   'cast.fps60': '60 Hz (Balanced)',
   'cast.fps90': '90 Hz (Smooth)',

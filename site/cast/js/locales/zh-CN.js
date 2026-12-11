@@ -107,6 +107,8 @@ export default Object.freeze({
   'cast.codecH264': 'H.264 (推荐 · 全平台兼容)',
   'cast.codecHevc': 'HEVC / H.265 (高画质)',
   'cast.codecHevcNoHw': 'HEVC / H.265 (当前浏览器未检出硬解)',
+  'cast.codecAv1': 'AV1（内测）',
+  'cast.av1AutoFallbackToast': 'AV1 解码失败，正在切换编码',
   'cast.fpsLabel': '目标帧率',
   'cast.fps60': '60 Hz (流畅省电)',
   'cast.fps90': '90 Hz (流畅高刷)',

@@ -213,7 +213,9 @@ public final class PopoutAppController: Identifiable {
                         self?.firstFrameNudgeTask = nil
                     }
                 }
-            }
+            },
+            onAv1DecodeFailed: { [weak self] in self?.session.send(.av1DecodeFailed()) },
+            onAv1FallbackTimeout: { [weak self] in self?.session.disconnect() }
         )
         OpalDeskLog.info("popout", "Starting standalone window pkg=\(appPackage) device=\(deviceName) pinned=\(isPinnedOnTop)")
         connectCurrentEndpoint()
@@ -621,7 +623,7 @@ public final class PopoutAppController: Identifiable {
         streamBridge.sendHello(HelloPayload(
             clientName: StreamSessionBridge.localClientName,
             clientId: connectionContext.clientId,
-            preferredCodec: connectionContext.preferredCodec.preferredName,
+            preferredCodec: connectionContext.preferredCodec.supportedPreferredName,
             width: geom.width,
             height: geom.height,
             dpi: geom.dpi,

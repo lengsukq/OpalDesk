@@ -981,7 +981,8 @@
 "settings.cat.display" = "Display";
 "settings.cat.companion" = "Input & Companion";
 "settings.cat.devices" = "ADB & Trust";
-"settings.codec.sub" = "HEVC is sharper and lighter; H.264 offers broader legacy compatibility";
+"settings.codec.sub" = "HEVC balances quality and bandwidth; H.264 is widely compatible; AV1 beta requires hardware support on both devices";
+"settings.codec.av1_beta" = "AV1 (Beta)";
 "settings.fps.sub" = "90 or 120 fps recommended for high-refresh phones";
 "settings.bitrate.auto_option" = "Auto (Adaptive)";
 "settings.bitrate.auto_sub" = "Auto mode · dynamically adapts to network & resolution";

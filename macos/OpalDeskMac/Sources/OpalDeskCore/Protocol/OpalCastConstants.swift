@@ -78,18 +78,25 @@ public struct OpalCastVideoFrameFlags: OptionSet, Sendable, Hashable {
 public enum OpalCastVideoCodec: UInt8, Sendable, CaseIterable {
     case h264 = 1
     case hevc = 2
+    case av1 = 3
 
     public var preferredName: String {
         switch self {
         case .h264: return "h264"
         case .hevc: return "hevc"
+        case .av1: return "av1"
         }
+    }
+
+    public var supportedPreferredName: String {
+        self == .av1 && !Av1Obu.hardwareDecodeSupported ? "hevc" : preferredName
     }
 
     public var displayName: String {
         switch self {
         case .h264: return "H.264"
         case .hevc: return "HEVC"
+        case .av1: return "AV1"
         }
     }
 }

@@ -95,6 +95,7 @@ fn sanitize_codec(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "h264" => "h264".to_string(),
         "hevc" => "hevc".to_string(),
+        "av1" => "av1".to_string(),
         _ => String::new(),
     }
 }

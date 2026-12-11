@@ -277,6 +277,7 @@ public struct HelloPayload: Encodable, Sendable, Equatable {
     public var clientName: String
     public var clientId: String
     public var preferredCodec: String
+    public var av1FallbackHevc: Bool?
     public var width: Int
     public var height: Int
     public var dpi: Int
@@ -324,6 +325,7 @@ public struct HelloPayload: Encodable, Sendable, Equatable {
         self.clientName = clientName
         self.clientId = clientId
         self.preferredCodec = preferredCodec
+        self.av1FallbackHevc = preferredCodec == "av1" ? true : nil
         self.width = width
         self.height = height
         self.dpi = dpi

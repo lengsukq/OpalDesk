@@ -981,7 +981,8 @@
 "settings.cat.display" = "画面与显示";
 "settings.cat.companion" = "输入与伴侣";
 "settings.cat.devices" = "连接与信任";
-"settings.codec.sub" = "HEVC 画质更细腻且省带宽，H.264 兼容性更广";
+"settings.codec.sub" = "HEVC 兼顾画质与带宽，H.264 兼容性更广，AV1 内测需两端硬件支持";
+"settings.codec.av1_beta" = "AV1（内测）";
 "settings.fps.sub" = "高刷机型推荐 90 或 120 fps";
 "settings.bitrate.auto_option" = "自动 (自适应)";
 "settings.bitrate.auto_sub" = "当前自动 · 根据网络与分辨率实时自适应调整";
