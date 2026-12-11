@@ -2,11 +2,9 @@ package io.github.lengsukq.opaldesk.compositor
 
 import android.os.SystemClock
 import io.github.lengsukq.opaldesk.ui.desktopMotionClick
-import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -88,43 +86,6 @@ internal fun HeaderDpiButton(focused: Boolean, onClick: () -> Unit) {
     ) {
         OpalText(text = "%", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
             color = if (focused) OpalPalette.TextSecondary else OpalPalette.TextMuted, maxLines = 1)
-    }
-}
-
-@Composable
-internal fun HeaderPinIconButton(
-    pinned: Boolean,
-    focused: Boolean,
-    onClick: () -> Unit,
-) {
-    val tint = when {
-        pinned -> OpalPalette.AccentBlue
-        focused -> OpalPalette.TextSecondary
-        else -> OpalPalette.TextMuted
-    }
-    Box(
-        modifier = Modifier
-            .size(24.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (pinned) OpalPalette.AccentBlue.copy(alpha = 0.18f) else Color.Transparent)
-            .border(
-                width = if (pinned) 0.75.dp else 0.dp,
-                color = if (pinned) OpalPalette.AccentBlue.copy(alpha = 0.50f) else Color.Transparent,
-                shape = RoundedCornerShape(6.dp),
-            )
-            .desktopMotionClick(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(modifier = Modifier.size(12.dp)) {
-            val w = size.width
-            val h = size.height
-            val stroke = 1.45.dp.toPx()
-            // Minimalist 45-degree pushpin: head bar, body stem, collar bar, needle
-            drawLine(tint, Offset(w * 0.56f, h * 0.12f), Offset(w * 0.88f, h * 0.44f), strokeWidth = stroke, cap = StrokeCap.Round)
-            drawLine(tint, Offset(w * 0.68f, h * 0.32f), Offset(w * 0.44f, h * 0.56f), strokeWidth = stroke * 1.15f, cap = StrokeCap.Round)
-            drawLine(tint, Offset(w * 0.30f, h * 0.42f), Offset(w * 0.58f, h * 0.70f), strokeWidth = stroke, cap = StrokeCap.Round)
-            drawLine(tint, Offset(w * 0.44f, h * 0.56f), Offset(w * 0.14f, h * 0.86f), strokeWidth = stroke, cap = StrokeCap.Round)
-        }
     }
 }
 

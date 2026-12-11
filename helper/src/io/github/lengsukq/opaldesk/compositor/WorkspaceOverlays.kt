@@ -1,47 +1,25 @@
 package io.github.lengsukq.opaldesk.compositor
 
-import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -52,19 +30,12 @@ import io.github.lengsukq.opaldesk.R
 import io.github.lengsukq.opaldesk.protocol.BridgeProtocol
 import io.github.lengsukq.opaldesk.protocol.CompositorGeometry
 import io.github.lengsukq.opaldesk.protocol.CompositorScene
-import io.github.lengsukq.opaldesk.protocol.CompositorWindow
 import io.github.lengsukq.opaldesk.protocol.WindowTilingLayout
-import io.github.lengsukq.opaldesk.ui.ChromeGlyph
 import io.github.lengsukq.opaldesk.ui.OpalButton
 import io.github.lengsukq.opaldesk.ui.OpalGlassCard
-import io.github.lengsukq.opaldesk.ui.OpalGlyphButton
-import io.github.lengsukq.opaldesk.ui.OpalGuideDesktopIconTile
 import io.github.lengsukq.opaldesk.ui.OpalPalette
 import io.github.lengsukq.opaldesk.ui.OpalStatusBadge
 import io.github.lengsukq.opaldesk.ui.OpalText
-import io.github.lengsukq.opaldesk.ui.onTapOrContextAction
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /**
@@ -112,108 +83,6 @@ fun applyWindowTilingLayout(
             bottom = rect.bottom,
             presentation = BridgeProtocol.Presentation.FLOATING,
         )
-    }
-}
-
-private sealed interface DesktopGridItem {
-    data object BuiltinGuide : DesktopGridItem
-    data class App(val entry: InstalledAppEntry) : DesktopGridItem
-}
-
-@Composable
-internal fun DesktopShortcutColumn(
-    allApps: List<InstalledAppEntry>,
-    desktopPkgs: List<String>,
-    showGuideIcon: Boolean = true,
-    rowsPerColumn: Int = 5,
-    onOpenGuide: () -> Unit = {},
-    onContextGuide: (Offset) -> Unit = {},
-    onLaunch: (InstalledAppEntry) -> Unit,
-    onContextApp: (String, Offset) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val ctx = LocalContext.current
-    val gridItems = remember(allApps, desktopPkgs, showGuideIcon) {
-        val byKey = allApps.associateBy { it.appKey }
-        buildList<DesktopGridItem>(1 + desktopPkgs.size) {
-            if (showGuideIcon) {
-                add(DesktopGridItem.BuiltinGuide)
-            }
-            desktopPkgs.asSequence().distinct().mapNotNull { byKey[it] }.forEach { entry ->
-                add(DesktopGridItem.App(entry))
-            }
-        }
-    }
-
-    val columns = gridItems.chunked(rowsPerColumn.coerceIn(3, 8))
-    Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        columns.forEach { colItems ->
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                colItems.forEach { gridItem ->
-                    when (gridItem) {
-                        DesktopGridItem.BuiltinGuide -> {
-                            OpalGuideDesktopIconTile(
-                                onOpen = onOpenGuide,
-                                onContextMenu = onContextGuide,
-                            )
-                        }
-                        is DesktopGridItem.App -> {
-                            val app = gridItem.entry
-                            val icon = remember(app.appKey) {
-                                AppCatalogRepository.getAppIcon(ctx, app.pkg, app.userId, app.profileType)
-                            }
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier
-                                    .width(74.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .onTapOrContextAction(
-                                        app.appKey,
-                                        onPrimaryTap = { onLaunch(app) },
-                                        onContextAction = { rootPos -> onContextApp(app.appKey, rootPos) },
-                                    )
-                                    .padding(vertical = 6.dp, horizontal = 4.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .shadow(8.dp, RoundedCornerShape(13.dp))
-                                        .clip(RoundedCornerShape(13.dp))
-                                        .background(OpalPalette.GlassSurface),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (icon != null) {
-                                        io.github.lengsukq.opaldesk.ui.DesktopStyledAppIcon(
-                                            bitmap = icon,
-                                            preserveProfileBadge = app.userId > 0,
-                                            contentDescription = app.label,
-                                            modifier = Modifier.fillMaxSize(),
-                                        )
-                                    } else {
-                                        OpalText(text = app.label.take(1), fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                                Spacer(Modifier.height(5.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(7.dp))
-                                        .background(OpalPalette.GlassSurface.copy(alpha = if (OpalPalette.isDark) 0.52f else 0.72f))
-                                        .padding(horizontal = 6.dp, vertical = 1.5.dp),
-                                ) {
-                                    OpalText(
-                                        text = app.label,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = OpalPalette.TextPrimary,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
