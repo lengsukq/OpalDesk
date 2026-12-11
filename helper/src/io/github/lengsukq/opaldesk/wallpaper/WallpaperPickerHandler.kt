@@ -3,6 +3,7 @@ package io.github.lengsukq.opaldesk.wallpaper
 import android.app.Activity
 import android.app.AlertDialog
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.Toast
@@ -13,7 +14,12 @@ object WallpaperPickerHandler {
     fun handle(activity: Activity, uri: Uri) {
         Thread({
             val ctx = activity.applicationContext
-            val video = runCatching { ctx.contentResolver.getType(uri)?.startsWith("video/") == true }.getOrDefault(false)
+            val mime = runCatching { ctx.contentResolver.getType(uri) }.getOrNull()
+            val name = runCatching {
+                ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+            }.getOrNull() ?: uri.lastPathSegment
+            val video = WallpaperImportPolicy.isVideo(mime, name)
             if (video) {
                 val asset = VideoWallpaperStore.import(ctx, uri)
                 activity.runOnUiThread {

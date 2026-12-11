@@ -91,6 +91,15 @@ class VideoWallpaperView(context: Context, private val asset: VideoWallpaperAsse
                 mp.isLooping = true
                 mp.setVolume(0f, 0f)
                 mp.setOnVideoSizeChangedListener { p, w, h -> if (player === p) crop(w, h) }
+                // TextureView may skip drawing at alpha=0, so don't rely only
+                // on onSurfaceTextureUpdated to reveal a successfully started decoder.
+                mp.setOnInfoListener { p, what, _ ->
+                    if (player === p && what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                        alpha = 1f
+                        stateLog("first_frame")
+                        true
+                    } else false
+                }
                 mp.setOnPreparedListener { p ->
                     if (player === p) runCatching {
                         stateLog("prepared video=${p.videoWidth}x${p.videoHeight}")

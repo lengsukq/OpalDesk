@@ -81,9 +81,17 @@ object VideoWallpaperStore {
                 require(duration in 1..MAX_DURATION_MS && w in 1..4096 && h in 1..4096)
                 stage = "poster"
                 val scale = minOf(1f, 1920f / maxOf(w, h))
-                val frame = retriever.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                    (w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1))
-                    ?: error("No video frame")
+                val posterW = (w * scale).toInt().coerceAtLeast(1)
+                val posterH = (h * scale).toInt().coerceAtLeast(1)
+                // Not every encoder has a decodable sync sample at time zero.
+                // Try two bounded alternatives without ever decoding an unscaled frame.
+                val frame = sequenceOf(0L, duration * 500L, -1L)
+                    .mapNotNull { timeUs ->
+                        runCatching {
+                            retriever.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                                posterW, posterH)
+                        }.getOrNull()
+                    }.firstOrNull() ?: error("No video frame")
                 try { poster.outputStream().use { check(frame.compress(Bitmap.CompressFormat.JPEG, 88, it)) } }
                 finally { frame.recycle() }
             } finally { retriever.release() }
