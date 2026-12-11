@@ -60,9 +60,18 @@ final class GameStreamHost implements MoonlightControlPlane.DesktopBackend, Auto
             networkWatch=java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r->{
                 Thread t=new Thread(r,"OpalGameStreamLanWatch");t.setDaemon(true);return t;
             });
+            final java.util.concurrent.ScheduledExecutorService watch = networkWatch;
             networkWatch.scheduleWithFixedDelay(()->{
-                if(enabled&&!GameStreamLanDiscovery.isLocalLanAddress(address,prefix)) {disable();return;}
-                synchronized(this){if(enabled&&discovery!=null)discovery.start();}
+                synchronized(this){if(!enabled || networkWatch != watch)return;}
+                boolean lanOk;
+                try {
+                    lanOk = GameStreamLanDiscovery.isLocalLanAddressWithRetry(address, prefix);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                if(!lanOk) {disable(watch);return;}
+                synchronized(this){if(enabled && networkWatch == watch && discovery!=null)discovery.start();}
             },2,2,java.util.concurrent.TimeUnit.SECONDS);
             return true;
         }catch(Exception|LinkageError failure){
@@ -155,12 +164,13 @@ final class GameStreamHost implements MoonlightControlPlane.DesktopBackend, Auto
         synchronized(this){if(server==null||!server.revoke(fingerprint))return false;}
         cancel(fingerprint);return true;
     }
-    void disable(){
+    void disable(){ disable(null); }
+    private void disable(java.util.concurrent.ScheduledExecutorService expectedWatch){
         MoonlightControlPlane old;
         MoonlightDiscovery oldDiscovery;
         java.util.concurrent.ScheduledExecutorService oldWatch;
         synchronized(this){
-            if(disabling)return;
+            if(disabling || (expectedWatch != null && networkWatch != expectedWatch))return;
             disabling=true;
             enabled=false;old=server;server=null;bind=null;
             oldDiscovery=discovery;discovery=null;oldWatch=networkWatch;networkWatch=null;

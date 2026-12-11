@@ -39,11 +39,19 @@ public class GameStreamPacingTest {
         long now=1_000_000_000L;
         assertEquals(0,pacer.delayNs(now));
         for(int i=1;i<8;i++)assertEquals(0,pacer.delayNs(now));
-        assertEquals(800_000,pacer.delayNs(now));
-        for(int i=9;i<16;i++)assertEquals(0,pacer.delayNs(now+800_000));
-        assertEquals(800_000,pacer.delayNs(now+800_000));
+        assertEquals(200_000,pacer.delayNs(now));
+        for(int i=9;i<16;i++)assertEquals(0,pacer.delayNs(now+200_000));
+        assertEquals(200_000,pacer.delayNs(now+200_000));
         GameStreamVideoPacer small=new GameStreamVideoPacer(9,60);
         for(int i=0;i<9;i++)assertEquals(0,small.delayNs(now));
+    }
+    @Test public void largeKeyframeBurstKeepsOriginalBoundedPacing() {
+        long now=1_000_000_000L;
+        GameStreamVideoPacer huge=new GameStreamVideoPacer(320,60);
+        for(int i=0;i<8;i++) assertEquals(0,huge.delayNs(now));
+        assertEquals(200_000,huge.delayNs(now));
+        for(int i=9;i<312;i++) huge.delayNs(now);
+        assertEquals(7_800_000,huge.delayNs(now));
     }
     @Test public void estimatedWirePacketCountMatchesPacketizer() throws Exception {
         for(int size:new int[]{100,16384,200000,700000}){

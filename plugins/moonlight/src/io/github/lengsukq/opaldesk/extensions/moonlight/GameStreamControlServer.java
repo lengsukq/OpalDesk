@@ -151,6 +151,7 @@ public final class GameStreamControlServer implements AutoCloseable {
 
     private void serve(Socket socket) {
         try (Socket ignored = socket) {
+            socket.setTcpNoDelay(true);
             socket.setSoTimeout(READ_TIMEOUT_MS);
             X509Certificate cert = null;
             if (socket instanceof SSLSocket) {

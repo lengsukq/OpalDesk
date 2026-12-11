@@ -10,7 +10,10 @@ final class GameStreamVideoPacer {
     private int sent;
     GameStreamVideoPacer(int packets,int fps) {
         this.packets=packets;
-        this.windowNs=fps>0&&packets>=16?Math.min(8_000_000L,500_000_000L/fps):0L;
+        // Keep ordinary frames low-latency, but spread large keyframes / FEC bursts
+        // over the original bounded window instead of compressing every frame into 2 ms.
+        long burstBudgetNs = Math.max(2_000_000L, Math.min(8_000_000L, 25_000L * packets));
+        this.windowNs=fps>0&&packets>=16?Math.min(burstBudgetNs,500_000_000L/fps):0L;
     }
     long delayNs(long now) {
         int index=sent++;

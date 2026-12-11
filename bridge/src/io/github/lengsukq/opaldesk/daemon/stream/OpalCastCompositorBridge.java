@@ -649,7 +649,11 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
         try {
             switch (op) {
                 case 1: {
-                    GameStreamLanDiscovery.Endpoint endpoint = GameStreamLanDiscovery.selectEndpoint();
+                    GameStreamLanDiscovery.Endpoint endpoint = null;
+                    for (int attempt = 0; attempt < 4 && endpoint == null; attempt++) {
+                        endpoint = GameStreamLanDiscovery.selectEndpoint();
+                        if (endpoint == null) android.os.SystemClock.sleep(150);
+                    }
                     if (endpoint == null) return "lan_unavailable";
                     return gameStreamHost.enable(endpoint.address, endpoint.prefix) ? "" : "unavailable";
                 }

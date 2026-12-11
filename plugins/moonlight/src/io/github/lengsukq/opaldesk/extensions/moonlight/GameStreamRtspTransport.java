@@ -65,6 +65,7 @@ public final class GameStreamRtspTransport implements AutoCloseable {
                     if (!peer.equals(socket.getInetAddress())) continue;
                     active = socket;
                     if (closed) break;
+                    socket.setTcpNoDelay(true);
                     socket.setSoTimeout(1000);
                     String request = read(socket.getInputStream());
                     String reply = negotiation.handle(peer.getHostAddress(), request);
