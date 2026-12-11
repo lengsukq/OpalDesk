@@ -114,9 +114,11 @@ object WorkstationKeyDispatcher {
     }
     private val shortcutOwners = io.github.lengsukq.opaldesk.input.KeySequenceOwners<Unit>()
     private val windowKeyOwners = io.github.lengsukq.opaldesk.input.KeySequenceOwners<io.github.lengsukq.opaldesk.protocol.CompositorWindow>()
+    private val forwardedKeyEvents = io.github.lengsukq.opaldesk.input.WindowKeyEventDeduplicator()
     internal fun clearKeyOwners() {
         shortcutOwners.clear()
         windowKeyOwners.clear()
+        forwardedKeyEvents.clear()
     }
     private fun keySequence(event: KeyEvent) =
         io.github.lengsukq.opaldesk.input.KeySequenceId(event.deviceId, event.keyCode, event.scanCode)
@@ -527,8 +529,15 @@ object WorkstationKeyDispatcher {
     }
 
     fun forwardToFocusedWindow(event: KeyEvent, forwardImeSwitch: Boolean = false): Boolean {
+        val stamp = if (isPhysicalKeyboardEvent(event)) {
+            io.github.lengsukq.opaldesk.input.WindowKeyEventStamp(
+                keySequence(event), event.action, event.downTime, event.eventTime, event.repeatCount, event.metaState)
+        } else null
+        if (stamp != null && forwardedKeyEvents.alreadyForwarded(stamp)) return true
         if (event.action == KeyEvent.ACTION_UP || event.repeatCount > 0) {
-            return forwardOwnedWindowKey(event)
+            val consumed = forwardOwnedWindowKey(event)
+            if (consumed && stamp != null) forwardedKeyEvents.record(stamp)
+            return consumed
         }
         if (!shouldForwardKeyEventToFocusedWindow(
                 action = event.action,
@@ -546,6 +555,7 @@ object WorkstationKeyDispatcher {
         }
         windowKeyOwners.remember(keySequence(event), focused)
         injectOwnedWindowKey(focused, event)
+        if (stamp != null) forwardedKeyEvents.record(stamp)
         return true
     }
 
