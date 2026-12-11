@@ -109,10 +109,11 @@
     <!-- Home settings -->
     <string name="home_settings_title">Decoder &amp; Receiver Settings</string>
     <string name="home_settings_subtitle">Built for 32/64-bit and legacy Android tablets, phones, and TV boxes</string>
-    <string name="home_codec_status_fmt">Video decoder (Active: %1$s · HW H.264 %2$s / HEVC %3$s)</string>
+    <string name="home_codec_status_fmt">Video decoder (Preferred: %1$s · HW H.264 %2$s / HEVC %3$s / AV1 %4$s)</string>
     <string name="home_codec_auto">Auto</string>
     <string name="home_codec_h264">Prefer H.264</string>
     <string name="home_codec_hevc">Prefer HEVC</string>
+    <string name="home_codec_av1">AV1 (Beta)</string>
     <string name="home_theme_label">Appearance</string>
     <string name="home_theme_system">Follow System</string>
     <string name="home_theme_light">Light</string>

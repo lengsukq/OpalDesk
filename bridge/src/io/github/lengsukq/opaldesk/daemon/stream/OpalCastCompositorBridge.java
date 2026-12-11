@@ -1041,6 +1041,13 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
     }
 
     @Override
+    public void onAv1DecodeFailed(int sessionId) {
+        ActiveRemoteSession s = sessions.get(sessionId);
+        if (s == null || s.companion) return;
+        s.mediaQueue.submit(worker, () -> displayModeCoordinator.downgradeAv1Session(s));
+    }
+
+    @Override
     public void onMouseEvent(int sessionId, OpalCastProtocol.MouseEventMsg msg) {
         inputAdapter.handleMouseEvent(sessions.get(sessionId), msg);
     }

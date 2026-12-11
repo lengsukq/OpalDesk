@@ -486,7 +486,10 @@ final class OpalCastStandaloneSessionHandler {
         int cfgFps = config.getTargetFps();
         s.fps = DisplayGeometryUtil.clampFps(cfgFps > 0 ? cfgFps : nativeFps, nativeFps);
         s.codecPref = "h264".equalsIgnoreCase(hello.preferredCodec)
-                ? RemoteStreamSink.CODEC_PREF_H264 : RemoteStreamSink.CODEC_PREF_AUTO_HEVC;
+                ? RemoteStreamSink.CODEC_PREF_H264
+                : "av1".equalsIgnoreCase(hello.preferredCodec)
+                ? (hello.av1FallbackHevc ? RemoteStreamSink.CODEC_PREF_AV1_HEVC : RemoteStreamSink.CODEC_PREF_AV1)
+                : RemoteStreamSink.CODEC_PREF_AUTO_HEVC;
         int reqBitrate = s.isMirror() ? 0 : hello.bitrateKbps;
         s.bitrateKbps = OpalCastCompositorBridge.resolveSessionBitrateKbps(
                 reqBitrate, s.width, s.height, s.fps, s.codecPref, s.sinkType);

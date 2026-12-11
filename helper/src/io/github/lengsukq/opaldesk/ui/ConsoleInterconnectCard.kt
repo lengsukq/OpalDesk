@@ -412,6 +412,7 @@ private fun InterconnectConnectTab(
 
     Spacer(Modifier.height(9.dp))
     CastBitrateSelectorRow()
+    PeerAv1Setting()
 
     Spacer(Modifier.height(9.dp))
     ManualPeerConnectCollapsible(

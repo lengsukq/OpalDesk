@@ -275,12 +275,14 @@ class OpalCastClient(
         onVideoSizeChanged = { w, h, fps -> listener.onVideoSizeChanged(w, h, fps) },
         onRequestKeyFrame = ::requestKeyFrame,
         onRequestKeyFrameThrottled = ::requestKeyFrameThrottled,
+        onAv1DecodeFailed = { av1FallbackRetry.request(safeUptimeMillis()) },
     )
 
     val remoteWidth: Int get() = mediaDecoder.remoteWidth
     val remoteHeight: Int get() = mediaDecoder.remoteHeight
     val remoteFps: Int get() = mediaDecoder.remoteFps
     fun submittedVideoFrameCount(): Long = mediaDecoder.submittedFrameCount()
+    fun activeVideoCodecLabel(): String = mediaDecoder.activeCodecLabel()
 
     fun attachSurface(surface: Surface?) {
         mediaDecoder.attachSurface(surface)
@@ -615,6 +617,10 @@ class OpalCastClient(
             val effectiveCodec = when {
                 preferredCodec.equals(ReceiverPolicy.WIRE_CODEC_H264, ignoreCase = true) -> ReceiverPolicy.WIRE_CODEC_H264
                 preferredCodec.equals(ReceiverPolicy.WIRE_CODEC_HEVC, ignoreCase = true) -> ReceiverPolicy.WIRE_CODEC_HEVC
+                preferredCodec.equals(ReceiverPolicy.WIRE_CODEC_AV1, ignoreCase = true) ->
+                    if (AndroidApiCompat.supportsAv1Stream(reqWidth, reqHeight, reqFps))
+                        ReceiverPolicy.WIRE_CODEC_AV1
+                    else AndroidApiCompat.resolvePreferredCastCodec(ReceiverPolicy.CODEC_PREF_AUTO)
                 else -> AndroidApiCompat.resolvePreferredCastCodec(ReceiverPolicy.CODEC_PREF_AUTO)
             }
             val pipe = if (usbForward) io.github.lengsukq.opaldesk.net.UsbAdbForwardRoutes.open(host) else null
@@ -640,6 +646,9 @@ class OpalCastClient(
                 put("clientName", Build.MODEL ?: "Android")
                 put("clientId", clientId)
                 put("preferredCodec", effectiveCodec)
+                if (effectiveCodec == ReceiverPolicy.WIRE_CODEC_AV1) {
+                    put("av1FallbackHevc", AndroidApiCompat.probeLocalHardwareDecoders().hasHardwareHevc)
+                }
                 put("width", reqWidth)
                 put("height", reqHeight)
                 put("dpi", reqDpi)
@@ -717,6 +726,8 @@ class OpalCastClient(
         }
     }
 
+    private val av1FallbackRetry = io.github.lengsukq.opaldesk.net.Av1FallbackRetry()
+
     private fun sendLoop(out: OutputStream) {
         var lastPingMs = safeUptimeMillis()
         var pingSeq = 1L
@@ -740,6 +751,21 @@ class OpalCastClient(
                     wroteAny = true
                 }
                 val now = safeUptimeMillis()
+                // Control request bypasses the bounded input queue; VIDEO_CONFIG acknowledges it.
+                if (!stopping.get()) when (av1FallbackRetry.poll(now)) {
+                    io.github.lengsukq.opaldesk.net.Av1FallbackRetry.Action.SEND -> {
+                        wireCodec.writeFrame(out, OpalCastWireCodec.TYPE_REQUEST_IDR,
+                            io.github.lengsukq.opaldesk.net.Av1DecoderCapabilities.DOWNGRADE_FLAG, now * 1000L, ByteArray(0))
+                        wroteAny = true
+                    }
+                    io.github.lengsukq.opaldesk.net.Av1FallbackRetry.Action.TIMEOUT -> {
+                        listener.onError("AV1 codec downgrade timed out")
+                        runCatching { socket?.close() }
+                        runCatching { usbPipe?.close() }
+                        break
+                    }
+                    else -> Unit
+                }
                 val idleMs = now - lastRxActivityMs.get()
                 val pingIntervalMs = if (idleMs >= 3_500L) 4_000L else 10_000L
                 if (now - lastPingMs >= pingIntervalMs && !stopping.get()) {
@@ -830,7 +856,10 @@ class OpalCastClient(
             OpalCastWireCodec.TYPE_IME_REQUEST -> OpalCastWireCodec.routeImeRequest(frame.payload, listener)
             OpalCastWireCodec.TYPE_MIC_STATE -> OpalCastWireCodec.routeMicState(frame.payload, listener)
             OpalCastWireCodec.TYPE_CAMERA_STATE -> OpalCastWireCodec.routeCameraState(frame.payload, listener)
-            OpalCastWireCodec.TYPE_VIDEO_CONFIG -> if (isMediaSession) mediaDecoder.handleVideoConfig(frame.payload)
+            OpalCastWireCodec.TYPE_VIDEO_CONFIG -> if (isMediaSession) {
+                if (frame.payload.size >= 11) av1FallbackRetry.acknowledge(frame.payload[0].toInt() and 0xFF)
+                mediaDecoder.handleVideoConfig(frame.payload)
+            }
             OpalCastWireCodec.TYPE_VIDEO_FRAME -> if (isMediaSession) mediaDecoder.handleVideoFrame(frame.payload, frame.length, frame.flags, frame.timestampUs)
             OpalCastWireCodec.TYPE_AUDIO_CONFIG -> if (isMediaSession) mediaDecoder.handleAudioConfig(frame.payload)
             OpalCastWireCodec.TYPE_AUDIO_FRAME -> if (isMediaSession) mediaDecoder.enqueueAudioFrame(frame.payload, frame.timestampUs)

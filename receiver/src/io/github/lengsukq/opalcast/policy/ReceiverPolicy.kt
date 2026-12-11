@@ -41,12 +41,15 @@ object ReceiverPolicy {
     const val CODEC_PREF_AUTO = 0
     const val CODEC_PREF_H264 = 1
     const val CODEC_PREF_HEVC = 2
+    const val CODEC_PREF_AV1 = 3
 
     const val WIRE_CODEC_H264 = "h264"
     const val WIRE_CODEC_HEVC = "hevc"
+    const val WIRE_CODEC_AV1 = "av1"
 
     const val MIME_AVC = "video/avc"
     const val MIME_HEVC = "video/hevc"
+    const val MIME_AV1 = "video/av01"
 
     const val TRANSPORT_HINT_WIFI_TLS = "wifi_tls"
     const val TRANSPORT_HINT_USB_TETHER = "usb_tether"
@@ -121,6 +124,7 @@ object ReceiverPolicy {
     data class HardwareDecoderSummary(
         val hasHardwareAvc: Boolean,
         val hasHardwareHevc: Boolean,
+        val hasHardwareAv1: Boolean = false,
     )
 
     data class PeerCastRequestSpec(
@@ -138,6 +142,7 @@ object ReceiverPolicy {
     fun normalizeCodecPreference(raw: Int): Int = when (raw) {
         CODEC_PREF_H264 -> CODEC_PREF_H264
         CODEC_PREF_HEVC -> CODEC_PREF_HEVC
+        CODEC_PREF_AV1 -> CODEC_PREF_AV1
         else -> CODEC_PREF_AUTO
     }
 
@@ -196,12 +201,14 @@ object ReceiverPolicy {
         HardwareDecoderSummary(
             hasHardwareAvc = hasHardwareDecoder(codecs, MIME_AVC),
             hasHardwareHevc = hasHardwareDecoder(codecs, MIME_HEVC),
+            hasHardwareAv1 = hasHardwareDecoder(codecs, MIME_AV1),
         )
 
-    fun resolvePreferredCastCodec(preference: Int, hasHardwareHevcDecoder: Boolean): String =
+    fun resolvePreferredCastCodec(preference: Int, hasHardwareHevcDecoder: Boolean, hasHardwareAv1Decoder: Boolean = false): String =
         when (normalizeCodecPreference(preference)) {
             CODEC_PREF_H264 -> WIRE_CODEC_H264
             CODEC_PREF_HEVC -> WIRE_CODEC_HEVC
+            CODEC_PREF_AV1 -> if (hasHardwareAv1Decoder) WIRE_CODEC_AV1 else if (hasHardwareHevcDecoder) WIRE_CODEC_HEVC else WIRE_CODEC_H264
             else -> if (hasHardwareHevcDecoder) WIRE_CODEC_HEVC else WIRE_CODEC_H264
         }
 

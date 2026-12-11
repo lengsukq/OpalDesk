@@ -30,7 +30,13 @@ final class RemoteUplinkFrameDispatcher {
                 break;
             }
             case OpalCastProtocol.TYPE_REQUEST_IDR: {
-                if (listener != null) listener.onRequestIdr(sid);
+                if (listener != null) {
+                    if ((f.flags & OpalCastProtocol.FLAG_IDR_AV1_DECODE_FAILED) != 0) {
+                        listener.onAv1DecodeFailed(sid);
+                    } else {
+                        listener.onRequestIdr(sid);
+                    }
+                }
                 break;
             }
             case OpalCastProtocol.TYPE_RESIZE_CONFIG: {

@@ -28,6 +28,30 @@ final class RemoteVideoEncoderConfig {
         MINIMAL
     }
 
+    static List<SelectedEncoder> selectAv1Encoders() {
+        List<SelectedEncoder> result = new ArrayList<>();
+        if (Build.VERSION.SDK_INT < 29) return result;
+        try {
+            for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+                try {
+                    if (!info.isEncoder() || !info.isHardwareAccelerated() || info.isSoftwareOnly()) continue;
+                    String type = matchSupportedType(info, "video/av01");
+                    if (type == null) continue;
+                    MediaCodecInfo.CodecCapabilities caps = info.getCapabilitiesForType(type);
+                    boolean main8 = false, surface = false;
+                    for (MediaCodecInfo.CodecProfileLevel pl : caps.profileLevels) {
+                        if (pl.profile == MediaCodecInfo.CodecProfileLevel.AV1ProfileMain8) main8 = true;
+                    }
+                    for (int color : caps.colorFormats) {
+                        if (color == MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface) surface = true;
+                    }
+                    if (surface && (main8 || caps.profileLevels.length == 0)) result.add(buildSelectedEncoder(info, type));
+                } catch (RuntimeException ignored) { }
+            }
+        } catch (RuntimeException ignored) { }
+        return result;
+    }
+
     static final class SelectedEncoder {
         final String codecName; // nullable -> fallback to MediaCodec.createEncoderByType
         final int alignW;
@@ -68,6 +92,7 @@ final class RemoteVideoEncoderConfig {
     }
 
     static SelectedEncoder selectPreferredEncoder(String mime) {
+        boolean av1 = "video/av01".equals(mime);
         try {
             MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
             MediaCodecInfo swFallback = null;
@@ -76,6 +101,7 @@ final class RemoteVideoEncoderConfig {
                 if (!info.isEncoder()) continue;
                 String matchedType = matchSupportedType(info, mime);
                 if (matchedType == null) continue;
+                if (av1 && (!info.isHardwareAccelerated() || info.isSoftwareOnly())) continue;
                 if (!isSoftwareCodec(info, info.getName())) {
                     return buildSelectedEncoder(info, matchedType);
                 }
@@ -84,7 +110,7 @@ final class RemoteVideoEncoderConfig {
                     swMatchedType = matchedType;
                 }
             }
-            if (swFallback != null) {
+            if (!av1 && swFallback != null) {
                 return buildSelectedEncoder(swFallback, swMatchedType);
             }
         } catch (Throwable t) {
@@ -210,6 +236,9 @@ final class RemoteVideoEncoderConfig {
         int targetFps = Math.max(15, Math.round(fps));
         fmt.setInteger(MediaFormat.KEY_FRAME_RATE, targetFps);
         fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, GOP_INTERVAL_SECONDS);
+        if ("video/av01".equals(mime)) {
+            fmt.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AV1ProfileMain8);
+        }
         if (repeatAfterUs > 0L) {
             fmt.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, repeatAfterUs);
         }
@@ -253,7 +282,7 @@ final class RemoteVideoEncoderConfig {
         return fmt;
     }
 
-    static byte[] extractCsdAnnexB(MediaFormat fmt) {
+    static byte[] extractCsd(MediaFormat fmt) {
         if (fmt == null) return OpalCastProtocol.EMPTY_BYTES;
         ByteBuffer csd0 = fmt.containsKey("csd-0") ? fmt.getByteBuffer("csd-0") : null;
         ByteBuffer csd1 = fmt.containsKey("csd-1") ? fmt.getByteBuffer("csd-1") : null;
@@ -267,6 +296,9 @@ final class RemoteVideoEncoderConfig {
     }
 
     static boolean hasInlineParameterSets(int codecId, byte[] annexB, int length) {
+        if (codecId == OpalCastProtocol.VIDEO_CODEC_AV1) {
+            return Av1Obu.hasSequenceHeader(annexB, length);
+        }
         if (annexB == null || length < 5 || annexB.length < 5) return false;
         int offset;
         if (annexB[0] == 0 && annexB[1] == 0 && annexB[2] == 0 && annexB[3] == 1) {

@@ -396,7 +396,9 @@ final class OpalCastDisplayModeCoordinator {
                     return;
                 }
                 boolean reduced = s.encoderRecoveryAttempts > 1;
-                s.codecPref = RemoteStreamSink.CODEC_PREF_H264;
+                boolean tryHevc = !reduced && s.sink.getCodecId() == OpalCastProtocol.VIDEO_CODEC_AV1
+                        && s.codecPref == RemoteStreamSink.CODEC_PREF_AV1_HEVC;
+                s.codecPref = tryHevc ? RemoteStreamSink.CODEC_PREF_AUTO_HEVC : RemoteStreamSink.CODEC_PREF_H264;
                 int w = s.isMirror() ? s.dexWidth : s.width;
                 int h = s.isMirror() ? s.dexHeight : s.height;
                 if (reduced) {
@@ -415,6 +417,23 @@ final class OpalCastDisplayModeCoordinator {
     }
 
     void reconfigureSession(OpalCastCompositorBridge.ActiveRemoteSession s, OpalCastProtocol.ResizeConfig cfg) {
+        reconfigureSession(s, cfg, false);
+    }
+
+    void downgradeAv1Session(OpalCastCompositorBridge.ActiveRemoteSession s) {
+        synchronized (s.mediaTransitionLock) {
+            if (s.closed || s.sink == null || s.sink.getCodecId() != OpalCastProtocol.VIDEO_CODEC_AV1) return;
+            s.codecPref = s.codecPref == RemoteStreamSink.CODEC_PREF_AV1_HEVC
+                    ? RemoteStreamSink.CODEC_PREF_AUTO_HEVC : RemoteStreamSink.CODEC_PREF_H264;
+            System.out.println("OPALDESK_AV1_RECEIVER_FALLBACK sid=" + s.sessionId);
+            reconfigureSession(s, new OpalCastProtocol.ResizeConfig(
+                    0, 0, s.dpi, Math.round(s.fps * 100f), s.bitrateKbps,
+                    OpalCastProtocol.DISPLAY_MODE_UNCHANGED, 0xFF), true);
+        }
+    }
+
+    private void reconfigureSession(OpalCastCompositorBridge.ActiveRemoteSession s, OpalCastProtocol.ResizeConfig cfg,
+                                    boolean forceEncoder) {
         synchronized (s.mediaTransitionLock) {
             RemoteStreamSink sink;
             VirtualDisplay vd;
@@ -492,7 +511,7 @@ final class OpalCastDisplayModeCoordinator {
                     sink.getWidth(), sink.getHeight(), sink.getDpi(),
                     sink.getFps(), s.bitrateKbps, sink.getDisplayMode(), sink.getRotation(),
                     nextW, nextH, nextDpi, nextFps, nextBitrate, nextMode, nextRot);
-            if (!sink.isActive()) action = DisplayGeometryUtil.ReconfigureAction.FULL_RECONFIGURE;
+            if (forceEncoder || !sink.isActive()) action = DisplayGeometryUtil.ReconfigureAction.FULL_RECONFIGURE;
             boolean mirrorChanged = mirrorSource != null && !mirrorSource.matches(s);
             if (mirrorChanged && (action == DisplayGeometryUtil.ReconfigureAction.NO_OP
                     || action == DisplayGeometryUtil.ReconfigureAction.BITRATE_ONLY)) {

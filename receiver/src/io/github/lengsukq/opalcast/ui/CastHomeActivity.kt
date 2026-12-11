@@ -907,7 +907,8 @@ class CastHomeActivity : Activity() {
         val eff = AndroidApiCompat.resolvePreferredCastCodec(ReceiverPrefs.getVideoCodecPref(this)).uppercase()
         val avc = if (hw.hasHardwareAvc) "✓" else "✗"
         val hevc = if (hw.hasHardwareHevc) "✓" else "✗"
-        codecStatusText.text = getString(R.string.home_codec_status_fmt, eff, avc, hevc)
+        val av1 = if (hw.hasHardwareAv1) "✓" else "✗"
+        codecStatusText.text = getString(R.string.home_codec_status_fmt, eff, avc, hevc, av1)
     }
 
     private fun renderActiveFloatingBanner() {

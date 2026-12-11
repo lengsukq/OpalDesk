@@ -286,6 +286,7 @@ class OpalCastPeerClient(
         onVideoSizeChanged = { w, h, fps -> listener.onVideoSizeChanged(w, h, fps) },
         onRequestKeyFrame = ::requestKeyFrame,
         onRequestKeyFrameThrottled = ::requestKeyFrameThrottled,
+        onAv1DecodeFailed = { av1FallbackRetry.request(safeUptimeMillis()) },
     )
 
     val remoteWidth: Int get() = mediaDecoder.remoteWidth
@@ -643,11 +644,15 @@ class OpalCastPeerClient(
             } else 0
             val localUdp = if (sessionRole != SESSION_ROLE_APP_CATALOG && !usbForward && usbAdbFingerprint.isEmpty()) OpalCastUdpReceiver.openLocalSocket(targetNetwork) else null
             pendingUdpSocket = localUdp
+            val preferAv1 = sessionRole != SESSION_ROLE_APP_CATALOG &&
+                io.github.lengsukq.opaldesk.prefs.CastAndCompanionPrefs.preferPeerAv1(pinContext) &&
+                PeerAv1Capabilities.supports(reqWidth, reqHeight, reqFps)
             val helloJson = JSONObject().apply {
                 put("protocolVersion", 2)
                 put("clientName", Build.MODEL ?: "Android")
                 put("clientId", clientId)
-                put("preferredCodec", "hevc")
+                put("preferredCodec", if (preferAv1) "av1" else "hevc")
+                if (preferAv1) put("av1FallbackHevc", PeerAv1Capabilities.hevcAvailable())
                 put("width", reqWidth)
                 put("height", reqHeight)
                 put("dpi", reqDpi)
@@ -724,6 +729,8 @@ class OpalCastPeerClient(
         }
     }
 
+    private val av1FallbackRetry = io.github.lengsukq.opaldesk.net.Av1FallbackRetry()
+
     private fun sendLoop(out: OutputStream) {
         var lastPingMs = safeUptimeMillis()
         var pingSeq = 1L
@@ -747,6 +754,21 @@ class OpalCastPeerClient(
                     wroteAny = true
                 }
                 val now = safeUptimeMillis()
+                // Control request bypasses the bounded input queue; VIDEO_CONFIG acknowledges it.
+                if (!stopping.get()) when (av1FallbackRetry.poll(now)) {
+                    io.github.lengsukq.opaldesk.net.Av1FallbackRetry.Action.SEND -> {
+                        frameCodec.writeFrame(out, TYPE_REQUEST_IDR,
+                            io.github.lengsukq.opaldesk.net.Av1DecoderCapabilities.DOWNGRADE_FLAG, now * 1000L, ByteArray(0))
+                        wroteAny = true
+                    }
+                    io.github.lengsukq.opaldesk.net.Av1FallbackRetry.Action.TIMEOUT -> {
+                        listener.onError("AV1 codec downgrade timed out")
+                        runCatching { socket?.close() }
+                        runCatching { usbPipe?.close() }
+                        break
+                    }
+                    else -> Unit
+                }
                 val idleMs = now - lastRxActivityMs.get()
                 val pingIntervalMs = if (idleMs >= 3_500L) 4_000L else 10_000L
                 if (now - lastPingMs >= pingIntervalMs && !stopping.get()) {
@@ -815,7 +837,10 @@ class OpalCastPeerClient(
             TYPE_IME_REQUEST -> frameCodec.dispatchImeRequest(frame.payload, listener)
             TYPE_MIC_STATE -> frameCodec.dispatchMicState(frame.payload, listener)
             TYPE_CAMERA_STATE -> frameCodec.dispatchCameraState(frame.payload, listener)
-            TYPE_VIDEO_CONFIG -> mediaDecoder.handleVideoConfig(frame.payload)
+            TYPE_VIDEO_CONFIG -> {
+                if (frame.payload.size >= 11) av1FallbackRetry.acknowledge(frame.payload[0].toInt() and 0xFF)
+                mediaDecoder.handleVideoConfig(frame.payload)
+            }
             TYPE_VIDEO_FRAME -> mediaDecoder.handleVideoFrame(frame.payload, frame.length, frame.flags, frame.timestampUs)
             TYPE_AUDIO_CONFIG -> mediaDecoder.handleAudioConfig(frame.payload)
             TYPE_AUDIO_FRAME -> mediaDecoder.enqueueAudioFrame(frame.payload, frame.timestampUs)

@@ -310,6 +310,7 @@ public final class OpalCastSessionPayloads {
         public final String clientName;
         public final String clientId;
         public final String preferredCodec;
+        public boolean av1FallbackHevc;
         public final int width;
         public final int height;
         public final int dpi;
@@ -391,7 +392,7 @@ public final class OpalCastSessionPayloads {
         }
         try {
             SimpleJson.JsonObjectView obj = SimpleJson.parseObject(new String(payload, StandardCharsets.UTF_8));
-            return new OpalCastProtocol.HelloMsg(
+            OpalCastProtocol.HelloMsg hello = new OpalCastProtocol.HelloMsg(
                     obj.getInt("protocolVersion", 0),
                     obj.getString("clientName", "Mac"),
                     obj.getString("clientId", ""),
@@ -414,6 +415,8 @@ public final class OpalCastSessionPayloads {
                     obj.getInt("appUserId", 0),
                     obj.getInt("udpMediaPort", 0),
                     obj.getInt("udpFecPct", OpalCastUdpMediaChannel.DEFAULT_FEC_PCT));
+            hello.av1FallbackHevc = obj.getBoolean("av1FallbackHevc", false);
+            return hello;
         } catch (RuntimeException t) {
             throw new OpalCastProtocol.ProtocolException("Invalid HELLO JSON: " + t.getMessage(), t);
         }

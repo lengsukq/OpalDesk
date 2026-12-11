@@ -34,6 +34,7 @@ public final class RemoteStreamServer {
         void onSessionDisconnected(int sessionId, int sinkType, String sessionRole, String reason);
         void onResizeConfig(int sessionId, OpalCastProtocol.ResizeConfig config);
         void onRequestIdr(int sessionId);
+        default void onAv1DecodeFailed(int sessionId) { onRequestIdr(sessionId); }
         void onMouseEvent(int sessionId, OpalCastProtocol.MouseEventMsg msg);
         void onTouchEvent(int sessionId, OpalCastProtocol.TouchEventMsg msg);
         void onKeyEvent(int sessionId, OpalCastProtocol.KeyEventMsg msg);

@@ -30,10 +30,14 @@ internal class OpalCastMediaDecoder(
     private val onVideoSizeChanged: (width: Int, height: Int, fps: Int) -> Unit,
     private val onRequestKeyFrame: () -> Unit,
     private val onRequestKeyFrameThrottled: () -> Unit,
+    private val onAv1DecodeFailed: () -> Unit = {},
 ) {
     companion object {
         private const val TAG = "OpalCastMediaDecoder"
+        private const val CODEC_H264 = 1
         private const val CODEC_HEVC = 2
+        private const val CODEC_AV1 = 3
+        private const val MIME_AV1 = "video/av01"
         private const val FLAG_VIDEO_KEYFRAME = 0x01
         private const val DECODER_RETRY_COOLDOWN_MS = 1_000L
         private const val AUDIO_PREFILL_FRAMES = 2
@@ -112,10 +116,13 @@ internal class OpalCastMediaDecoder(
     private var outputSurface: Surface? = null
     @Volatile
     private var videoCodec: MediaCodec? = null
-    private var videoMime: String = MediaFormat.MIMETYPE_VIDEO_HEVC
+    @Volatile private var videoMime: String = MediaFormat.MIMETYPE_VIDEO_HEVC
+    private val av1FailureSent = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var av1DecodeStats: io.github.lengsukq.opaldesk.net.Av1DecodeStats? = null
     private var pendingCsd: ByteArray? = null
     private var configuredVideoW = 0
     private var configuredVideoH = 0
+    private var configuredVideoFps = 0
     private var videoConfigured = false
     @Volatile
     private var awaitingInitialKeyFrame = true
@@ -126,6 +133,11 @@ internal class OpalCastMediaDecoder(
     private val lastVideoDecodeErrLogMs = AtomicLong(0L)
     private val submittedOutputFrames = AtomicLong(0L)
     fun submittedFrameCount(): Long = submittedOutputFrames.get()
+    fun activeCodecLabel(): String = when (videoMime) {
+        MIME_AV1 -> "AV1" + (av1DecodeStats?.let { " · ${it.decodeMs()}ms" } ?: "")
+        MediaFormat.MIMETYPE_VIDEO_HEVC -> "HEVC"
+        else -> "H.264"
+    }
 
     private val audioLock = Any()
     private val audioQueue = LinkedBlockingQueue<Pair<ByteArray, Long>>(12)
@@ -188,7 +200,12 @@ internal class OpalCastMediaDecoder(
         val fpsX100 = bb.short.toInt() and 0xFFFF
         val displayMode = bb.get().toInt() and 0xFF
         val csd = if (payload.size > 11) payload.copyOfRange(11, payload.size) else ByteArray(0)
-        val mime = if (codecId == CODEC_HEVC) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+        val mime = when (codecId) {
+            CODEC_H264 -> MediaFormat.MIMETYPE_VIDEO_AVC
+            CODEC_HEVC -> MediaFormat.MIMETYPE_VIDEO_HEVC
+            CODEC_AV1 -> MIME_AV1
+            else -> return // Never interpret an unknown codec as AVC.
+        }
 
         val fps = (fpsX100 / 100).coerceIn(30, 165)
         remoteFrameSize = io.github.lengsukq.opaldesk.input.DisplayGeometryCore.FrameSize(w, h)
@@ -201,10 +218,12 @@ internal class OpalCastMediaDecoder(
         synchronized(videoLock) {
             if (videoConfigured && videoMime == mime &&
                 configuredVideoW == remoteWidth && configuredVideoH == remoteHeight &&
+                (mime != MIME_AV1 || configuredVideoFps == fps) &&
                 pendingCsd?.contentEquals(csd) == true
             ) {
                 return
             }
+            if (mime != MIME_AV1) av1FailureSent.set(false)
             videoMime = mime
             pendingCsd = csd
             lastDecoderConfigureFailMs = 0L
@@ -221,6 +240,7 @@ internal class OpalCastMediaDecoder(
 
     fun handleVideoFrame(payload: ByteArray, length: Int, flags: Int, tsUs: Long) {
         if (length <= 0 || length > payload.size) return
+        if (videoMime == MIME_AV1 && av1FailureSent.get()) return
         synchronized(videoInputLock) {
             val codec = synchronized(videoLock) {
                 if (!videoConfigured && pendingCsd != null) {
@@ -253,6 +273,7 @@ internal class OpalCastMediaDecoder(
                         buf.clear()
                         buf.put(payload, 0, length)
                         val mcFlags = if (isKey) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                        if (videoMime == MIME_AV1) av1DecodeStats?.submit(tsUs, SystemClock.uptimeMillis())
                         codec.queueInputBuffer(inIdx, 0, length, tsUs, mcFlags)
                         lastQueuedVideoTsUs = tsUs
                     } else {
@@ -273,7 +294,10 @@ internal class OpalCastMediaDecoder(
                     }
                 }
                 synchronized(videoLock) {
-                    if (videoCodec === codec) releaseVideoDecoderLocked()
+                    if (videoCodec === codec) {
+                        signalAv1Failure()
+                        releaseVideoDecoderLocked()
+                    }
                 }
                 awaitingInitialKeyFrame = true
                 lastQueuedVideoTsUs = Long.MIN_VALUE
@@ -321,7 +345,12 @@ internal class OpalCastMediaDecoder(
         synchronized(audioLock) { releaseAudioDecoderLocked() }
     }
 
+    private fun signalAv1Failure() {
+        if (videoMime == MIME_AV1 && av1FailureSent.compareAndSet(false, true)) onAv1DecodeFailed()
+    }
+
     private fun configureVideoDecoderLocked(mime: String, width: Int, height: Int, csd: ByteArray) {
+        if (mime == MIME_AV1 && av1FailureSent.get()) return
         val surf = outputSurface
         if (surf == null || !surf.isValid) {
             videoConfigured = false
@@ -330,12 +359,16 @@ internal class OpalCastMediaDecoder(
         releaseVideoDecoderLocked()
         AndroidApiCompat.configureSurfaceFrameRate(surf, remoteFps)
 
-        val preferred = AndroidApiCompat.selectPreferredDecoder(mime)
         val candidates = ArrayList<Pair<String?, Boolean>>(3).apply {
-            if (preferred.hwName != null) add(preferred.hwName to preferred.supportsLowLatency)
-            add(null to false)
-            if (preferred.swName != null && preferred.swName != preferred.hwName) {
-                add(preferred.swName to false)
+            if (mime == MIME_AV1) {
+                for (candidate in io.github.lengsukq.opaldesk.net.Av1DecoderCapabilities.candidates(width, height, remoteFps)) {
+                    add(candidate.name to candidate.lowLatency)
+                }
+            } else {
+                val preferred = AndroidApiCompat.selectPreferredDecoder(mime)
+                if (preferred.hwName != null) add(preferred.hwName to preferred.supportsLowLatency)
+                add(null to false)
+                if (preferred.swName != null && preferred.swName != preferred.hwName) add(preferred.swName to false)
             }
         }
         var lastErr: Throwable? = null
@@ -356,9 +389,12 @@ internal class OpalCastMediaDecoder(
                     if (csd.isNotEmpty()) fmt.setByteBuffer("csd-0", ByteBuffer.wrap(csd))
                     codec.configure(fmt, surf, null, 0)
                     codec.start()
+                    av1DecodeStats = if (mime == MIME_AV1) io.github.lengsukq.opaldesk.net.Av1DecodeStats() else null
                     videoCodec = codec
+                    if (mime == MIME_AV1) Log.i(TAG, "AV1 hardware decoder started: ${codec.name} ${width}x${height}@${remoteFps}")
                     configuredVideoW = width
                     configuredVideoH = height
+                    configuredVideoFps = remoteFps
                     videoConfigured = true
                     awaitingInitialKeyFrame = true
                     lastQueuedVideoTsUs = Long.MIN_VALUE
@@ -372,11 +408,14 @@ internal class OpalCastMediaDecoder(
             }
         }
         lastDecoderConfigureFailMs = SystemClock.uptimeMillis()
+        if (mime == MIME_AV1) signalAv1Failure()
         Log.w(TAG, "Video decoder configure failed ($mime ${width}x${height})", lastErr)
         releaseVideoDecoderLocked()
     }
 
     private fun startVideoDrainThreadLocked(codec: MediaCodec) {
+        val isAv1Decoder = videoMime == MIME_AV1
+        val stats = if (isAv1Decoder) av1DecodeStats else null
         videoDrainThread = Thread({
             runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY) }
             val info = MediaCodec.BufferInfo()
@@ -384,9 +423,13 @@ internal class OpalCastMediaDecoder(
                 try {
                     var latestIdx = codec.dequeueOutputBuffer(info, 12_000L)
                     if (latestIdx >= 0) {
+                        if (stats?.output(info.presentationTimeUs, SystemClock.uptimeMillis()) == true) {
+                            Log.i(TAG, "AV1 decode codec=${codec.name} submitToOutput=${stats.decodeMs()}ms pending=${stats.pendingCount()}")
+                        }
                         while (true) {
                             val nextIdx = codec.dequeueOutputBuffer(info, 0L)
                             if (nextIdx >= 0) {
+                                stats?.output(info.presentationTimeUs, SystemClock.uptimeMillis())
                                 codec.releaseOutputBuffer(latestIdx, false)
                                 latestIdx = nextIdx
                             } else {
@@ -397,6 +440,7 @@ internal class OpalCastMediaDecoder(
                         submittedOutputFrames.incrementAndGet()
                     }
                 } catch (_: Throwable) {
+                    if (isAv1Decoder && videoCodec === codec) signalAv1Failure()
                     break
                 }
             }

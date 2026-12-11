@@ -22,9 +22,12 @@ import java.util.function.Consumer;
 public final class RemoteStreamSink implements EncodedDisplaySink {
     public static final int CODEC_PREF_AUTO_HEVC = 0;
     public static final int CODEC_PREF_H264 = 1;
+    public static final int CODEC_PREF_AV1 = 3;
+    public static final int CODEC_PREF_AV1_HEVC = 4;
 
     private static final String MIME_HEVC = "video/hevc";
     private static final String MIME_AVC = "video/avc";
+    private static final String MIME_AV1 = "video/av01";
     private static final int MIN_BITRATE_KBPS = 1500;
     private static final int MAX_BITRATE_KBPS = DisplayGeometryUtil.WIRED_MAX_BITRATE_KBPS;
     public static final long AGGRESSIVE_REPEAT_FRAME_AFTER_US = DisplayGeometryUtil.AGGRESSIVE_REPEAT_FRAME_AFTER_US;
@@ -79,6 +82,7 @@ public final class RemoteStreamSink implements EncodedDisplaySink {
         volatile boolean running = true;
         Thread drainThread;
         byte[] lastCsd;
+        volatile boolean av1ConfigReplayRequested;
 
         EncoderSession(
                 MediaCodec codec, Surface inputSurface, int codecId,
@@ -100,6 +104,7 @@ public final class RemoteStreamSink implements EncodedDisplaySink {
     private final int sinkType;
     private final VideoFrameBufferPool framePool = new VideoFrameBufferPool();
     private volatile EncoderSession session;
+    private int av1FallbackPref = -1; // Scoped to this sink, not saved user preferences.
     private volatile int currentBitrateKbps = 12_000;
     private volatile int targetBitrateKbps = 12_000;
     private volatile int maxBitrateKbps = DisplayGeometryUtil.AUTO_RECOMMENDED_MAX_BITRATE_KBPS;
@@ -351,6 +356,7 @@ public final class RemoteStreamSink implements EncodedDisplaySink {
     public void requestKeyFrame() {
         EncoderSession s = this.session;
         if (s == null || !s.running) return;
+        if (s.codecId == OpalCastProtocol.VIDEO_CODEC_AV1) s.av1ConfigReplayRequested = true;
         try {
             Bundle params = new Bundle();
             params.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
@@ -476,23 +482,30 @@ public final class RemoteStreamSink implements EncodedDisplaySink {
     private EncoderSession createAndStartEncoder(
             int reqW, int reqH, int reqDpi, float fps, int bitrateKbps,
             int codecPref, int displayMode, int rotation) throws Exception {
-        String[] mimes = (codecPref == CODEC_PREF_H264)
-                ? new String[]{MIME_AVC}
+        boolean av1Requested = codecPref == CODEC_PREF_AV1 || codecPref == CODEC_PREF_AV1_HEVC;
+        if (av1Requested && av1FallbackPref >= 0) codecPref = av1FallbackPref;
+        String[] mimes = codecPref == CODEC_PREF_H264 ? new String[]{MIME_AVC}
+                : codecPref == CODEC_PREF_AV1_HEVC ? new String[]{MIME_AV1, MIME_HEVC, MIME_AVC}
+                : codecPref == CODEC_PREF_AV1 ? new String[]{MIME_AV1, MIME_AVC}
                 : new String[]{MIME_HEVC, MIME_AVC};
 
         Throwable lastErr = null;
         for (String mime : mimes) {
-            int codecId = MIME_HEVC.equals(mime)
+            boolean av1 = MIME_AV1.equals(mime);
+            int codecId = av1 ? OpalCastProtocol.VIDEO_CODEC_AV1 : MIME_HEVC.equals(mime)
                     ? OpalCastProtocol.VIDEO_CODEC_HEVC
                     : OpalCastProtocol.VIDEO_CODEC_H264;
-            RemoteVideoEncoderConfig.SelectedEncoder selected = RemoteVideoEncoderConfig.selectPreferredEncoder(mime);
+            java.util.List<RemoteVideoEncoderConfig.SelectedEncoder> selections = av1
+                    ? RemoteVideoEncoderConfig.selectAv1Encoders()
+                    : java.util.Collections.singletonList(RemoteVideoEncoderConfig.selectPreferredEncoder(mime));
+            for (RemoteVideoEncoderConfig.SelectedEncoder selected : selections) {
             int effectiveBitrateKbps = (selected.maxBitrateKbps > 0)
                     ? Math.min(bitrateKbps, Math.max(MIN_BITRATE_KBPS, selected.maxBitrateKbps))
                     : bitrateKbps;
             int[][] dimCandidates = RemoteVideoEncoderConfig.buildDimensionCandidates(
                     reqW, reqH, selected.alignW, selected.alignH, selected.maxW, selected.maxH);
             float[] fpsCandidates = DisplayGeometryUtil.buildEncoderFpsCandidates(fps, selected.maxFps);
-            String[] codecNames = (selected.codecName != null)
+            String[] codecNames = av1 ? new String[]{selected.codecName} : (selected.codecName != null)
                     ? new String[]{selected.codecName, null}
                     : new String[]{null};
 
@@ -532,6 +545,8 @@ public final class RemoteStreamSink implements EncodedDisplaySink {
                                         + " size=" + w + "x" + h + "@" + dpi + "dpi fps=" + candFps
                                         + " bitrate=" + effectiveBitrateKbps + "kbps tier=" + tier
                                         + " repeatUs=" + repeatPreviousFrameAfterUs);
+                                if (av1Requested && !av1) av1FallbackPref = codecId == OpalCastProtocol.VIDEO_CODEC_HEVC
+                                        ? CODEC_PREF_AUTO_HEVC : CODEC_PREF_H264;
                                 return new EncoderSession(codec, surf, codecId, w, h, dpi, candFps, displayMode, rotation);
                             } catch (Throwable t) {
                                 lastErr = t;
@@ -549,6 +564,7 @@ public final class RemoteStreamSink implements EncodedDisplaySink {
                         }
                     }
                 }
+            }
             }
         }
         System.err.println("OPALDESK_ENCODER_ALL_FAILED req=" + reqW + "x" + reqH + "@" + fps
@@ -590,8 +606,12 @@ public final class RemoteStreamSink implements EncodedDisplaySink {
                 }
                 if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     MediaFormat outFmt = s.codec.getOutputFormat();
-                    byte[] csd = RemoteVideoEncoderConfig.extractCsdAnnexB(outFmt);
-                    if (csd.length > 0) {
+                    byte[] csd = RemoteVideoEncoderConfig.extractCsd(outFmt);
+                    if (s.codecId == OpalCastProtocol.VIDEO_CODEC_AV1) {
+                        csd = Av1Obu.extractSequenceHeader(csd, csd.length);
+                    }
+                    if (csd != null && csd.length > 0 &&
+                            (s.codecId != OpalCastProtocol.VIDEO_CODEC_AV1 || !Arrays.equals(s.lastCsd, csd))) {
                         s.lastCsd = csd;
                         emitVideoConfig(s, csd, SystemClock.elapsedRealtimeNanos() / 1000L);
                     }
@@ -612,10 +632,13 @@ public final class RemoteStreamSink implements EncodedDisplaySink {
                         boolean isConfig = (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0;
                         boolean isKey = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
 
-                        if (isConfig) {
+                        if (isConfig && !(s.codecId == OpalCastProtocol.VIDEO_CODEC_AV1 && isKey)) {
                             byte[] data = new byte[info.size];
                             buf.get(data);
-                            if (s.lastCsd == null || !Arrays.equals(s.lastCsd, data)) {
+                            if (s.codecId == OpalCastProtocol.VIDEO_CODEC_AV1) {
+                                data = Av1Obu.extractSequenceHeader(data, data.length);
+                            }
+                            if (data != null && (s.lastCsd == null || !Arrays.equals(s.lastCsd, data))) {
                                 s.lastCsd = data;
                                 emitVideoConfig(s, data, ptsUs);
                             }
@@ -626,9 +649,35 @@ public final class RemoteStreamSink implements EncodedDisplaySink {
                             int frameFlags = 0;
                             if (isKey) {
                                 frameFlags |= OpalCastProtocol.FLAG_VIDEO_KEYFRAME;
-                                if (RemoteVideoEncoderConfig.hasInlineParameterSets(s.codecId, data, frameLen)) {
+                                if (s.codecId == OpalCastProtocol.VIDEO_CODEC_AV1) {
+                                    byte[] sequence = Av1Obu.extractSequenceHeader(data, frameLen);
+                                    if (sequence != null) {
+                                        frameFlags |= OpalCastProtocol.FLAG_VIDEO_CONFIG_INLINE;
+                                        if (!Arrays.equals(s.lastCsd, sequence)) {
+                                            s.lastCsd = sequence;
+                                            emitVideoConfig(s, sequence, ptsUs);
+                                        } else if (s.av1ConfigReplayRequested) {
+                                            emitVideoConfig(s, sequence, ptsUs);
+                                        }
+                                        s.av1ConfigReplayRequested = false;
+                                    } else if (s.lastCsd != null && s.lastCsd.length > 0) {
+                                        // Reissue cached sequence before an independently decodable keyframe.
+                                        // Reliable VIDEO_CONFIG precedes the new keyframe on the control channel.
+                                        if (s.av1ConfigReplayRequested) {
+                                            s.av1ConfigReplayRequested = false;
+                                            emitVideoConfig(s, s.lastCsd, ptsUs);
+                                        }
+                                    }
+                                } else if (RemoteVideoEncoderConfig.hasInlineParameterSets(s.codecId, data, frameLen)) {
                                     frameFlags |= OpalCastProtocol.FLAG_VIDEO_CONFIG_INLINE;
                                 }
+                            }
+                            if (s.codecId == OpalCastProtocol.VIDEO_CODEC_AV1 &&
+                                    (s.lastCsd == null || (!emittedFrame && !isKey) ||
+                                            (isConfig && !Av1Obu.hasFrameData(data, frameLen)))) {
+                                framePool.release(data);
+                                if (isKey && s.lastCsd == null) requestKeyFrame();
+                                continue; // first-frame watchdog handles an encoder that never emits valid CSD
                             }
                             if (listener != null && s.running && this.session == s) {
                                 listener.onVideoFrame(data, frameLen, frameFlags, ptsUs, framePool::release);

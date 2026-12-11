@@ -110,7 +110,7 @@ class CastViewerActivity : Activity() {
             val frames = client?.submittedVideoFrameCount() ?: 0L
             if (hudSampleTime > 0 && now > hudSampleTime) {
                 val fps = ((frames - hudSampleFrames).coerceAtLeast(0L) * 1000 / (now - hudSampleTime)).toInt()
-                performanceHud.text = getString(R.string.workspace_decoded_fps, fps) + "\n${videoW}×${videoH}"
+                performanceHud.text = getString(R.string.workspace_decoded_fps, fps) + "\n${videoW}×${videoH} · ${client?.activeVideoCodecLabel().orEmpty()}"
             }
             hudSampleFrames = frames
             hudSampleTime = now

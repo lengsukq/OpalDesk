@@ -38,6 +38,9 @@ internal object CastAndCompanionPrefs {
     private const val KEY_BLE_NEARBY_ENABLED = "ble_nearby_enabled_v1"
     private const val KEY_LANGUAGE_PREF = "app_language_pref_v1"
     private const val KEY_CAST_BITRATE_KBPS = "cast_bitrate_kbps_v1"
+    private const val KEY_PEER_AV1 = "peer_cast_av1_beta_v1"
+    private val _peerAv1Flow = MutableStateFlow(false)
+    val peerAv1Flow: StateFlow<Boolean> = _peerAv1Flow.asStateFlow()
     private const val KEY_CAST_AUDIO_BITRATE = "cast_audio_bitrate_v1"
     private const val KEY_PSEUDO_BLACKOUT_MODE = "pseudo_blackout_mode_v1"
     private val _pseudoBlackoutFlow = MutableStateFlow(false)
@@ -119,6 +122,15 @@ internal object CastAndCompanionPrefs {
             p.getString(KEY_LANGUAGE_PREF, OpalLocalePolicy.LANG_SYSTEM),
         )
         _castBitrateKbpsFlow.value = normalizeCastBitrateKbps(p.getInt(KEY_CAST_BITRATE_KBPS, 0))
+        _peerAv1Flow.value = p.getBoolean(KEY_PEER_AV1, false)
+    }
+
+    fun preferPeerAv1(ctx: Context?): Boolean =
+        AppPrefs.sharedPrefs(ctx)?.getBoolean(KEY_PEER_AV1, false) ?: false
+
+    fun setPeerAv1(ctx: Context?, enabled: Boolean) {
+        AppPrefs.sharedPrefs(ctx)?.edit()?.putBoolean(KEY_PEER_AV1, enabled)?.apply()
+        _peerAv1Flow.value = enabled
     }
 
     fun setPseudoBlackoutMode(ctx: Context?, enabled: Boolean) {

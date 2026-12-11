@@ -16,6 +16,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import io.github.lengsukq.opalcast.R
+import io.github.lengsukq.opalcast.compat.AndroidApiCompat
 import io.github.lengsukq.opalcast.policy.ReceiverPolicy
 import io.github.lengsukq.opalcast.prefs.ReceiverLocalePolicy
 import io.github.lengsukq.opalcast.prefs.ReceiverPrefs
@@ -77,7 +78,9 @@ internal fun buildCastCodecSelectorRow(
         ReceiverPolicy.CODEC_PREF_AUTO to context.getString(R.string.home_codec_auto),
         ReceiverPolicy.CODEC_PREF_H264 to context.getString(R.string.home_codec_h264),
         ReceiverPolicy.CODEC_PREF_HEVC to context.getString(R.string.home_codec_hevc),
-    )
+    ) + if (AndroidApiCompat.probeLocalHardwareDecoders().hasHardwareAv1) {
+        listOf(ReceiverPolicy.CODEC_PREF_AV1 to context.getString(R.string.home_codec_av1))
+    } else emptyList()
     return OpalCastTheme.buildSegmentedTrack(context, pal, items, cur) { pref ->
         if (ReceiverPrefs.getVideoCodecPref(context) != pref) {
             ReceiverPrefs.setVideoCodecPref(context, pref)

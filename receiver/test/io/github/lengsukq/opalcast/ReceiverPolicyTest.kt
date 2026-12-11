@@ -51,6 +51,10 @@ class ReceiverPolicyTest {
         assertEquals("h264", ReceiverPolicy.resolvePreferredCastCodec(ReceiverPolicy.CODEC_PREF_AUTO, summary.hasHardwareHevc))
         assertEquals("hevc", ReceiverPolicy.resolvePreferredCastCodec(ReceiverPolicy.CODEC_PREF_HEVC, summary.hasHardwareHevc))
         assertEquals("h264", ReceiverPolicy.resolvePreferredCastCodec(ReceiverPolicy.CODEC_PREF_H264, hasHardwareHevcDecoder = true))
+        assertEquals("av1", ReceiverPolicy.resolvePreferredCastCodec(ReceiverPolicy.CODEC_PREF_AV1, true, true))
+        assertEquals("hevc", ReceiverPolicy.resolvePreferredCastCodec(ReceiverPolicy.CODEC_PREF_AV1, true, false))
+        assertEquals("h264", ReceiverPolicy.resolvePreferredCastCodec(ReceiverPolicy.CODEC_PREF_AV1, false, false))
+        assertEquals("hevc", ReceiverPolicy.resolvePreferredCastCodec(ReceiverPolicy.CODEC_PREF_AUTO, true, true))
     }
 
     @Test

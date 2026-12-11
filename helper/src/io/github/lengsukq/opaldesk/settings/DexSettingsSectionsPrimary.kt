@@ -45,6 +45,7 @@ import io.github.lengsukq.opaldesk.prefs.OpalLocalePolicy
 import io.github.lengsukq.opaldesk.prefs.ProfileConfigStore
 import io.github.lengsukq.opaldesk.protocol.BridgeProtocol
 import io.github.lengsukq.opaldesk.ui.CastAudioQualitySetting
+import io.github.lengsukq.opaldesk.ui.PeerAv1Setting
 import io.github.lengsukq.opaldesk.ui.CastBlackoutModeSetting
 import io.github.lengsukq.opaldesk.ui.OpalButton
 import io.github.lengsukq.opaldesk.ui.OpalGlassSlider
@@ -644,6 +645,7 @@ internal fun DexDisplayCastSettingsSection(bridge: BridgeClient, isZh: Boolean) 
             onSelect = { idx -> AppPrefs.setCastBitrateKbps(ctx, bitratePresets[idx]) },
         )
         CastAudioQualitySetting()
+        PeerAv1Setting()
         DexSettingsDivider()
         OpalSwitchRow(
             title = if (isZh) "外接/投屏时自动息屏" else "Auto screen-off on cast",

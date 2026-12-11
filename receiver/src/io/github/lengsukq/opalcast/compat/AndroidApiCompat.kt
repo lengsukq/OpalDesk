@@ -83,16 +83,25 @@ object AndroidApiCompat {
 
     fun probeLocalHardwareDecoders(): ReceiverPolicy.HardwareDecoderSummary {
         cachedDecoderSummary?.let { return it }
-        val summary = ReceiverPolicy.summarizeHardwareDecoders(snapshotLocalDecoders())
+        val summary = ReceiverPolicy.summarizeHardwareDecoders(snapshotLocalDecoders()).copy(
+            hasHardwareAv1 = io.github.lengsukq.opaldesk.net.Av1DecoderCapabilities.candidates(0, 0, 0).isNotEmpty(),
+        )
         cachedDecoderSummary = summary
         return summary
     }
 
     fun resolvePreferredCastCodec(preference: Int): String =
-        ReceiverPolicy.resolvePreferredCastCodec(preference, probeLocalHardwareDecoders().hasHardwareHevc)
+        probeLocalHardwareDecoders().let {
+            ReceiverPolicy.resolvePreferredCastCodec(preference, it.hasHardwareHevc, it.hasHardwareAv1)
+        }
 
     fun selectPreferredDecoder(mime: String): ReceiverPolicy.PreferredDecoderChoice =
         ReceiverPolicy.selectPreferredDecoder(snapshotLocalDecoders(mime), mime)
+
+    fun supportsAv1Stream(width: Int, height: Int, fps: Int): Boolean {
+        return width > 0 && height > 0 && fps > 0 &&
+            io.github.lengsukq.opaldesk.net.Av1DecoderCapabilities.candidates(width, height, fps).isNotEmpty()
+    }
 
     private fun snapshotLocalDecoders(filterMime: String? = null): List<ReceiverPolicy.CodecDescriptor> {
         return try {
@@ -106,9 +115,13 @@ object AndroidApiCompat {
                 } else {
                     types.firstOrNull {
                         it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) ||
-                            it.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, ignoreCase = true)
+                            it.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, ignoreCase = true) ||
+                            it.equals(ReceiverPolicy.MIME_AV1, ignoreCase = true)
                     } ?: continue
                 }
+                val av1Hardware = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                    runCatching { info.isHardwareAccelerated && !info.isSoftwareOnly }.getOrDefault(false)
+                if (matchedType.equals(ReceiverPolicy.MIME_AV1, ignoreCase = true) && !av1Hardware) continue
                 val swFlag: Boolean? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     runCatching { info.isSoftwareOnly }.getOrNull()
                 } else {
@@ -126,7 +139,7 @@ object AndroidApiCompat {
                     ReceiverPolicy.CodecDescriptor(
                         name = info.name,
                         isEncoder = false,
-                        supportedTypes = types,
+                        supportedTypes = if (av1Hardware) types else types.filterNot { it.equals(ReceiverPolicy.MIME_AV1, ignoreCase = true) },
                         isSoftwareOnlyFlag = swFlag,
                         supportsLowLatency = lowLatency,
                     ),

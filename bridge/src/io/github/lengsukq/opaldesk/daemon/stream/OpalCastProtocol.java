@@ -91,10 +91,13 @@ public final class OpalCastProtocol {
     // Video codec IDs
     public static final int VIDEO_CODEC_H264 = 1;
     public static final int VIDEO_CODEC_HEVC = 2;
+    public static final int VIDEO_CODEC_AV1 = 3;
 
     // Video frame flags
     public static final int FLAG_VIDEO_KEYFRAME = 0x01;
     public static final int FLAG_VIDEO_CONFIG_INLINE = 0x02;
+    // Uplink REQUEST_IDR only: receiver could not initialize or decode AV1.
+    public static final int FLAG_IDR_AV1_DECODE_FAILED = 0x01;
 
     // Clipboard / INPUT_TEXT flags
     public static final int FLAG_CLIPBOARD_IMAGE_PNG = 0x01;
