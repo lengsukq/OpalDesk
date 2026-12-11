@@ -119,6 +119,7 @@ class BridgeServiceAndAnrDiagnosticsTest {
 
     @Test
     fun `BridgeServiceLifecyclePolicy stops idle FGS on Recents swipe unless external or cast active`() {
+        assertFalse(BridgeServiceLifecyclePolicy.shouldStopSelfOnTaskRemoved(false, false, wirelessListening = true))
         assertTrue(
             BridgeServiceLifecyclePolicy.shouldStopSelfOnTaskRemoved(
                 hasPhysicalExternal = false,

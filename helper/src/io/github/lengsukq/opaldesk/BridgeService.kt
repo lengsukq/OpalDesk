@@ -663,12 +663,13 @@ class BridgeService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         val hasPhysicalExternal = ExternalTrackpadBridge.sessionFlow.value.isPhysicalActive
         val hasRemoteCast = BridgeClient.remoteStatusFlow.value.connected
+        val wirelessListening = BridgeClient.remoteStatusFlow.value.wifiEnabled
         OpalLogStore.i(
             "Service",
             "App task swiped from Recents -> reconcile mouse focus (ext=$hasPhysicalExternal, cast=$hasRemoteCast)",
         )
         BridgeClient.onHostTaskRemoved(hasPhysicalExternal = hasPhysicalExternal)
-        if (BridgeServiceLifecyclePolicy.shouldStopSelfOnTaskRemoved(hasPhysicalExternal, hasRemoteCast)) {
+        if (BridgeServiceLifecyclePolicy.shouldStopSelfOnTaskRemoved(hasPhysicalExternal, hasRemoteCast, wirelessListening)) {
             OpalLogStore.i("Service", "No active external/cast session on task removal -> stopping BridgeService cleanly")
             stopSelf()
         }

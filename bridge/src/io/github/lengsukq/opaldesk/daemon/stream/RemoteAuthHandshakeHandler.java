@@ -125,6 +125,7 @@ final class RemoteAuthHandshakeHandler {
     }
 
     private void handleTlsClient(SSLSocket sock, String usbSecret) {
+        String phase = "tls";
         try {
             final boolean usbReverse = usbSecret != null;
             final boolean publicIpv6 = !usbReverse && tlsAcceptor.isPublicClient(sock);
@@ -147,6 +148,7 @@ final class RemoteAuthHandshakeHandler {
             sock.setSoTimeout(HANDSHAKE_TIMEOUT_MS);
             RemoteTlsAcceptor.applySecureTlsProtocols(sock.getSupportedProtocols(), sock::setEnabledProtocols);
             sock.startHandshake();
+            phase = "protocol";
 
             String peerIp = (sock.getInetAddress() != null) ? sock.getInetAddress().getHostAddress() : "unknown";
             BufferedInputStream in = new BufferedInputStream(sock.getInputStream(), SOCKET_IO_BUFFER_BYTES);
@@ -159,6 +161,7 @@ final class RemoteAuthHandshakeHandler {
             OpalCastProtocol.HelloMsg hello = readAndValidateHello(frameTransport, sock);
             if (hello == null) return;
             if (usbReverse) {
+                phase = "authorization/session";
                 if (!sock.getInetAddress().isLoopbackAddress() ||
                         !java.security.MessageDigest.isEqual(("usb-adb:" + usbSecret).getBytes(java.nio.charset.StandardCharsets.US_ASCII),
                                 (hello.pinCode == null ? "" : hello.pinCode).getBytes(java.nio.charset.StandardCharsets.US_ASCII))) {
@@ -188,6 +191,7 @@ final class RemoteAuthHandshakeHandler {
                 try { sock.setSendBufferSize(wifiBuf); } catch (SocketException ignored) {}
             }
 
+            phase = "authorization/session";
             String rateKey = publicIpv6 ? PublicIpv6Policy.rateLimitKey(sock.getInetAddress()) : peerIp;
             TrustStoreManager.TokenVerifyResult verify = trustStore.verifyTokenOrCheckRateLimit(
                     hello.clientId, hello.clientName, hello.authToken, rateKey);
@@ -257,7 +261,9 @@ final class RemoteAuthHandshakeHandler {
                 sendAuthFailureAndClose(frameTransport, sock, "对方正忙或已关闭无线接收服务");
             }
         } catch (Throwable t) {
-            System.err.println("OPALDESK_WIFI_CLIENT_ERR: " + t.getMessage());
+            System.err.println("OPALDESK_WIFI_CLIENT_ERR phase=" + phase + " type="
+                    + t.getClass().getSimpleName() + ": " + t.getMessage());
+        } finally {
             ClientSession.closeTransportQuietly(sock);
         }
     }

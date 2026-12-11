@@ -67,7 +67,7 @@ object BridgeServiceLifecyclePolicy {
 
     /**
      * Returns true when `BridgeService.onTaskRemoved()` should cleanly stop itself because neither
-     * a physical external display session nor a remote cast session requires the helper FGS.
+     * a physical external display session, a remote cast session nor an enabled wireless listener requires the helper FGS.
      *
      * Note: the `uid=2000` daemon keeps running independently and can still deliver incoming pairing
      * requests directly through `BridgeProvider` without keeping an idle FGS alive.
@@ -75,5 +75,6 @@ object BridgeServiceLifecyclePolicy {
     fun shouldStopSelfOnTaskRemoved(
         hasPhysicalExternal: Boolean,
         hasRemoteCast: Boolean,
-    ): Boolean = !hasPhysicalExternal && !hasRemoteCast
+        wirelessListening: Boolean = false,
+    ): Boolean = !hasPhysicalExternal && !hasRemoteCast && !wirelessListening
 }
