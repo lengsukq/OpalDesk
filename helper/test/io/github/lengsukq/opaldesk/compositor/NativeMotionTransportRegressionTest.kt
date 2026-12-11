@@ -29,10 +29,12 @@ class NativeMotionTransportRegressionTest {
 
     @Test fun duplicateGenericDeliveryDoesNotSuppressDifferentDevicesOrActions() {
         val state = WindowHoverInputState()
-        assertTrue(state.claimRawGeneric(8, 100, 3))
-        assertFalse(state.claimRawGeneric(8, 100, 3))
-        assertTrue(state.claimRawGeneric(7, 100, 3))
-        assertTrue(state.claimRawGeneric(7, 100, 4))
-        assertTrue(state.claimRawGeneric(7, 101, 4))
+        assertTrue(state.claimRawGeneric(8, 100, 3, 0, 1))
+        assertFalse(state.claimRawGeneric(8, 100, 3, 1, 1))
+        assertTrue(state.claimRawGeneric(8, 100, 3, 0, 1))
+        assertTrue(state.claimRawGeneric(8, 100, 3, 1, 2))
+        assertTrue(state.claimRawGeneric(7, 100, 3, 0, 0))
+        assertTrue(state.claimRawGeneric(7, 100, 4, 1, 0))
+        assertTrue(state.claimRawGeneric(7, 101, 4, 1, 0))
     }
 }

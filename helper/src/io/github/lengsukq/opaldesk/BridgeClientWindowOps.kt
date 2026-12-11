@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.view.Surface
 import android.view.MotionEvent
+import android.view.KeyEvent
 import io.github.lengsukq.opaldesk.external.AirMouseDispatchScope
 import io.github.lengsukq.opaldesk.external.AirMouseWindowQueue
 import io.github.lengsukq.opaldesk.diagnostics.OpalLogStore
@@ -353,6 +354,27 @@ internal fun BridgeClient.injectWindowMotionOnewayImpl(
         // Preserve the existing oneway path for ordinary mouse/trackpad input.
         if (airMouseQueueUsed) airMouseWindowQueue.breakBatch()
         inputExec.execute(send)
+    }
+}
+
+/** Preserve original Android key times, source, scan code, flags and repeat count. */
+internal fun BridgeClient.injectNativeWindowKeyAsync(
+    window: io.github.lengsukq.opaldesk.protocol.CompositorWindow,
+    event: KeyEvent,
+) {
+    val grant = DesktopSessionCoordinator.commandGrant() ?: return
+    val copy = KeyEvent(event)
+    inputExec.execute {
+        val svc = grant.takeIf { DesktopSessionCoordinator.isCurrent(it) }?.daemon ?: return@execute
+        transact(svc, BridgeProtocol.Tx.INJECT_NATIVE_WINDOW_KEY, oneway = true,
+            writeArgs = { d ->
+                d.writeDesktopGrant(grant)
+                d.writeInt(window.windowId)
+                d.writeInt(window.displayId)
+                d.writeInt(window.taskId)
+                d.writeString(window.displayUniqueId)
+                copy.writeToParcel(d, 0)
+            }, readReply = { Unit })
     }
 }
 

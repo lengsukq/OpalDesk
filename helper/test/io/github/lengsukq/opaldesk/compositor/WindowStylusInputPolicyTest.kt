@@ -24,13 +24,12 @@ class WindowStylusInputPolicyTest {
     @Test
     fun rawScrollIsDeduplicatedAcrossNativeAndCompatibilityObservers() {
         val s = WindowHoverInputState()
-        assertTrue(s.claimRawGeneric(8, 100L, 3))
-        assertFalse(s.claimRawGeneric(8, 100L, 3))
-        assertFalse(s.tryClaimScroll(100L))
-        assertTrue(s.tryClaimScroll(101L))
-        assertFalse(s.claimRawGeneric(8, 101L, 3))
-        assertTrue(s.claimRawGeneric(7, 102L, 3))
-        assertTrue(s.claimRawGeneric(7, 103L, 3))
+        assertTrue(s.claimRawGeneric(8, 100L, 3, 0, 1))
+        assertFalse(s.claimRawGeneric(8, 100L, 3, 1, 1))
+        assertTrue(s.claimRawGeneric(8, 100L, 3, 0, 1))
+        assertTrue(s.claimRawGeneric(8, 100L, 3, 1, 2))
+        assertTrue(s.claimRawGeneric(7, 102L, 3, 0, 0))
+        assertTrue(s.claimRawGeneric(7, 103L, 3, 0, 0))
     }
     @Test
     fun nativeContactsKeepSourceByDefaultWithoutChangingMouseOrLegacyHover() {

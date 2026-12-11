@@ -129,6 +129,7 @@ public final class BridgeProtocol {
     public static final int TX_OPEN_USB_REVERSE = 103;
     public static final int TX_CLOSE_USB_REVERSE = 104;
     public static final int TX_USB_REVERSE_STATE = 105;
+    public static final int TX_INJECT_NATIVE_WINDOW_KEY = 106;
     public static final int TX_LAUNCH_EXTERNAL_DESKTOP = 45;
     public static final int TX_SET_DEX_IME_CONFIG = 46;
     public static final int TX_SET_DEX_IME_SESSION_ACTIVE = 47;

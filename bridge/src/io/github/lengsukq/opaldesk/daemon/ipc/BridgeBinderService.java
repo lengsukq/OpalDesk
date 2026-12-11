@@ -251,6 +251,7 @@ public final class BridgeBinderService extends Binder {
                     reply.writeInt(config.isFollowAppOrientation() ? 1 : 0);
                     reply.writeInt(config.isMouseTouchCompatibility() ? 1 : 0);
                     reply.writeInt(inputRouter.supportsNativeWindowMotion() ? 1 : 0);
+                    reply.writeInt(inputRouter.supportsNativeWindowMotion() ? 1 : 0);
                 }
                 return true;
             }
@@ -682,6 +683,26 @@ public final class BridgeBinderService extends Binder {
                         ws, action, downTime, eventTime, source, buttonState, actionButton,
                         hScroll, vScroll, ids, toolTypes, xs, ys, pressures,
                         motionFlags, touchMajors, touchMinors, penAxes, penTimes, penHistory);
+                if (reply != null) reply.writeInt(ok ? 1 : 0);
+                return true;
+            }
+            case BridgeProtocol.TX_INJECT_NATIVE_WINDOW_KEY: {
+                int winId = data.readInt(), displayId = data.readInt(), taskId = data.readInt();
+                String uniqueId = data.readString();
+                WindowSession ws = compositor.getWindowSnapshot(winId);
+                boolean ok = false;
+                if (ws != null && ws.isLive() && ws.displayId == displayId && ws.taskId == taskId
+                        && java.util.Objects.equals(ws.vdUniqueId, uniqueId)
+                        && data.dataAvail() > 0 && data.dataAvail() <= 65536) {
+                    try {
+                        KeyEvent event = KeyEvent.CREATOR.createFromParcel(data);
+                        if (data.dataAvail() == 0) {
+                            ok = inputRouter.injectGuardedNativeWindowKey(ws, event, displayId, taskId, uniqueId);
+                            if (ok && event.getKeyCode() == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP)
+                                compositor.notifyBackSent(winId);
+                        }
+                    } catch (RuntimeException malformed) { }
+                }
                 if (reply != null) reply.writeInt(ok ? 1 : 0);
                 return true;
             }
@@ -1401,6 +1422,7 @@ public final class BridgeBinderService extends Binder {
             case BridgeProtocol.TX_INJECT_WINDOW_KEY:
             case BridgeProtocol.TX_INJECT_WINDOW_MOTION:
             case BridgeProtocol.TX_INJECT_NATIVE_WINDOW_MOTION:
+            case BridgeProtocol.TX_INJECT_NATIVE_WINDOW_KEY:
             case BridgeProtocol.TX_PREPARE_WIDGET_ACTION:
                 return true;
             default:

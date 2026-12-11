@@ -43,6 +43,7 @@ data class DaemonStatus(
     val followAppOrientation: Boolean = true,
     val mouseTouchCompatibility: Boolean = false,
     val nativeMotionPassthrough: Boolean = false,
+    val nativeKeyPassthrough: Boolean = false,
 ) {
     val restartRequired: Boolean get() = connected && versionState == DaemonVersionState.RESTART_REQUIRED
     val injectBackendLabel: String

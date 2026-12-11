@@ -7,6 +7,27 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.Assert.*;
 
 public class NativeMotionPassThroughRegressionTest {
+    @Test public void nativeInputUsesOriginalEventAndOnlyTheSystemBackend() {
+        DaemonConfig config = new DaemonConfig();
+        config.updateRuntimeConfig(BridgeProtocol.INPUT_BACKEND_AUTO, -1, -1, -1, -1);
+        Object original = new Object();
+        AtomicInteger system = new AtomicInteger(), uhid = new AtomicInteger();
+        InputFallbackDispatcher dispatcher = new InputFallbackDispatcher(config, new InputFallbackDispatcher.BackendAdapter() {
+            @Override public boolean isSystemInjectorAvailable() { return true; }
+            @Override public boolean injectViaSystem(Object event, int display) {
+                assertSame(original, event);
+                assertEquals(20, display);
+                system.incrementAndGet();
+                return true;
+            }
+            @Override public boolean injectViaUhid(Object event, int display, String uid, int w, int h) {
+                uhid.incrementAndGet(); return true;
+            }
+        });
+        assertTrue(dispatcher.dispatchPinned(original, 20, "virtual:20", 1280, 720, false));
+        assertEquals(1, system.get());
+        assertEquals(0, uhid.get());
+    }
     @Test public void mouseWheelAndHoverDoNotRequireContactButEdgesDo() {
         for (int action : new int[]{7, 8, 9, 10}) {
             assertTrue(NativeMotionPolicy.isSupportedAction(action));

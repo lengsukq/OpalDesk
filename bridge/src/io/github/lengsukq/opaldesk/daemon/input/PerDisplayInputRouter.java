@@ -213,9 +213,14 @@ public final class PerDisplayInputRouter {
         final WindowSession window;
         final int display, task;
         final String unique;
+        final KeyEvent nativeDown;
         KeyTarget(WindowSession ws) {
+            this(ws, null);
+        }
+        KeyTarget(WindowSession ws, KeyEvent nativeDown) {
             window = ws; display = ws.displayId; task = ws.taskId;
             unique = ws.vdUniqueId;
+            this.nativeDown = nativeDown == null ? null : new KeyEvent(nativeDown);
         }
         boolean matches(WindowSession ws) {
             return ws == window && ws.isLive() && ws.displayId == display &&
@@ -225,6 +230,20 @@ public final class PerDisplayInputRouter {
 
     public boolean injectGuardedWindowKey(WindowSession ws, int action, int keyCode, int metaState,
             int deviceId, int scanCode, int repeatCount, int displayId, int taskId, String uniqueId) {
+        return injectGuardedWindowKeyInternal(ws, action, keyCode, metaState, deviceId, scanCode, repeatCount,
+                displayId, taskId, uniqueId, null);
+    }
+
+    public boolean injectGuardedNativeWindowKey(WindowSession ws, KeyEvent event, int displayId, int taskId, String uniqueId) {
+        if (event == null || event.getDownTime() > event.getEventTime()
+                || (event.getAction() != KeyEvent.ACTION_DOWN && event.getAction() != KeyEvent.ACTION_UP)) return false;
+        return injectGuardedWindowKeyInternal(ws, event.getAction(), event.getKeyCode(), event.getMetaState(),
+                event.getDeviceId(), event.getScanCode(), event.getRepeatCount(), displayId, taskId,
+                uniqueId == null ? "" : uniqueId, event);
+    }
+
+    private boolean injectGuardedWindowKeyInternal(WindowSession ws, int action, int keyCode, int metaState,
+            int deviceId, int scanCode, int repeatCount, int displayId, int taskId, String uniqueId, KeyEvent nativeEvent) {
         synchronized (guardedKeyLock) {
             AcceptedKeySequences.Key key = new AcceptedKeySequences.Key(deviceId, keyCode, scanCode);
             KeyTarget previous = guardedKeys.get(key);
@@ -235,13 +254,14 @@ public final class PerDisplayInputRouter {
                 }
                 if (ws == null || !ws.isLive() || ws.displayId != displayId || ws.taskId != taskId ||
                         (!uniqueId.isEmpty() && !uniqueId.equals(ws.vdUniqueId))) return false;
-                KeyTarget target = new KeyTarget(ws);
-                boolean accepted = injectWindowKey(ws, action, keyCode, metaState, deviceId, scanCode, repeatCount);
+                KeyTarget target = new KeyTarget(ws, nativeEvent);
+                boolean accepted = injectWindowKeyInternal(ws, action, keyCode, metaState, deviceId, scanCode, repeatCount, nativeEvent);
                 if (accepted && target.matches(ws)) guardedKeys.accept(key, target);
                 return accepted;
             }
             if (previous == null) return false;
             if (!previous.matches(ws) || previous.display != displayId || previous.task != taskId ||
+                    (previous.nativeDown != null) != (nativeEvent != null) ||
                     (!uniqueId.isEmpty() && !uniqueId.equals(previous.unique))) {
                 guardedKeys.finish(key);
                 releaseGuardedKey(key, previous);
@@ -249,13 +269,20 @@ public final class PerDisplayInputRouter {
             }
             if (action == KeyEvent.ACTION_UP) guardedKeys.finish(key);
             else if (action != KeyEvent.ACTION_DOWN) return false;
-            return injectWindowKey(ws, action, keyCode, metaState, deviceId, scanCode, repeatCount);
+            return injectWindowKeyInternal(ws, action, keyCode, metaState, deviceId, scanCode, repeatCount, nativeEvent);
         }
     }
 
     private void releaseGuardedKey(AcceptedKeySequences.Key key, KeyTarget target) {
         // Never inject into a recycled display. Resource teardown closes the old UHID device.
         if (!target.matches(target.window)) return;
+        if (target.nativeDown != null) {
+            KeyEvent up = KeyEvent.changeAction(KeyEvent.changeTimeRepeat(target.nativeDown,
+                    SystemClock.uptimeMillis(), 0), KeyEvent.ACTION_UP);
+            dispatcher.dispatchPinned(up, target.display, target.unique,
+                    target.window.contentWidth, target.window.contentHeight, false);
+            return;
+        }
         injectWindowKey(target.window, KeyEvent.ACTION_UP, key.code, 0, key.device, key.scan, 0);
     }
 
@@ -799,6 +826,11 @@ public final class PerDisplayInputRouter {
             int deviceId,
             int scanCode,
             int repeatCount) {
+        return injectWindowKeyInternal(ws, action, keyCode, metaState, deviceId, scanCode, repeatCount, null);
+    }
+
+    private boolean injectWindowKeyInternal(WindowSession ws, int action, int keyCode, int metaState,
+            int deviceId, int scanCode, int repeatCount, KeyEvent nativeEvent) {
         if (ws == null || !ws.isLive() || ws.displayId <= 0) return false;
         if (action != KeyEvent.ACTION_UP
                 && MouseRoutingPolicy.shouldDropWindowKeyInjectionDuringLocalIme(localImeActive, deviceId)) {
@@ -821,6 +853,12 @@ public final class PerDisplayInputRouter {
             }
         }
         long now = SystemClock.uptimeMillis();
+        if (nativeEvent != null) {
+            boolean accepted = dispatcher.dispatchPinned(nativeEvent, ws.displayId, ws.vdUniqueId,
+                    ws.contentWidth, ws.contentHeight, false);
+            if (initialDown) logInitialInputRoute(ws, "key", "native-parcel", accepted, lastKeyRouteLogMs);
+            return accepted;
+        }
         int effDeviceId = (deviceId > 0) ? deviceId : KeyCharacterMap.VIRTUAL_KEYBOARD;
         int effRepeat = Math.max(0, repeatCount);
         KeyEvent ev = new KeyEvent(
@@ -953,7 +991,7 @@ public final class PerDisplayInputRouter {
                 lastDownUptimeMs = SystemClock.uptimeMillis();
                 lastDownIsTouch = touch;
                 tapMovedTooFar = false;
-            } else if (!passive) {
+            } else if (!passive && !edge) {
                 if (previous == null || !previous.raw || !previous.target.matches(ws)
                         || previous.event.getDownTime() != event.getDownTime()
                         || previous.event.getDeviceId() != event.getDeviceId()
@@ -962,18 +1000,9 @@ public final class PerDisplayInputRouter {
                     return false;
                 }
             }
-            if (edge && previous != null && previous.uhid) return true;
-            if (passive && dispatcher.isUsingUhid()) return true;
-            boolean acceptedViaUhid = previous != null && previous.uhid;
-            if (down) {
-                int route = dispatcher.dispatchWithBackend(event, display, unique, width, height, true);
-                accepted = route != io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol.INJECT_STATUS_BLOCKED;
-                acceptedViaUhid = route == io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol.INJECT_STATUS_UHID;
-            } else if (passive) {
-                accepted = dispatcher.dispatchPinned(event, display, unique, width, height, false);
-            } else {
-                accepted = dispatcher.dispatchPinned(event, display, unique, width, height, previous.uhid);
-            }
+            // Native parcels are never translated into UHID reports. The compatibility
+            // transport is selected by the sender before the gesture begins.
+            accepted = dispatcher.dispatchPinned(event, display, unique, width, height, false);
             if (!passive && !edge) {
                 if (action == MotionEvent.ACTION_POINTER_DOWN || event.getPointerCount() > 1) tapMovedTooFar = true;
                 if (action == MotionEvent.ACTION_MOVE && lastDownWinId == ws.windowId) {
@@ -989,7 +1018,7 @@ public final class PerDisplayInputRouter {
                     tapDown = lastDownUptimeMs;
                     lastDownWinId = -1;
                 } else if (accepted) {
-                    MotionTarget removed = activeMotions.put(display, new MotionTarget(ws, event, 0, true, acceptedViaUhid));
+                    MotionTarget removed = activeMotions.put(display, new MotionTarget(ws, event, 0, true, false));
                     if (removed != null) removed.event.recycle();
                 } else if (!down && previous != null) {
                     cancelLocalMotions(display);

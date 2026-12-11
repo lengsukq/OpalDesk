@@ -445,6 +445,7 @@ object BridgeClient {
                 followAppOrientation = if (reply.dataAvail() >= 4) reply.readInt() != 0 else true,
                 mouseTouchCompatibility = if (reply.dataAvail() >= 4) reply.readInt() != 0 else false,
                 nativeMotionPassthrough = if (reply.dataAvail() >= 4) reply.readInt() != 0 else false,
+                nativeKeyPassthrough = if (reply.dataAvail() >= 4) reply.readInt() != 0 else false,
             )
         }?.let { st ->
             st.copy(versionState = io.github.lengsukq.opaldesk.protocol.DaemonVersionPolicy.evaluate(

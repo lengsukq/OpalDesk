@@ -33,6 +33,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import io.github.lengsukq.opaldesk.BridgeClient
+import io.github.lengsukq.opaldesk.injectNativeWindowKeyAsync
 import io.github.lengsukq.opaldesk.compositor.applyWindowTilingLayout
 import io.github.lengsukq.opaldesk.input.InputBindingRule
 import io.github.lengsukq.opaldesk.input.InputBindingAction
@@ -113,7 +114,8 @@ object WorkstationKeyDispatcher {
         Thread(r, "OpalImeTextCommit").apply { isDaemon = true }
     }
     private val shortcutOwners = io.github.lengsukq.opaldesk.input.KeySequenceOwners<Unit>()
-    private val windowKeyOwners = io.github.lengsukq.opaldesk.input.KeySequenceOwners<io.github.lengsukq.opaldesk.protocol.CompositorWindow>()
+    private data class OwnedWindowKey(val window: io.github.lengsukq.opaldesk.protocol.CompositorWindow, val native: Boolean)
+    private val windowKeyOwners = io.github.lengsukq.opaldesk.input.KeySequenceOwners<OwnedWindowKey>()
     private val forwardedKeyEvents = io.github.lengsukq.opaldesk.input.WindowKeyEventDeduplicator()
     internal fun clearKeyOwners() {
         shortcutOwners.clear()
@@ -553,8 +555,12 @@ object WorkstationKeyDispatcher {
         if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN) {
             sideBackDeduplicator.recordBackKeyForwarded(android.os.SystemClock.uptimeMillis())
         }
-        windowKeyOwners.remember(keySequence(event), focused)
-        injectOwnedWindowKey(focused, event)
+        val status = BridgeClient.statusFlow.value
+        val owner = OwnedWindowKey(focused, status.nativeKeyPassthrough && !status.restartRequired &&
+            status.inputBackendMode != BridgeProtocol.InputBackend.UHID &&
+            status.injectStatus != BridgeProtocol.InputBackend.STATUS_UHID)
+        windowKeyOwners.remember(keySequence(event), owner)
+        injectOwnedWindowKey(owner, event)
         if (stamp != null) forwardedKeyEvents.record(stamp)
         return true
     }
@@ -565,8 +571,8 @@ object WorkstationKeyDispatcher {
             else windowKeyOwners.owner(sequence)
         owner ?: return false
         val current = BridgeClient.sceneFlow.value.windows.firstOrNull {
-            it.windowId == owner.windowId && it.displayId == owner.displayId &&
-                it.taskId == owner.taskId && it.displayUniqueId == owner.displayUniqueId && it.isLive
+            it.windowId == owner.window.windowId && it.displayId == owner.window.displayId &&
+                it.taskId == owner.window.taskId && it.displayUniqueId == owner.window.displayUniqueId && it.isLive
         }
         // Never send the tail of an old sequence to a reused display or another task.
         if (current != null && BridgeClient.statusFlow.value.connected) {
@@ -575,7 +581,12 @@ object WorkstationKeyDispatcher {
         return true
     }
 
-    private fun injectOwnedWindowKey(window: io.github.lengsukq.opaldesk.protocol.CompositorWindow, event: KeyEvent) {
+    private fun injectOwnedWindowKey(owner: OwnedWindowKey, event: KeyEvent) {
+        val window = owner.window
+        if (owner.native) {
+            BridgeClient.injectNativeWindowKeyAsync(window, event)
+            return
+        }
         val effDeviceId = if (isPhysicalKeyboardEvent(event)) {
             event.deviceId
         } else {
