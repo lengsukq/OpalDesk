@@ -445,7 +445,12 @@ internal fun BoxScope.WorkspaceWindowLayer(
     }
 
     // Bottom/Edge Floating Liquid Frosted Glass Dock (hidden during true app fullscreen or when disabled)
-    if (fullscreenWin == null && dockVisible) {
+    // Widget configuration is modal inside the desktop layer. A floating/auto-hide
+    // Dock is a higher sibling and may cover its Save/Done controls even with insets.
+    // Suppress only the Dock surface during editing; keep the saved settings and
+    // layout reservations unchanged so finishing an edit never reflows the grid.
+    val editingDesktopWidgets = ui.workMode == WorkspaceMode.DESKTOP && ui.isWidgetEditMode
+    if (fullscreenWin == null && dockVisible && !editingDesktopWidgets) {
         DesktopDockOrbHost(
             allApps = ui.allApps,
             dockPinnedPkgs = dockPinnedPkgs,
@@ -542,7 +547,8 @@ internal fun BoxScope.WorkspaceWindowLayer(
             onToggleTiling = { if (!ui.stage.busy) ui.toggleTilingPopover(PopoverAnchorSource.DOCK) },
             modifier = Modifier.zIndex(10_010f),
         )
-    } else if (fullscreenWin == null && TopMenuBarPolicy.shouldShowHiddenDockPill(dockVisible, topBarVisible)) {
+    } else if (fullscreenWin == null && !editingDesktopWidgets &&
+        TopMenuBarPolicy.shouldShowHiddenDockPill(dockVisible, topBarVisible)) {
         HiddenDockQuickPill(
             stageEnabled = ui.stageRequested,
             stageAvailable = status.connected && !ui.stage.busy,

@@ -95,19 +95,34 @@ internal fun StageTaskRail(ui: WorkspaceUiState, scene: CompositorScene, connect
         scene.windows.filter { it.windowId in group.windows }.sortedByDescending { it.zOrder }.take(3)
             .filter { it.stageParked && it.isLive }.map { it.windowId }
     }.distinct()
+    val currentMemoryPressure by rememberUpdatedState(scene.memoryPressure)
     LaunchedEffect(previewIds, collapsed) {
         livePreviews.keys.retainAll(previewIds.toSet())
         if (collapsed || previewIds.isEmpty()) return@LaunchedEffect
         var cursor = 0
+        var lastSlowLog = -30_000L
         while (true) {
-            repeat(minOf(3, previewIds.size)) {
+            // TextureView.getBitmap is synchronous with HWUI. Spread the old
+            // three-per-200ms budget across separate frames and back off if a
+            // readback stalls. Never acquire more textures under memory pressure.
+            if (currentMemoryPressure >= 2) {
+                kotlinx.coroutines.delay(600L)
+                continue
+            }
+            val started = android.os.SystemClock.uptimeMillis()
+            run {
                 val id = previewIds[cursor % previewIds.size]
                 cursor = (cursor + 1) % previewIds.size
                 if (LiveWindowPreviewRegistry.hasRenderedSurface(id)) {
                     LiveWindowPreviewRegistry.captureLivePreview(id, 160)?.let { livePreviews[id] = it }
                 }
             }
-            kotlinx.coroutines.delay(200L)
+            val elapsed = android.os.SystemClock.uptimeMillis() - started
+            if (elapsed >= 32L && started - lastSlowLog >= 30_000L) {
+                lastSlowLog = started
+                io.github.lengsukq.opaldesk.diagnostics.OpalLogStore.w("StagePreview", "slow_readback elapsedMs=$elapsed")
+            }
+            kotlinx.coroutines.delay(StagePreviewSamplingPolicy.nextDelayMs(previewIds.size, elapsed))
         }
     }
     val slide by animateFloatAsState(if (collapsed) 0f else 1f, tween(230, easing = DesktopMotion.Ease), label = "stageRailReveal")
