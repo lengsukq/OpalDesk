@@ -2,6 +2,7 @@ package io.github.lengsukq.opaldesk
 
 import android.content.Context
 import android.os.IBinder
+import android.widget.Toast
 import io.github.lengsukq.opaldesk.diagnostics.OpalLogStore
 import io.github.lengsukq.opaldesk.external.ResolutionOutputChannel
 import io.github.lengsukq.opaldesk.external.SlotResolutionEvalInput
@@ -187,8 +188,9 @@ internal fun BridgeClient.setWifiStreamEnabledAsyncImpl(
 ) {
     ioExec.execute {
         val svc = getService()
+        var failure: String? = if (enabled) "engine_unavailable" else null
         if (svc != null) {
-            transact(
+            val result = transact(
                 svc,
                 BridgeProtocol.Tx.SET_WIFI_STREAM_ENABLED,
                 oneway = false,
@@ -198,15 +200,36 @@ internal fun BridgeClient.setWifiStreamEnabledAsyncImpl(
                     d.writeInt(bindScope)
                 },
             ) { r ->
-                r.readInt()
+                val active = r.readInt() != 0
                 r.readInt()
                 r.readString()
                 if (r.dataAvail() >= 4) r.readInt()
+                val error = if (r.dataAvail() > 0) r.readString().orEmpty() else ""
+                active to error
             }
+            failure = if (enabled && result?.first != true) {
+                result?.second?.takeIf { it.isNotEmpty() } ?: "listener_failed"
+            } else null
             refreshRemoteStatus()
             refreshPendingPairing()
         }
-        if (onDone != null) mainHandler.post(onDone)
+        val error = failure
+        mainHandler.post {
+            if (error != null) {
+                OpalLogStore.w("WifiShare", "enable_failed reason=$error")
+                appContext?.let { ctx ->
+                    val message = when (error) {
+                        "permission_denied" -> R.string.wifi_share_error_permission
+                        "port_in_use" -> R.string.wifi_share_error_port
+                        "usb_tether_missing" -> R.string.wifi_share_error_usb
+                        "engine_unavailable" -> R.string.wifi_share_error_engine
+                        else -> R.string.wifi_share_error_generic
+                    }
+                    Toast.makeText(ctx, message, Toast.LENGTH_LONG).show()
+                }
+            }
+            onDone?.invoke()
+        }
     }
 }
 

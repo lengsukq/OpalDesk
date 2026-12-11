@@ -261,7 +261,7 @@ final class RemoteTlsAcceptor {
             }
             if (stopped) {
                 return new RemoteStreamServer.WifiConfigStatus(
-                        false, wifiPort, getCertFingerprint(), BridgeProtocol.TLS_BIND_SCOPE_ALL);
+                        false, wifiPort, getCertFingerprint(), BridgeProtocol.TLS_BIND_SCOPE_ALL, "engine_unavailable");
             }
 
             PublicIpv6PluginPolicy requestedPolicy = null;
@@ -279,7 +279,7 @@ final class RemoteTlsAcceptor {
                             s -> DisplaySink.isTlsNetworkSink(s.sinkType),
                             "No active USB tethering interface");
                     return new RemoteStreamServer.WifiConfigStatus(
-                            false, wifiPort, getCertFingerprint(), BridgeProtocol.TLS_BIND_SCOPE_ALL);
+                            false, wifiPort, getCertFingerprint(), BridgeProtocol.TLS_BIND_SCOPE_ALL, "usb_tether_missing");
                 }
                 targetBindHost = usbEp.ipv4;
             }
@@ -311,6 +311,8 @@ final class RemoteTlsAcceptor {
                 }
                 SSLContext sslCtx = SelfSignedCertGenerator.createServerSSLContext(tlsIdentity);
                 SSLServerSocket ss = (SSLServerSocket) sslCtx.getServerSocketFactory().createServerSocket();
+                // Own the socket immediately, so any configuration/bind failure closes it.
+                wifiServerSocket = ss;
                 ss.setReuseAddress(true);
                 InetSocketAddress bindAddr = targetBindHost.isEmpty()
                         ? new InetSocketAddress(wifiPort)
@@ -318,7 +320,6 @@ final class RemoteTlsAcceptor {
                 ss.bind(bindAddr, 8);
                 applySecureTlsProtocols(ss.getSupportedProtocols(), ss::setEnabledProtocols);
 
-                wifiServerSocket = ss;
                 wifiBindScope = effectiveScope;
                 publicPolicy = requestedPolicy;
                 activeBindHost = targetBindHost;
@@ -333,6 +334,8 @@ final class RemoteTlsAcceptor {
             } catch (Throwable t) {
                 System.err.println("OPALDESK_WIFI_TLS_START_FAILED: " + t);
                 stopWifiListenerLocked();
+                return new RemoteStreamServer.WifiConfigStatus(false, wifiPort, getCertFingerprint(),
+                        getWifiBindScope(), WifiListenFailure.classify(t));
             }
             return new RemoteStreamServer.WifiConfigStatus(wifiEnabled, wifiPort, getCertFingerprint(), getWifiBindScope());
         }

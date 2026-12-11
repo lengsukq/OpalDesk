@@ -1275,4 +1275,9 @@
     <string name="engine_upgrade_message">当前运行的引擎与安装包内置版本不一致，重新激活前部分新功能可能无法使用。重新激活会中断已打开的窗口及投屏会话，请先保存工作。</string>
     <string name="engine_upgrade_reactivate">重新激活引擎</string>
     <string name="engine_upgrade_later">稍后处理</string>
+    <string name="wifi_share_error_permission">系统拒绝引擎访问网络。请检查引擎激活方式与系统网络限制，或改用 USB 投屏。</string>
+    <string name="wifi_share_error_port">共享端口已被占用，请关闭冲突服务后重试。</string>
+    <string name="wifi_share_error_usb">未找到已启用的 USB 网络共享接口。</string>
+    <string name="wifi_share_error_engine">引擎不可用，请重新连接后重试。</string>
+    <string name="wifi_share_error_generic">无法开启共享，请查看诊断日志。</string>
 </resources>

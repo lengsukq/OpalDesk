@@ -1275,4 +1275,9 @@
     <string name="engine_upgrade_message">The running engine differs from the version bundled with this app. Some new features may not work until you reactivate the engine. Reactivation will interrupt open windows and cast sessions. Save your work first.</string>
     <string name="engine_upgrade_reactivate">Reactivate engine</string>
     <string name="engine_upgrade_later">Later</string>
+    <string name="wifi_share_error_permission">The system denied the engine network access. Check the engine activation method and system network restrictions, or use USB casting.</string>
+    <string name="wifi_share_error_port">The sharing port is already in use. Stop the conflicting service and try again.</string>
+    <string name="wifi_share_error_usb">No active USB tethering interface was found.</string>
+    <string name="wifi_share_error_engine">The engine is unavailable. Reconnect it and try again.</string>
+    <string name="wifi_share_error_generic">Could not start sharing. Check the diagnostic log for details.</string>
 </resources>

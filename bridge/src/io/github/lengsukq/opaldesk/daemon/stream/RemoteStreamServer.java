@@ -73,16 +73,22 @@ public final class RemoteStreamServer {
         public final int port;
         public final String certFingerprint;
         public final int bindScope;
+        public final String errorCode;
 
         public WifiConfigStatus(boolean enabled, int port, String certFingerprint) {
             this(enabled, port, certFingerprint, BridgeProtocol.TLS_BIND_SCOPE_ALL);
         }
 
         public WifiConfigStatus(boolean enabled, int port, String certFingerprint, int bindScope) {
+            this(enabled, port, certFingerprint, bindScope, "");
+        }
+
+        public WifiConfigStatus(boolean enabled, int port, String certFingerprint, int bindScope, String errorCode) {
             this.enabled = enabled;
             this.port = port;
             this.certFingerprint = (certFingerprint != null) ? certFingerprint : "";
             this.bindScope = BridgeProtocol.normalizeTlsBindScope(bindScope);
+            this.errorCode = enabled || errorCode == null ? "" : errorCode;
         }
     }
 

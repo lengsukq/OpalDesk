@@ -816,7 +816,7 @@ public final class BridgeBinderService extends Binder {
                         : BridgeProtocol.TLS_BIND_SCOPE_ALL;
                 RemoteStreamServer.WifiConfigStatus st = (remoteBridge != null)
                         ? remoteBridge.configureWifi(enable, port, bindScope)
-                        : new RemoteStreamServer.WifiConfigStatus(false, 0, "", BridgeProtocol.TLS_BIND_SCOPE_ALL);
+                        : new RemoteStreamServer.WifiConfigStatus(false, 0, "", BridgeProtocol.TLS_BIND_SCOPE_ALL, "engine_unavailable");
                 System.out.println("OPALDESK_WIFI_STREAM_CFG reqEnable=" + enable
                         + " scope=" + bindScope + " effective=" + st.enabled
                         + " effScope=" + st.bindScope + " port=" + st.port);
@@ -825,6 +825,7 @@ public final class BridgeBinderService extends Binder {
                     reply.writeInt(st.port);
                     reply.writeString(st.certFingerprint);
                     reply.writeInt(st.bindScope);
+                    reply.writeString(st.errorCode);
                 }
                 return true;
             }
