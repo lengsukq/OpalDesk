@@ -20,6 +20,24 @@ internal data class HoverThrottleState(
     val moveEventTimeMs: Long = -1L,
 )
 
+internal enum class WindowMotionTransport { NATIVE, COMPATIBILITY, BLOCKED }
+
+/** A protocol-generated event on the cast desktop is not a physical Android event.
+ * A real peripheral attached to the host remains eligible for native forwarding. */
+internal fun isRemoteProtocolInput(remoteDesktop: Boolean, deviceId: Int, virtualDevice: Boolean): Boolean =
+    remoteDesktop && (deviceId <= 0 || virtualDevice)
+
+/** System mode must never reconstruct an unavailable original event. */
+internal fun selectWindowMotionTransport(
+    strictSystem: Boolean,
+    synthetic: Boolean,
+    nativeEligible: Boolean,
+): WindowMotionTransport = when {
+    nativeEligible -> WindowMotionTransport.NATIVE
+    strictSystem && !synthetic -> WindowMotionTransport.BLOCKED
+    else -> WindowMotionTransport.COMPATIBILITY
+}
+
 internal class WindowHoverInputState {
     private val mouseHoverThrottle = AtomicReference(HoverThrottleState())
     private val stylusHoverThrottle = AtomicReference(HoverThrottleState())
@@ -28,7 +46,7 @@ internal class WindowHoverInputState {
     private var contactSource = 0
     private var lastScrollTime = -1L
     private var nativeDownTime = -1L
-    private var nativeContact = false
+    private var contactTransport = WindowMotionTransport.COMPATIBILITY
     private var lastRawAction = -1
     private var lastRawEventTime = -1L
     private var lastRawDevice = Int.MIN_VALUE
@@ -37,23 +55,27 @@ internal class WindowHoverInputState {
 
     /** Select the transport at DOWN; never switch halfway through a contact. */
     @Synchronized
-    fun selectNativeContact(action: Int, downTime: Long, eligible: Boolean): Boolean {
+    fun selectContactTransport(action: Int, downTime: Long, candidate: WindowMotionTransport,
+            strictSystem: Boolean = false): WindowMotionTransport {
         if (action == 0) {
             nativeDownTime = downTime
-            nativeContact = eligible
+            contactTransport = candidate
         }
-        val selected = nativeDownTime == downTime && nativeContact
+        val selected = if (nativeDownTime == downTime) contactTransport else
+            if (strictSystem && candidate != WindowMotionTransport.COMPATIBILITY) WindowMotionTransport.BLOCKED
+            else WindowMotionTransport.COMPATIBILITY
         if (action == 1 || action == 3) {
             if (nativeDownTime == downTime) {
                 nativeDownTime = -1L
-                nativeContact = false
+                contactTransport = WindowMotionTransport.COMPATIBILITY
             }
         }
         return selected
     }
 
     @Synchronized
-    fun hasNativeContact(downTime: Long): Boolean = nativeContact && nativeDownTime == downTime
+    fun hasNativeContact(downTime: Long): Boolean =
+        contactTransport == WindowMotionTransport.NATIVE && nativeDownTime == downTime
 
     /** Only suppress the second observer of an identical event, never successive events from one observer. */
     @Synchronized

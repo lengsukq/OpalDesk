@@ -114,7 +114,7 @@ object WorkstationKeyDispatcher {
         Thread(r, "OpalImeTextCommit").apply { isDaemon = true }
     }
     private val shortcutOwners = io.github.lengsukq.opaldesk.input.KeySequenceOwners<Unit>()
-    private data class OwnedWindowKey(val window: io.github.lengsukq.opaldesk.protocol.CompositorWindow, val native: Boolean)
+    private data class OwnedWindowKey(val window: io.github.lengsukq.opaldesk.protocol.CompositorWindow, val native: Boolean, val blocked: Boolean = false)
     private val windowKeyOwners = io.github.lengsukq.opaldesk.input.KeySequenceOwners<OwnedWindowKey>()
     private val forwardedKeyEvents = io.github.lengsukq.opaldesk.input.WindowKeyEventDeduplicator()
     internal fun clearKeyOwners() {
@@ -556,9 +556,14 @@ object WorkstationKeyDispatcher {
             sideBackDeduplicator.recordBackKeyForwarded(android.os.SystemClock.uptimeMillis())
         }
         val status = BridgeClient.statusFlow.value
-        val owner = OwnedWindowKey(focused, status.nativeKeyPassthrough && !status.restartRequired &&
+        val remoteProtocol = io.github.lengsukq.opaldesk.compositor.isRemoteProtocolInput(
+            io.github.lengsukq.opaldesk.compositor.remoteCastInputDesktop(), event.deviceId, event.device?.isVirtual == true)
+        val native = !remoteProtocol && status.nativeKeyPassthrough && !status.restartRequired &&
             status.inputBackendMode != BridgeProtocol.InputBackend.UHID &&
-            status.injectStatus != BridgeProtocol.InputBackend.STATUS_UHID)
+            status.injectStatus != BridgeProtocol.InputBackend.STATUS_UHID
+        val owner = OwnedWindowKey(focused, native,
+            blocked = status.inputBackendMode == BridgeProtocol.InputBackend.SYSTEM &&
+                isPhysicalKeyboardEvent(event) && !remoteProtocol && !native)
         windowKeyOwners.remember(keySequence(event), owner)
         injectOwnedWindowKey(owner, event)
         if (stamp != null) forwardedKeyEvents.record(stamp)
@@ -582,6 +587,7 @@ object WorkstationKeyDispatcher {
     }
 
     private fun injectOwnedWindowKey(owner: OwnedWindowKey, event: KeyEvent) {
+        if (owner.blocked) return
         val window = owner.window
         if (owner.native) {
             BridgeClient.injectNativeWindowKeyAsync(window, event)

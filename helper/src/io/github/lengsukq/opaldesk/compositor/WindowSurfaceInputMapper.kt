@@ -40,6 +40,11 @@ internal fun Modifier.windowSurfaceHoverAndScrollInput(
         while (true) {
             val ev = awaitPointerEvent(PointerEventPass.Initial)
             val original = ev.motionEvent
+            // Compose-only derived hover/scroll must not synthesize physical events in System mode.
+            if (strictSystemInput() && ((original == null && !remoteCastInputDesktop()) ||
+                    (original != null && isNativeGeneric(original.actionMasked) &&
+                        (motionTransport(original) == WindowMotionTransport.BLOCKED ||
+                            (nativeMotionEligible(original) && original.pointerCount != 1))))) continue
             val rawGeneric = original != null && original.pointerCount == 1 &&
                 isNativeGeneric(original.actionMasked) && nativeMotionEligible(original)
             val change = (if (rawGeneric) {
@@ -189,6 +194,22 @@ internal fun Modifier.windowSurfaceHoverAndScrollInput(
     }
 }
 
+private fun strictSystemInput(): Boolean =
+    BridgeClient.statusFlow.value.inputBackendMode == BridgeProtocol.InputBackend.SYSTEM
+
+internal fun remoteCastInputDesktop(): Boolean =
+    io.github.lengsukq.opaldesk.external.ExternalTrackpadBridge.sessionFlow.value.isRemoteCastDisplay
+
+private fun isRemoteProtocolMotion(ev: MotionEvent): Boolean =
+    isRemoteProtocolInput(remoteCastInputDesktop(), ev.deviceId, ev.device?.isVirtual == true)
+
+private fun motionTransport(ev: MotionEvent): WindowMotionTransport = selectWindowMotionTransport(
+    strictSystem = strictSystemInput(),
+    synthetic = io.github.lengsukq.opaldesk.external.AirMouseDispatchScope.active ||
+        ev.deviceId == 0 || isRemoteProtocolMotion(ev),
+    nativeEligible = nativeMotionEligible(ev),
+)
+
 internal fun isMouseMotionEvent(ev: MotionEvent): Boolean =
     !(ev.pointerCount > 0 && WindowStylusInputPolicy.isStylusToolType(ev.getToolType(0))) &&
         ((ev.source and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE ||
@@ -213,13 +234,14 @@ private fun nativeMotionEligible(ev: MotionEvent): Boolean {
     if (!status.connected || !status.nativeMotionPassthrough || status.restartRequired ||
         status.inputBackendMode == BridgeProtocol.InputBackend.UHID ||
         status.injectStatus == BridgeProtocol.InputBackend.STATUS_UHID ||
+        isRemoteProtocolMotion(ev) ||
         io.github.lengsukq.opaldesk.external.AirMouseDispatchScope.active ||
         ev.pointerCount !in 1..32 || ev.historySize > 256 ||
         ev.source and InputDevice.SOURCE_CLASS_POINTER == 0) return false
     if (isMouseMotionEvent(ev)) {
         // Local generated trackpad events have deviceId=0 and do not contain native button edges.
         // AOSP injected remote events normally have VIRTUAL_KEYBOARD_ID (-1).
-        return !status.mouseTouchCompatibility && ev.deviceId != 0
+        return (strictSystemInput() || !status.mouseTouchCompatibility) && ev.deviceId != 0
     }
     if (WindowStylusInputPolicy.isStylusToolType(ev.getToolType(0))) return true
     return ev.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
@@ -317,7 +339,7 @@ internal fun handleGenericMotionForWindow(
             return true
         }
         // Reconstructed compatibility path owns its own supplementary edges.
-        return isMouseMotionEvent(ev)
+        return strictSystemInput() || isMouseMotionEvent(ev)
     }
     if (masked == MotionEvent.ACTION_HOVER_ENTER ||
         masked == MotionEvent.ACTION_HOVER_MOVE ||
@@ -429,9 +451,13 @@ internal fun forwardMotionEventToWindow(
     // Retain the actual MotionEvent rather than flattening its pointer/axis/history data.
     // The compatibility path is still selected for synthetic trackpads, older daemons,
     // explicit touch compatibility and an already-active UHID backend.
-    val raw = if (isNativeGeneric(masked)) nativeMotionEligible(ev)
-        else hoverInputState?.selectNativeContact(masked, ev.downTime, nativeMotionEligible(ev)) ?: false
-    if (raw && viewW > 1 && viewH > 1) {
+    val candidate = motionTransport(ev)
+    val transport = if (isNativeGeneric(masked)) candidate
+        else hoverInputState?.selectContactTransport(masked, ev.downTime, candidate, strictSystemInput())
+            ?: if (strictSystemInput()) candidate else WindowMotionTransport.COMPATIBILITY
+    if (transport == WindowMotionTransport.BLOCKED) return true
+    if (transport == WindowMotionTransport.NATIVE) {
+        if (viewW <= 1 || viewH <= 1) return true
         if (!isNativeGeneric(masked) || hoverInputState == null ||
             hoverInputState.claimNativeGeneric(ev, 1)) {
             if (masked == MotionEvent.ACTION_DOWN) hoverInputState?.activeStylusHover?.set(null)

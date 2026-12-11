@@ -537,14 +537,18 @@ internal fun DexWindowsSettingsSection(
             fontSize = 11.sp, color = OpalPalette.TextSecondary)
         OpalText(text = if (isZh) "仅对长时间最小化的窗口进行额外回收；性能优先关闭软预算。" else "Extra reclamation applies only to long-minimized windows. Performance disables the soft budget.",
             fontSize = 11.sp, color = OpalPalette.TextSecondary)
+        val strictSystem = (if (status.connected) status.inputBackendMode else working.inputBackendMode) == BridgeProtocol.InputBackend.SYSTEM
         OpalText(text = if (isZh) "鼠标输入模式" else "Mouse Input Mode", fontSize = 12.5.sp, color = OpalPalette.TextSecondary)
         OpalSegmentedRow(
             options = if (isZh) listOf("原生鼠标", "触摸兼容") else listOf("Native Mouse", "Touch Compatibility"),
-            selectedIndex = if (status.mouseTouchCompatibility) 1 else 0,
-            disabledIndices = if (status.connected && !status.restartRequired) emptySet() else setOf(0, 1),
+            selectedIndex = if (!strictSystem && status.mouseTouchCompatibility) 1 else 0,
+            disabledIndices = if (status.connected && !status.restartRequired && !strictSystem) emptySet() else setOf(0, 1),
             onSelect = { bridge.updateMouseTouchCompatibilityAsync(it == 1) },
         )
-        OpalText(text = if (isZh) "默认保留真实鼠标按键事件；特殊应用可切换为左键模拟触摸。UHID 保留原有兼容行为。"
+        OpalText(text = if (strictSystem) {
+            if (isZh) "系统直通不对真实鼠标启用触摸模拟；切回智能自动可恢复原配置。"
+            else "System passthrough disables touch emulation for real mice; Auto restores your preference."
+        } else if (isZh) "默认保留真实鼠标按键事件；特殊应用可切换为左键模拟触摸。UHID 保留原有兼容行为。"
             else "Native mouse button events by default; switch to touch emulation for specific apps. UHID keeps its compatibility behavior.",
             fontSize = 11.sp, color = OpalPalette.TextSecondary)
         OpalText(text = if (isZh) "窗口输入注入后端" else "Window Input Backend", fontSize = 12.5.sp, color = OpalPalette.TextSecondary)
@@ -566,6 +570,9 @@ internal fun DexWindowsSettingsSection(
                 bridge.updateCompositorConfigAsync(inputBackendMode = mode)
             },
         )
+        OpalText(text = if (isZh) "系统直通优先保留原生输入事件，不自动回退 UHID；若系统拒绝注入或原生事件不可用，请切回智能自动或 UHID。"
+            else "System preserves original input without automatic UHID fallback. If injection is blocked or native events are unavailable, switch to Auto or UHID.",
+            fontSize = 11.sp, color = OpalPalette.TextSecondary)
     }
 
     // 2. App Drawer & Quick Maintenance

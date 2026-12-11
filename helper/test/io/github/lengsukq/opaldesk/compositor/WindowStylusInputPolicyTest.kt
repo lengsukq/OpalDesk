@@ -9,16 +9,16 @@ class WindowStylusInputPolicyTest {
     @Test
     fun nativeParcelRouteDoesNotSwitchMidGesture() {
         val s = WindowHoverInputState()
-        assertTrue(s.selectNativeContact(0, 100L, true))
+        assertTrue(s.selectContactTransport(0, 100L, WindowMotionTransport.NATIVE) == WindowMotionTransport.NATIVE)
         assertTrue(s.hasNativeContact(100L))
-        assertTrue(s.selectNativeContact(5, 100L, false))
-        assertTrue(s.selectNativeContact(2, 100L, false))
-        assertFalse(s.selectNativeContact(1, 99L, true))
-        assertTrue(s.selectNativeContact(1, 100L, false))
+        assertTrue(s.selectContactTransport(5, 100L, WindowMotionTransport.COMPATIBILITY) == WindowMotionTransport.NATIVE)
+        assertTrue(s.selectContactTransport(2, 100L, WindowMotionTransport.COMPATIBILITY) == WindowMotionTransport.NATIVE)
+        assertFalse(s.selectContactTransport(1, 99L, WindowMotionTransport.NATIVE) == WindowMotionTransport.NATIVE)
+        assertTrue(s.selectContactTransport(1, 100L, WindowMotionTransport.COMPATIBILITY) == WindowMotionTransport.NATIVE)
         assertFalse(s.hasNativeContact(100L))
-        assertFalse(s.selectNativeContact(0, 200L, false))
-        assertFalse(s.selectNativeContact(2, 200L, true))
-        assertFalse(s.selectNativeContact(3, 200L, true))
+        assertFalse(s.selectContactTransport(0, 200L, WindowMotionTransport.COMPATIBILITY) == WindowMotionTransport.NATIVE)
+        assertFalse(s.selectContactTransport(2, 200L, WindowMotionTransport.NATIVE) == WindowMotionTransport.NATIVE)
+        assertFalse(s.selectContactTransport(3, 200L, WindowMotionTransport.NATIVE) == WindowMotionTransport.NATIVE)
     }
 
     @Test

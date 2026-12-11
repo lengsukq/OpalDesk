@@ -628,7 +628,8 @@ public final class PerDisplayInputRouter {
         }
         boolean mapMouseClickToTouch = !isScroll && MouseRoutingPolicy.useTouchCompatibility(
                 masked, isMouse, buttonState, contactUsesTouch,
-                config != null && config.isMouseTouchCompatibility(), dispatcher.isUsingUhid());
+                config != null && config.getInputBackendMode() != io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol.INPUT_BACKEND_SYSTEM
+                        && config.isMouseTouchCompatibility(), dispatcher.isUsingUhid());
         if (mapMouseClickToTouch) {
             props[0].toolType = MotionEvent.TOOL_TYPE_FINGER;
             coords[0].pressure = (masked == MotionEvent.ACTION_UP || masked == MotionEvent.ACTION_CANCEL) ? 0.0f : 1.0f;
