@@ -2,6 +2,8 @@
 """Check DEX class isolation and signed plugin release byte consistency."""
 import argparse
 import hashlib
+import os
+import base64
 from pathlib import Path
 import struct
 import subprocess
@@ -36,6 +38,20 @@ def classes(dex):
         end = dex.index(0, pos)
         names.add(dex[pos:end].decode("utf-8"))
     return names
+
+
+def contains_dex_string(dex, value):
+    """Check the exact DEX string table, rather than an arbitrary byte substring."""
+    count, offset = struct.unpack_from("<II", dex, 56)
+    expected = value.encode("ascii")
+    for index in range(count):
+        pos, = struct.unpack_from("<I", dex, offset + index * 4)
+        while dex[pos] & 128:
+            pos += 1
+        pos += 1
+        if dex[pos:pos + len(expected) + 1] == expected + b"\0":
+            return True
+    return False
 
 
 def package(path, expected, key):
@@ -103,10 +119,22 @@ def package(path, expected, key):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("core", "moonlight", "ipv6", "key"):
-        parser.add_argument("--" + name, required=True, type=Path)
+    parser.add_argument("--core", required=True, type=Path)
+    for name in ("moonlight", "ipv6", "key"):
+        parser.add_argument("--" + name, type=Path)
     parser.add_argument("--helper", type=Path)
+    parser.add_argument("--core-only", action="store_true", help="Verify the actual official APK and daemon without staged plugin packages")
+    parser.add_argument("--verify-trust-key", action="store_true", help="Require the configured plugin public key in the actual DEX files")
     args = parser.parse_args()
+    if args.core_only:
+        if not args.helper or any((args.moonlight, args.ipv6, args.key)):
+            parser.error("--core-only requires --helper and no plugin package arguments")
+    elif not all((args.moonlight, args.ipv6, args.key)):
+        parser.error("--moonlight, --ipv6 and --key are required unless --core-only is used")
+    expected_key = None
+    if args.verify_trust_key:
+        expected_key = os.environ.get("ORG_GRADLE_PROJECT_officialPluginPublicKey", "").strip()
+        require(expected_key and base64.b64decode(expected_key, validate=True), "Expected plugin public key is missing or invalid")
     with zipfile.ZipFile(args.core) as archive:
         names = set()
         require(not any(name.endswith("libopal_enet.so") for name in archive.namelist()), "Native plugin bundled in core")
@@ -114,6 +142,9 @@ def main():
             if name.endswith(".dex"):
                 names.update(classes(archive.read(name)))
         require(names, "Missing core DEX")
+        if expected_key:
+            require(any(contains_dex_string(archive.read(n), expected_key) for n in archive.namelist() if n.endswith(".dex")),
+                    "Daemon plugin trust key does not match expected key")
         require(not any(name.startswith(PREFIX) for name in names), "Plugin implementation bundled in core")
         require(not any(name.startswith("Lio/github/jaredmdobson/concentus/") for name in names), "Concentus bundled in core")
         for cls in ("GameStreamControlServer", "GameStreamControlApi", "GameStreamPairingCoordinator",
@@ -123,18 +154,25 @@ def main():
         print("Official core: plugin classes, Java codec and Moonlight native library excluded")
     if args.helper:
         with zipfile.ZipFile(args.helper) as archive:
+            require(archive.read("assets/opaldesk.jar") == args.core.read_bytes(),
+                    "APK contains a stale or different daemon JAR")
             helper_names = set()
             for name in archive.namelist():
                 if name.startswith("classes") and name.endswith(".dex"):
                     helper_names.update(classes(archive.read(name)))
             require(helper_names, "Missing Helper DEX")
+            if expected_key:
+                require(any(contains_dex_string(archive.read(n), expected_key) for n in archive.namelist() if n.startswith("classes") and n.endswith(".dex")),
+                        "Helper plugin trust key does not match expected key")
             require(not any(name.startswith(PREFIX) or "/ddns/DdnsSignatures" in name for name in helper_names),
                     "Plugin provider implementation bundled in Helper")
-            require("Lio/github/lengsukq/opaldesk/daemon/plugin/sdk/DdnsProviderExtension;" in helper_names,
-                    "Helper plugin contract missing")
+            abi = "Lio/github/lengsukq/opaldesk/daemon/plugin/sdk/DdnsProviderExtension"
+            for suffix in ("", "$Config", "$Request", "$Transport", "$Failure"):
+                require(abi + suffix + ";" in helper_names, "Helper plugin ABI missing: " + suffix)
             print("Official Helper: provider implementation excluded; shared contract present")
-    package(args.moonlight, "moonlight", args.key)
-    package(args.ipv6, "ipv6", args.key)
+    if not args.core_only:
+        package(args.moonlight, "moonlight", args.key)
+        package(args.ipv6, "ipv6", args.key)
 
 
 if __name__ == "__main__":

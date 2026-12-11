@@ -1,4 +1,8 @@
 import java.util.Properties
+import java.util.UUID
+import java.util.zip.ZipFile
+import java.security.MessageDigest
+import groovy.json.JsonSlurper
 
 plugins {
     id("com.android.application")
@@ -48,6 +52,7 @@ val resolvedFeedbackStatusUrl = resolveBuildSecret(
 val officialPluginBuild = providers.gradleProperty("officialPluginMode").orNull == "official"
 val officialPluginKey = providers.gradleProperty("officialPluginPublicKey").orElse("").get().trim()
 require(officialPluginBuild == officialPluginKey.isNotEmpty()) { "Plugin trust key and build mode must agree" }
+val generatedSentryMetadata = layout.buildDirectory.dir("generated/sentryReleaseAssets")
 
 @Suppress("UnstableApiUsage")
 android {
@@ -92,7 +97,7 @@ android {
             jniLibs.directories.clear()
             jniLibs.directories.add("jniLibs")
             assets.directories.clear()
-            assets.directories.add("assets")
+            assets.directories.add(layout.buildDirectory.dir("generated/opaldeskAssets").get().asFile.absolutePath)
         }
         named("test") {
             java.directories.clear()
@@ -207,42 +212,46 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("org.jetbrains.compose.foundation:foundation:1.12.0")
     implementation("org.jetbrains.compose.ui:ui:1.12.0")
-    implementation("androidx.window:window:1.5.0")
-    implementation("androidx.window:window-core:1.5.0")
+    // Window and Window Core are already supplied transitively by Compose/Miuix.
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("top.yukonga.miuix.kmp:miuix-ui:0.9.4")
     implementation("top.yukonga.miuix.kmp:miuix-preference:0.9.4")
     implementation("top.yukonga.miuix.kmp:miuix-icons:0.9.4")
-    implementation("top.yukonga.miuix.kmp:miuix-squircle:0.9.4")
+    // Squircle is a transitive dependency of miuix-ui.
     implementation("dev.rikka.shizuku:aidl:13.1.5")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
-    implementation("io.sentry:sentry-android:8.64.0")
+    implementation("io.sentry:sentry-android:8.64.0") {
+        // OpalDesk reports crashes, ANRs and user-submitted logs, not session recordings.
+        // Keep core and NDK crash reporting; omit the optional Replay implementation.
+        exclude(group = "io.sentry", module = "sentry-android-replay")
+    }
 
     testImplementation("junit:junit:4.13.2")
     // Real JSON implementation for JVM-only mocked DNS provider tests; not shipped in the APK.
     testImplementation("org.json:json:20240303")
 }
 
-val syncBridgeDaemonAsset = tasks.register<Copy>("syncBridgeDaemonAsset") {
+val generatedOpalAssets = layout.buildDirectory.dir("generated/opaldeskAssets")
+val syncBridgeDaemonAsset = tasks.register<Sync>("syncBridgeDaemonAsset") {
     group = "build"
-    description = "Builds :bridge:dexBridgeJar and copies opaldesk.jar into helper/assets/."
+    description = "Stages the daemon and static assets in the current build directory."
     val dexTask = project(":bridge").tasks.named("dexBridgeJar")
     dependsOn(dexTask)
     from(project(":bridge").layout.buildDirectory.file("libs/opaldesk.jar"))
-    into(layout.projectDirectory.dir("assets"))
-    rename { "opaldesk.jar" }
+    from(layout.projectDirectory.dir("assets")) { exclude("opaldesk.jar") }
+    into(generatedOpalAssets)
 }
 
-val helperAssetsJar = layout.projectDirectory.file("assets/opaldesk.jar")
+val helperAssetsJar = generatedOpalAssets.map { it.file("opaldesk.jar") }
 
 tasks.named("preBuild") {
     dependsOn(syncBridgeDaemonAsset)
     doFirst {
-        val jar = helperAssetsJar.asFile
+        val jar = helperAssetsJar.get().asFile
         if (!jar.exists() || jar.length() < 4096L) {
             throw GradleException(
-                "Missing or empty helper/assets/opaldesk.jar after :helper:syncBridgeDaemonAsset!"
+                "Missing or empty generated opaldesk.jar after :helper:syncBridgeDaemonAsset!"
             )
         }
     }
@@ -250,4 +259,81 @@ tasks.named("preBuild") {
 
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
     dependsOn(syncBridgeDaemonAsset)
+}
+
+// Generate a fresh ID at execution time (including configuration-cache reuse).
+// A repeated version/batch must never accidentally resolve to a different mapping.
+abstract class SentryReleaseMetadataTask : DefaultTask() {
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+    @TaskAction
+    fun generate() {
+        val file = outputDirectory.file("sentry-debug-meta.properties").get().asFile
+        file.parentFile.mkdirs()
+        file.writeText("io.sentry.ProguardUuids=${UUID.randomUUID()}\n")
+    }
+}
+val generateSentryReleaseMetadata = tasks.register<SentryReleaseMetadataTask>("generateSentryReleaseMetadata") {
+    outputDirectory.set(generatedSentryMetadata)
+    outputs.upToDateWhen { false }
+    outputs.cacheIf { false }
+}
+androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->
+    variant.sources.assets?.addGeneratedSourceDirectory(generateSentryReleaseMetadata, SentryReleaseMetadataTask::outputDirectory)
+}
+
+// Keep an immutable mapping archive outside helper/build (survives module clean).
+// Official verification has a separate archive so temporary keys cannot leak into releases.
+val releaseApkDirectory = layout.buildDirectory.dir("outputs/apk/release")
+val releaseMapping = layout.buildDirectory.file("outputs/mapping/release/mapping.txt")
+val mappingArchive = rootProject.layout.projectDirectory.dir(
+    if (providers.gradleProperty("opalPluginVerification").orNull == "true")
+        "build/official-verification/r8-mappings" else ".opaldesk-r8-mappings"
+)
+val archiveReleaseMapping = tasks.register("archiveReleaseMapping") {
+    dependsOn("packageRelease")
+    inputs.dir(releaseApkDirectory)
+    inputs.file(releaseMapping)
+    // No caching: this is an archival side effect, not an intermediate build output.
+    doLast {
+        val apkDir = releaseApkDirectory.get().asFile
+        val metadata = JsonSlurper().parse(apkDir.resolve("output-metadata.json")) as Map<*, *>
+        val element = (metadata["elements"] as List<*>).single() as Map<*, *>
+        val apk = apkDir.resolve(element["outputFile"] as String)
+        val properties = Properties().apply {
+            ZipFile(apk).use { zip ->
+                zip.getInputStream(requireNotNull(zip.getEntry("assets/sentry-debug-meta.properties"))).use { load(it) }
+            }
+        }
+        val uuid = UUID.fromString(properties.getProperty("io.sentry.ProguardUuids")).toString()
+        val mapping = releaseMapping.get().asFile
+        require(mapping.length() > 0) { "Empty R8 mapping" }
+        fun digest(file: File): String {
+            val sha = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { stream ->
+                val buffer = ByteArray(65536)
+                while (true) {
+                    val count = stream.read(buffer)
+                    if (count < 0) break
+                    sha.update(buffer, 0, count)
+                }
+            }
+            return sha.digest().joinToString("") { "%02x".format(it) }
+        }
+        val record = "uuid=$uuid\napkSha256=${digest(apk)}\nmappingSha256=${digest(mapping)}\n"
+        val folder = mappingArchive.dir(uuid).asFile
+        val archived = folder.resolve("mapping.txt")
+        val association = folder.resolve("association.properties")
+        if (association.exists()) {
+            require(association.readText() == record && digest(archived) == digest(mapping)) { "R8 mapping UUID collision" }
+        } else {
+            folder.mkdirs()
+            mapping.copyTo(archived, overwrite = true)
+            association.writeText(record)
+        }
+        logger.lifecycle("R8 mapping archived: $uuid")
+    }
+}
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    dependsOn(archiveReleaseMapping)
 }

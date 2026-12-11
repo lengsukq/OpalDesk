@@ -8,6 +8,21 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.4.20" apply false
 }
 
+// Ephemeral plugin verification must never overwrite the normal release outputs
+// or use the production signing certificate, even on a developer's signed machine.
+val pluginVerification = providers.gradleProperty("opalPluginVerification").orNull == "true"
+if (pluginVerification) {
+    require(providers.gradleProperty("officialPluginMode").orNull == "official")
+    require(System.getenv("OPALDESK_REQUIRE_RELEASE_KEY") != "1" &&
+        providers.gradleProperty("requireReleaseKey").orNull != "true" &&
+        System.getenv("GITHUB_REF")?.startsWith("refs/tags/v") != true) {
+        "Plugin verification cannot run in a production release build"
+    }
+    subprojects {
+        layout.buildDirectory.set(rootProject.layout.projectDirectory.dir("build/official-verification/${name}"))
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Shared Android SDK & Signing Certificate Resolution (:bridge & :helper)
 // ---------------------------------------------------------------------------
@@ -48,14 +63,14 @@ fun resolveAndroidSdkDir(rootDir: File): File? {
 val resolvedSdkDir = resolveAndroidSdkDir(rootProject.projectDir)
 extra["opalDeskAndroidSdkDir"] = resolvedSdkDir?.absolutePath.orEmpty()
 
-val expectedCertOverride = (
+val expectedCertOverride = if (pluginVerification) null else (
     project.findProperty("expectedReleaseCertSha256")?.toString()?.takeIf { it.isNotBlank() }
         ?: System.getenv("OPALDESK_EXPECTED_CERT_SHA256")?.takeIf { it.isNotBlank() }
     )?.trim()?.lowercase()
 val allowCustomReleaseCert =
     project.findProperty("allowCustomReleaseCert")?.toString()?.equals("true", ignoreCase = true) == true
 
-val envKsPath = System.getenv("OPALDESK_KEYSTORE")?.takeIf { it.isNotBlank() }
+val envKsPath = System.getenv("OPALDESK_KEYSTORE")?.takeIf { it.isNotBlank() && !pluginVerification }
 val envKsFile = envKsPath?.let { rootProject.file(it) }
 if (envKsFile != null && !envKsFile.exists()) {
     throw GradleException("OPALDESK_KEYSTORE points to non-existent file: ${envKsFile.absolutePath}")
@@ -70,6 +85,7 @@ if (envKsFile != null && envPass == null) {
 }
 
 val activeReleaseKs: File? = when {
+    pluginVerification -> null
     envKsFile != null -> envKsFile
     localP12File.exists() -> localP12File
     else -> null

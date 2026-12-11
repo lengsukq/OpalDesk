@@ -337,6 +337,7 @@ abstract class DexBridgeJarTask : DefaultTask() {
 
         val command = mutableListOf(
             d8ExecutablePath.get(),
+            "--release",
             "--min-api",
             "30",
             "--output",
@@ -408,7 +409,9 @@ abstract class DexBridgeJarTask : DefaultTask() {
         for ((name, rawBytes) in entries) {
             val nameBytes = name.toByteArray(Charsets.UTF_8)
             val crc = CRC32().apply { update(rawBytes) }.value
-            val deflater = Deflater(Deflater.DEFAULT_COMPRESSION, true)
+            // Only affects build-time compression; keep the deterministic ZIP layout
+            // and legacy Toybox-compatible headers unchanged.
+            val deflater = Deflater(Deflater.BEST_COMPRESSION, true)
             deflater.setInput(rawBytes)
             deflater.finish()
             val compBuf = ByteArray(maxOf(rawBytes.size + 64, 128))

@@ -219,6 +219,15 @@ jobs:
             exit 1
           fi
 
+          if [ "${OPALDESK_REQUIRE_RELEASE_KEY:-0}" = "1" ]; then
+            python3 scripts/verify-official-plugin-artifacts.py --core-only --verify-trust-key \
+              --core build/out/opaldesk.jar --helper "build/out/$APK_NAME"
+          fi
+
+          python3 scripts/test-verify-r8-mapping.py
+          MAPPING_UUID=$(python3 scripts/verify-r8-mapping.py "build/out/$APK_NAME")
+          echo "mapping_uuid=$MAPPING_UUID" >> "$GITHUB_OUTPUT"
+
           echo "APP_VERSION=$VER" >> "$GITHUB_ENV"
           echo "app_version=$VER" >> "$GITHUB_OUTPUT"
           echo "app_version_code=$VER_CODE" >> "$GITHUB_OUTPUT"
@@ -239,6 +248,42 @@ jobs:
             build/out/opaldesk.jar
           if-no-files-found: error
           retention-days: 90
+
+      # Separate artifact: release packaging must not distribute the retrace mapping.
+      - name: Archive OpalDesk R8 mapping for crash diagnosis
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: OpalDesk-R8-Mapping-${{ steps.build_apk.outputs.mapping_uuid }}
+          path: |
+            .opaldesk-r8-mappings/${{ steps.build_apk.outputs.mapping_uuid }}/mapping.txt
+            .opaldesk-r8-mappings/${{ steps.build_apk.outputs.mapping_uuid }}/association.properties
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload verified R8 mapping to Sentry before publishing
+        if: env.OPALDESK_REQUIRE_RELEASE_KEY == '1'
+        shell: bash
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
+          SENTRY_URL: https://us.sentry.io/
+          HAS_SENTRY_DSN: ${{ secrets.OPALDESK_SENTRY_DSN != '' && '1' || '0' }}
+          MAPPING_UUID: ${{ steps.build_apk.outputs.mapping_uuid }}
+        run: |
+          if [ "$HAS_SENTRY_DSN" != "1" ]; then
+            echo "Sentry is not configured in this release; mapping retained as artifact."
+            exit 0
+          fi
+          if [ -z "${SENTRY_AUTH_TOKEN:-}" ] || [ -z "${SENTRY_ORG:-}" ] || [ -z "${SENTRY_PROJECT:-}" ]; then
+            echo "::error::Sentry reporting is configured; configure mapping upload credentials before publishing."
+            exit 1
+          fi
+          test "$(python3 scripts/verify-r8-mapping.py "$APK_PATH")" = "$MAPPING_UUID"
+          npx --yes --package=@sentry/cli@2.58.6 sentry-cli upload-proguard \
+            --uuid "$MAPPING_UUID" --require-one \
+            ".opaldesk-r8-mappings/$MAPPING_UUID/mapping.txt"
 
   build-receiver:
     name: Build Android Cast Receiver APK (OpalCast 32/64-bit)

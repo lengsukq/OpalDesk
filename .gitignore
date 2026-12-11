@@ -36,6 +36,7 @@ local.properties
 
 # Local agent / session state
 .coding-tools/
+.opaldesk-r8-mappings/
 docs/history-session/
 
 # Local helper & release scripts
