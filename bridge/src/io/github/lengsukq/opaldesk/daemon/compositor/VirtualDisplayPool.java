@@ -76,16 +76,19 @@ public final class VirtualDisplayPool {
         public final int displayId;
         public final String uniqueId;
         public volatile float requestedFps;
+        private int width, height, dpi;
         private volatile long resizeRevision;
         private volatile long appliedResizeRevision;
         boolean released = false;
 
-        Lease(int windowId, Object handle, int displayId, String uniqueId, float requestedFps) {
+        Lease(int windowId, Object handle, int displayId, String uniqueId, float requestedFps,
+                int width, int height, int dpi) {
             this.windowId = windowId;
             this.handle = handle;
             this.displayId = displayId;
             this.uniqueId = uniqueId;
             this.requestedFps = requestedFps;
+            this.width = width; this.height = height; this.dpi = dpi;
         }
     }
 
@@ -213,12 +216,16 @@ public final class VirtualDisplayPool {
             EvictionListener evictionListener) {
         Lease existing = activeLeases.get(target.windowId);
         if (existing != null) {
-            existing.resizeRevision++;
             synchronized (existing) {
                 if (!existing.released) {
-                    if (driver.resizeAndVerify(existing.handle, width, height, dpi)) {
+                    boolean unconfirmed = existing.appliedResizeRevision != existing.resizeRevision;
+                    existing.resizeRevision++;
+                    if ((!unconfirmed && existing.width == width && existing.height == height && existing.dpi == dpi)
+                            || driver.resizeAndVerify(existing.handle, width, height, dpi)) {
                         existing.appliedResizeRevision = existing.resizeRevision;
+                        existing.width = width; existing.height = height; existing.dpi = dpi;
                     }
+                    existing.requestedFps = fps;
                     driver.setVirtualDisplaySurface(existing.handle, surface);
                     return existing;
                 }
@@ -269,7 +276,7 @@ public final class VirtualDisplayPool {
             return null;
         }
 
-        Lease lease = new Lease(target.windowId, created.handle, created.displayId, created.uniqueId, fps);
+        Lease lease = new Lease(target.windowId, created.handle, created.displayId, created.uniqueId, fps, width, height, dpi);
         activeLeases.put(target.windowId, lease);
         return lease;
     }
@@ -304,7 +311,7 @@ public final class VirtualDisplayPool {
                 return null;
             }
             oldLease.resizeRevision++;
-            Lease newLease = new Lease(target.windowId, created.handle, created.displayId, created.uniqueId, fps);
+            Lease newLease = new Lease(target.windowId, created.handle, created.displayId, created.uniqueId, fps, width, height, dpi);
             activeLeases.put(target.windowId, newLease);
             return new RebindResult(oldLease, newLease);
         }
@@ -349,6 +356,7 @@ public final class VirtualDisplayPool {
                 }
                 if (lease.resizeRevision == request.revision && confirmed) {
                     lease.appliedResizeRevision = request.revision;
+                    lease.width = request.width; lease.height = request.height; lease.dpi = request.dpi;
                 }
                 if (!confirmed) System.err.println("OPALDESK_VD_RESIZE_UNCONFIRMED wid=" + lease.windowId);
             } finally {
@@ -430,8 +438,10 @@ public final class VirtualDisplayPool {
             EvictionListener listener) {
         if (candidates == null || activeLeases.isEmpty()) return false;
         WindowSession victim = null;
+        long nowMs = System.currentTimeMillis();
         for (WindowSession ws : candidates) {
-            if (ws == null || ws.windowId == protectedWindowId || ws.isStageProtected()) continue;
+            if (ws == null || ws.windowId == protectedWindowId || ws.isStageProtected()
+                    || ws.isHelperRecoveryProtected(nowMs)) continue;
             if (!activeLeases.containsKey(ws.windowId)) continue;
             if (victim == null || compareEvictionPriority(ws, victim) < 0) {
                 victim = ws;

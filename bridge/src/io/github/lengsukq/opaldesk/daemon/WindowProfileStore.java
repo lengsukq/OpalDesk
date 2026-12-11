@@ -45,6 +45,7 @@ public final class WindowProfileStore {
     private final File launchCountsFile;
     private final File appDpisFile;
     private final File appBoundsFile;
+    private final File appRenderResolutionsFile;
     private final File imeConfFile;
     private final File inputBindingsFile;
 
@@ -61,6 +62,7 @@ public final class WindowProfileStore {
         this.launchCountsFile = launchCountsFile;
         this.appDpisFile = appDpisFile;
         this.appBoundsFile = appBoundsFile;
+        this.appRenderResolutionsFile = new File(appBoundsFile.getParentFile(), "opaldesk_app_render_resolutions.conf");
         this.imeConfFile = imeConfFile;
         this.inputBindingsFile = inputBindingsFile;
     }
@@ -152,6 +154,51 @@ public final class WindowProfileStore {
         }
     }
 
+    void loadAppRenderResolutions(Map<String, int[]> values) {
+        if (!appRenderResolutionsFile.isFile()) return;
+        synchronized (ioLock) {
+            synchronized (lock) {
+                values.clear();
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                        new FileInputStream(appRenderResolutionsFile), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null && values.size() < 512) {
+                        int eq = line.indexOf('=');
+                        if (eq <= 0) continue;
+                        String pkg = line.substring(0, eq);
+                        if (!PackagePolicy.isValidPackageName(pkg)) continue;
+                        String[] size = line.substring(eq + 1).split(",");
+                        if (size.length != 2) continue;
+                        try {
+                            int w = Integer.parseInt(size[0]), h = Integer.parseInt(size[1]);
+                            if (DaemonConfig.isValidAppRenderResolution(w, h)) values.put(pkg, new int[]{w, h});
+                        } catch (NumberFormatException ignored) {}
+                    }
+                } catch (IOException e) { System.err.println("OPALDESK_APP_RESOLUTION_LOAD_WARN: " + e); }
+            }
+        }
+    }
+
+    boolean saveAppRenderResolutions(Map<String, int[]> values) {
+        synchronized (ioLock) {
+            StringBuilder out = new StringBuilder();
+            synchronized (lock) {
+                for (Map.Entry<String, int[]> e : values.entrySet()) {
+                    out.append(e.getKey()).append('=').append(e.getValue()[0]).append(',')
+                            .append(e.getValue()[1]).append('\n');
+                }
+            }
+            try {
+                if (out.length() == 0) Files.deleteIfExists(appRenderResolutionsFile.toPath());
+                else AtomicFiles.writeAtomicUtf8(appRenderResolutionsFile, out.toString(), AtomicFiles.MODE_OWNER_RW);
+                return true;
+            } catch (IOException e) {
+                System.err.println("OPALDESK_APP_RESOLUTION_SAVE_WARN: " + e);
+                return false;
+            }
+        }
+    }
+
     void loadAppWindowBounds(Map<String, SavedWindowBounds> appWindowBounds) {
         if (!appBoundsFile.isFile()) return;
         synchronized (lock) {
@@ -163,7 +210,7 @@ public final class WindowProfileStore {
                     int eq = ln.indexOf('=');
                     if (eq <= 0) continue;
                     String pkg = ln.substring(0, eq).trim();
-                    if (!PackagePolicy.isValidPackageName(pkg)) continue;
+                    if (!DaemonConfig.isValidWindowBoundsKey(pkg)) continue;
                     String[] parts = ln.substring(eq + 1).trim().split(",");
                     if (parts.length < 4) continue;
                     try {

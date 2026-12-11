@@ -25,14 +25,19 @@ internal suspend fun restoreStageGroup(ui: WorkspaceUiState, groups: StageTaskGr
         val key = StageSlotPolicy.key(entry)
         val prior = withContext(Dispatchers.IO) { BridgeClient.refreshSceneSnapshot() }
         val priorIds = prior.windows.map { it.windowId }.toSet()
-        val existing = prior.windows.firstOrNull { it.appKey == key && it.windowId !in taken }
+        val existing = prior.windows.firstOrNull { it.appKey == key && it.geometryInstanceSlot == entry.geometryInstanceSlot && it.windowId !in taken }
+            ?: prior.windows.firstOrNull { !entry.independentTask && entry.geometryInstanceSlot == 0 && it.appKey == key && it.windowId !in taken }
+        val requestedSlot = entry.geometryInstanceSlot.takeUnless { slot ->
+            !entry.independentTask && slot == 0 && prior.windows.any { it.appKey == key && it.geometryInstanceSlot == slot && it.windowId in taken }
+        }
         var id = -1
         var success = false
         try {
             id = withContext(Dispatchers.IO) {
                 val allocated = existing?.windowId ?: BridgeClient.openWindow(entry.pkg, entry.activityClass,
                     rect.left, rect.top, rect.right, rect.bottom, entry.userId,
-                    independent = prior.windows.any { it.appKey == key })
+                    independent = entry.independentTask || entry.geometryInstanceSlot > 0 || prior.windows.any { it.appKey == key },
+                    geometryInstanceSlot = requestedSlot)
                 BridgeClient.refreshSceneSnapshot()
                 allocated
             }

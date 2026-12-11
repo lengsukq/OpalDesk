@@ -12,6 +12,8 @@ internal data class StageSlotPlan(val groups: StageTaskGroups, val layouts: Map<
 /** Snapshot/restore geometry and identities; IPC is owned by StageManagerHost. */
 internal object StageSlotPolicy {
     fun key(entry: SavedLayoutWindow) = AppProfileKey.format(entry.pkg, entry.userId)
+    fun matchesInstance(win: CompositorWindow, entry: SavedLayoutWindow): Boolean =
+        win.appKey == key(entry) && (!entry.independentTask && entry.geometryInstanceSlot == 0 || win.geometryInstanceSlot == entry.geometryInstanceSlot)
 
     fun frame(entry: SavedLayoutWindow, area: WindowRect): WindowRect = StageWorkspaceLayout.clamp(
         WindowRect(
@@ -28,7 +30,8 @@ internal object StageSlotPolicy {
             topRatio = (rect.top - area.top).toFloat() / area.height,
             rightRatio = (rect.right - area.left).toFloat() / area.width,
             bottomRatio = (rect.bottom - area.top).toFloat() / area.height,
-            zOrder = win.zOrder, userId = win.userId)
+            zOrder = win.zOrder, userId = win.userId, geometryInstanceSlot = win.geometryInstanceSlot,
+            independentTask = win.independentTask)
     }
 
     fun capture(groups: StageTaskGroups, scene: CompositorScene, area: WindowRect,
@@ -77,17 +80,17 @@ internal object StageSlotPolicy {
         val groups = saved.groups.map { group ->
             val matched = group.windows.mapNotNull { entry ->
                 val oldMembers = prior?.groups?.firstOrNull { it.id == group.id }?.windows.orEmpty()
-                val match = available.firstOrNull { it.windowId in oldMembers && it.appKey == key(entry) && it.activityClass == entry.activityClass }
-                    ?: available.firstOrNull { it.windowId in oldMembers && it.appKey == key(entry) }
-                    ?: available.firstOrNull { it.appKey == key(entry) && it.activityClass == entry.activityClass }
-                    ?: available.firstOrNull { it.appKey == key(entry) }
+                val match = available.firstOrNull { it.windowId in oldMembers && matchesInstance(it, entry) && it.activityClass == entry.activityClass }
+                    ?: available.firstOrNull { it.windowId in oldMembers && matchesInstance(it, entry) }
+                    ?: available.firstOrNull { matchesInstance(it, entry) && it.activityClass == entry.activityClass }
+                    ?: available.firstOrNull { matchesInstance(it, entry) }
                 match?.also { available.remove(it) }?.let { it to entry }
             }
-            val matchedKeys = matched.map { it.first.appKey }.toSet()
+            val matchedEntries = matched.map { it.second }.toSet()
             val frames = matched.associate { (win, entry) -> win.windowId to frame(entry, area) }
             val focus = matched.firstOrNull { it.first.appKey == group.focusAppKey }?.first?.windowId
             if (frames.isNotEmpty()) layouts[group.id] = StageSavedLayout(area, frames, focus, true)
-            StageTaskGroup(group.id, group.name, frames.keys, group.windows.filterNot { key(it) in matchedKeys }, group.focusAppKey)
+            StageTaskGroup(group.id, group.name, frames.keys, group.windows.filterNot { it in matchedEntries }, group.focusAppKey)
         }.toMutableList()
         var nextId = (groups.maxOfOrNull { it.id } ?: 0) + 1
         // Never close existing applications simply because they were absent from the saved slot.

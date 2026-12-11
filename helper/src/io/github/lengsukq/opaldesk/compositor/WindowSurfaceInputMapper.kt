@@ -65,7 +65,8 @@ internal fun Modifier.windowSurfaceHoverAndScrollInput(
                 val localX = change.position.x
                 val localY = (if (win.isFullscreen) 0 else getCurrentHeaderPx()) + change.position.y
                 val occluded = original.actionMasked != MotionEvent.ACTION_HOVER_EXIT &&
-                    visualGeometry.isWindowPointOccluded(win, localX, localY, BridgeClient.sceneFlow.value.visibleWindows)
+                    visualGeometry.isWindowPointOccluded(win, localX, localY, BridgeClient.sceneFlow.value.visibleWindows,
+                        if (win.isFullscreen) 0 else getCurrentHeaderPx())
                 if (!occluded && win.isLive && win.displayId > 0 && size.width > 1 && size.height > 1) {
                     if (hoverInputState.claimNativeGeneric(original, 0)) {
                         val local = MotionEvent.obtain(original)
@@ -91,6 +92,7 @@ internal fun Modifier.windowSurfaceHoverAndScrollInput(
                         localX = localX,
                         localY = localY,
                         visibleWindows = BridgeClient.sceneFlow.value.visibleWindows,
+                        contentHeaderPx = if (win.isFullscreen) 0 else getCurrentHeaderPx(),
                     )
                     if (!occluded && win.isLive && win.displayId > 0 &&
                         hoverInputState.tryClaimScroll(change.uptimeMillis)) {
@@ -133,6 +135,7 @@ internal fun Modifier.windowSurfaceHoverAndScrollInput(
                             localX = localX,
                             localY = localY,
                             visibleWindows = BridgeClient.sceneFlow.value.visibleWindows,
+                            contentHeaderPx = if (win.isFullscreen) 0 else getCurrentHeaderPx(),
                         )
                         val hoverAction = when (ev.type) {
                             PointerEventType.Enter -> MotionEvent.ACTION_HOVER_ENTER
@@ -304,6 +307,7 @@ internal fun handleGenericMotionForWindow(
                 localX = localX,
                 localY = localY,
                 visibleWindows = BridgeClient.sceneFlow.value.visibleWindows,
+                contentHeaderPx = if (win.isFullscreen) 0 else headerHeightPx,
             )
         ) {
             return false
@@ -417,6 +421,7 @@ internal fun forwardMotionEventToWindow(
                 localX = localX,
                 localY = localY,
                 visibleWindows = BridgeClient.sceneFlow.value.visibleWindows,
+                contentHeaderPx = if (win.isFullscreen) 0 else headerHeightPx,
             )
         ) {
             return false

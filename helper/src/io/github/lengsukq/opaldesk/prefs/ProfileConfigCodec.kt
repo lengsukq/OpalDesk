@@ -29,6 +29,8 @@ internal object ProfileConfigCodec {
                 minimized = w.isMinimized,
                 zOrder = w.zOrder,
                 userId = w.userId,
+                geometryInstanceSlot = w.geometryInstanceSlot,
+                independentTask = w.independentTask,
             )
         }
     }
@@ -49,6 +51,8 @@ internal object ProfileConfigCodec {
             if (w.userId > 0) {
                 sb.append(",\"userId\":").append(w.userId)
             }
+            sb.append(",\"instanceSlot\":").append(w.geometryInstanceSlot)
+            sb.append(",\"independent\":").append(w.independentTask)
             sb.append('}')
         }
         sb.append(']')
@@ -73,6 +77,8 @@ internal object ProfileConfigCodec {
                     minimized = wo.bool("min", false),
                     zOrder = wo.int("z", j),
                     userId = wo.int("userId", 0).coerceAtLeast(0),
+                    geometryInstanceSlot = wo.int("instanceSlot", 0).coerceIn(0, 9999),
+                    independentTask = wo.bool("independent", false),
                 ),
             )
         }

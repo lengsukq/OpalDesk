@@ -590,6 +590,23 @@ object BridgeClient {
     fun setGlobalCustomDpiAsync(ctx: Context?, globalCustomDpi: Int) =
         setGlobalCustomDpiAsyncImpl(ctx, globalCustomDpi)
 
+    fun getAppRenderResolutionAsync(pkg: String, onDone: (Pair<Int, Int>?) -> Unit) {
+        ioExec.execute {
+            val result = getService()?.let { svc -> transact(svc, BridgeProtocol.Tx.GET_APP_RENDER_RESOLUTION, false,
+                { it.writeString(pkg) }) { it.readInt() to it.readInt() } }
+            mainHandler.post { onDone(result) }
+        }
+    }
+
+    fun setAppRenderResolutionAsync(pkg: String, width: Int, height: Int, onDone: (Boolean) -> Unit) {
+        ioExec.execute {
+            val ok = getService()?.let { svc -> transact(svc, BridgeProtocol.Tx.SET_APP_RENDER_RESOLUTION, false,
+                { it.writeString(pkg); it.writeInt(width); it.writeInt(height) }) { it.readInt() == 1 } } == true
+            if (ok) refreshSceneSnapshot()
+            mainHandler.post { onDone(ok) }
+        }
+    }
+
     fun setAppCustomDpiAsync(ctx: Context?, pkg: String, customDpi: Int) =
         setAppCustomDpiAsyncImpl(ctx, pkg, customDpi)
 
@@ -692,7 +709,8 @@ object BridgeClient {
         bottom: Int = 0,
         userId: Int = 0,
         independent: Boolean = false,
-    ): Int = openWindowImpl(pkg, activityClass, left, top, right, bottom, userId, independent)
+        geometryInstanceSlot: Int? = null,
+    ): Int = openWindowImpl(pkg, activityClass, left, top, right, bottom, userId, independent, geometryInstanceSlot = geometryInstanceSlot)
 
     internal fun attachWindowSurface(
         grant: DesktopRenderGrant,

@@ -57,6 +57,7 @@ internal fun BridgeClient.openWindowImpl(
     independent: Boolean = false,
     grant: DesktopRenderGrant? = DesktopSessionCoordinator.commandGrant(),
     idle: IdleMaintenance? = null,
+    geometryInstanceSlot: Int? = null,
 ): Int {
     val safeUserId = userId.coerceAtLeast(0)
     val svc = grant?.takeIf { DesktopSessionCoordinator.isCurrent(it) }?.daemon ?: idle?.service() ?: run {
@@ -65,7 +66,8 @@ internal fun BridgeClient.openWindowImpl(
     }
     val winId = transact(
         svc,
-        if (independent) BridgeProtocol.Tx.OPEN_INDEPENDENT_WINDOW else BridgeProtocol.Tx.OPEN_WINDOW,
+        if (geometryInstanceSlot != null) BridgeProtocol.Tx.RESTORE_WINDOW_INSTANCE
+        else if (independent) BridgeProtocol.Tx.OPEN_INDEPENDENT_WINDOW else BridgeProtocol.Tx.OPEN_WINDOW,
         oneway = false,
         writeArgs = { d ->
             d.writeDesktopGrant(grant)
@@ -76,6 +78,10 @@ internal fun BridgeClient.openWindowImpl(
             d.writeInt(right)
             d.writeInt(bottom)
             d.writeInt(safeUserId)
+            if (geometryInstanceSlot != null) {
+                d.writeInt(geometryInstanceSlot)
+                d.writeInt(if (independent) 1 else 0)
+            }
         },
     ) { it.readInt() } ?: -1
     if (winId > 0) {
@@ -534,7 +540,9 @@ internal fun BridgeClient.restoreLayoutWindowsAsync(
             val t = (entry.topRatio * h).toInt()
             val r = (entry.rightRatio * w).toInt()
             val b = (entry.bottomRatio * h).toInt()
-            val winId = openWindowImpl(entry.pkg, entry.activityClass, l, t, r, b, entry.userId, grant = grant, idle = idle)
+            val winId = openWindowImpl(entry.pkg, entry.activityClass, l, t, r, b, entry.userId,
+                independent = entry.independentTask || entry.geometryInstanceSlot > 0,
+                grant = grant, idle = idle, geometryInstanceSlot = entry.geometryInstanceSlot)
             if (winId > 0) {
                 // Existing windows also need the explicit saved frame, not merely focus.
                 if (!updateWindowFrameSync(winId, l, t, r, b, entry.presentation, grant, idle)) continue

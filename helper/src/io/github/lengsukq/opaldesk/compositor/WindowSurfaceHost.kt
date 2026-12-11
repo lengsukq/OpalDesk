@@ -12,6 +12,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -235,12 +236,12 @@ fun WindowSurfaceHost(
                 applyTopCropTransform(container.textureView, currentCropTopPx, ch)
                 val framesAtSettle = liveFrameCounter.get()
                 val deadlineMs = SystemClock.uptimeMillis() + ResizeBridgePolicy.POST_SETTLE_FRAME_WAIT_MS
-                while (liveFrameCounter.get() <= framesAtSettle && SystemClock.uptimeMillis() < deadlineMs) {
+                while (liveFrameCounter.get() - framesAtSettle < 2L && SystemClock.uptimeMillis() < deadlineMs) {
                     delay(16L)
                 }
                 OpalLogStore.i(
                     "ResizeBridge",
-                    "release wid=${window.windowId} postFrames=${liveFrameCounter.get() - framesAtSettle} elapsedMs=${SystemClock.uptimeMillis() - startMs} confirmed=${liveFrameCounter.get() > framesAtSettle}",
+                    "release wid=${window.windowId} postFrames=${liveFrameCounter.get() - framesAtSettle} elapsedMs=${SystemClock.uptimeMillis() - startMs} confirmed=${liveFrameCounter.get() - framesAtSettle >= 2L}",
                 )
                 container.fadeOutResizeBridge(ResizeBridgePolicy.FADE_OUT_MS)
             }
@@ -404,6 +405,9 @@ fun WindowSurfaceHost(
                     }
                 },
             )
+
+            // Reuse the existing frame counter; no per-frame work is added by the HUD.
+            WindowPerformanceHud(window, liveFrameCounter, restoreReady, Modifier.align(Alignment.TopEnd))
 
             // Seamless wake bridge: keep showing frozen snapshot until the live VirtualDisplay draws frame 1
             val readiness = WindowRestoreReadiness.evaluate(window.displayId, if (window.taskVerified) window.taskId else -1, hasRenderedLiveFrame, restoreTimedOut)

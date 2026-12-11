@@ -1288,4 +1288,11 @@
     <string name="display_recover_external">恢复外接显示器</string>
     <string name="display_recover_external_ok">已请求恢复外接显示器</string>
     <string name="display_recover_external_none">未发现可恢复的外接显示器</string>
+    <string name="app_render_resolution">独立渲染分辨率</string>
+    <string name="app_render_resolution_hint">固定偶数像素尺寸，上限 380 万像素。窗口等比显示，重置后随窗口大小变化。</string>
+    <string name="app_render_resolution_failed">无法应用渲染分辨率</string>
+    <string name="app_performance_hud">性能监控 HUD</string>
+    <string name="app_performance_hud_hint">仅在当前应用获得焦点时显示窗口呈现帧率及设备性能指标。</string>
+    <string name="app_hud_presented_fps">呈现 FPS</string>
+    <string name="app_hud_device_metrics">整机性能指标</string>
 </resources>

@@ -62,6 +62,20 @@ class AppProfileMultiUserTest {
     }
 
     @Test
+    fun layoutRoundTripPreservesSparseInstanceKeysAndProfiles() {
+        val entries = listOf(
+            SavedLayoutWindow(pkg = "com.example.app", userId = 999, geometryInstanceSlot = 3, independentTask = true),
+            SavedLayoutWindow(pkg = "com.example.app", userId = 0, geometryInstanceSlot = 0),
+        )
+        val defaults = ProfileConfigStore.defaultSlots()
+        val slot = defaults[0].copy(savedLayout = entries)
+        val restored = ProfileConfigStore.fromJson(ProfileConfigStore.toJson(ProfileStoreState(
+            slots = listOf(slot) + defaults.drop(1), workingConfig = slot)))!!.slots[0].savedLayout
+        assertEquals(entries, restored)
+        assertEquals(listOf("com.example.app#u999#w3", "com.example.app"), restored.map { it.geometryMemoryKey })
+    }
+
+    @Test
     fun profileConfigStorePreservesSavedLayoutUserId() {
         val defaults = ProfileConfigStore.defaultSlots()
         val layout = listOf(

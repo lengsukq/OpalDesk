@@ -289,27 +289,34 @@ public final class CompositorEngine {
     public int openOrFocusWindow(
             String pkg, String activityClass, int userId,
             int reqLeft, int reqTop, int reqRight, int reqBottom, boolean independent) {
-        return openOrFocusWindow(pkg, activityClass, userId, reqLeft, reqTop, reqRight, reqBottom, independent, false);
+        return openOrFocusWindow(pkg, activityClass, userId, reqLeft, reqTop, reqRight, reqBottom, independent, false, -1);
     }
 
     /** Allocate/focus a normal managed window, but let the original widget action start its task. */
     public int prepareWidgetActionWindow(String pkg, int userId) {
-        return openOrFocusWindow(pkg, "", userId, 0, 0, 0, 0, false, true);
+        return openOrFocusWindow(pkg, "", userId, 0, 0, 0, 0, false, true, -1);
+    }
+
+    /** Restore an exact saved instance, rather than focusing an arbitrary same-package window. */
+    public int restoreWindowInstance(String pkg, String cls, int userId, int left, int top, int right, int bottom,
+            int slot, boolean independent) {
+        if (slot < 0 || slot > 9999) return -1;
+        return openOrFocusWindow(pkg, cls, userId, left, top, right, bottom, independent || slot > 0, false, slot);
     }
 
     private int openOrFocusWindow(
             String pkg, String activityClass, int userId,
-            int reqLeft, int reqTop, int reqRight, int reqBottom, boolean independent, boolean widgetAction) {
+            int reqLeft, int reqTop, int reqRight, int reqBottom, boolean independent, boolean widgetAction, int requestedSlot) {
         if (PackagePolicy.isBlockedWindowPkg(pkg)) return -1;
         int safeUserId = Math.max(0, userId);
         String safeCls = PackagePolicy.isValidClassName(activityClass) ? activityClass : "";
-        if (independent && !runtimeBridge.supportsIndependentLaunch(pkg, safeCls, safeUserId)) return LAUNCH_REJECTED;
         long now = System.currentTimeMillis();
 
         int existingWinId = -1;
         int liveSwitchDisplayId = -1;
         synchronized (lock) {
-            WindowSession existing = independent ? null : findByPackageAndUserLocked(pkg, safeUserId);
+            WindowSession existing = requestedSlot >= 0 ? findGeometrySlotLocked(pkg, safeUserId, requestedSlot)
+                    : independent ? null : findByPackageAndUserLocked(pkg, safeUserId);
             if (existing != null) {
                 if (widgetAction) {
                     existing.widgetActionUntilMs = now + WIDGET_ACTION_WAIT_MS;
@@ -349,12 +356,27 @@ public final class CompositorEngine {
             return existingWinId;
         }
 
+        if ((independent || requestedSlot >= 0 && hasExistingApp(pkg, safeUserId))
+                && !runtimeBridge.supportsIndependentLaunch(pkg, safeCls, safeUserId)) return LAUNCH_REJECTED;
         synchronized (lock) {
+            // A concurrent restore may have allocated this exact slot after the first lookup.
+            WindowSession concurrent = requestedSlot >= 0 ? findGeometrySlotLocked(pkg, safeUserId, requestedSlot)
+                    : independent ? null : findByPackageAndUserLocked(pkg, safeUserId);
+            if (concurrent != null) return concurrent.windowId;
             int canvasW = config.getCanvasWidth();
             int canvasH = config.getCanvasHeight();
             int canvasDpi = config.getCanvasDpi();
 
-            boolean hasSiblingSamePkg = hasAnyWindowForPackageLocked(pkg);
+            // Stable lowest free ordinal; closing another instance never changes this window's key.
+            Set<Integer> usedGeometrySlots = new java.util.HashSet<>();
+            for (WindowSession sibling : sessionsById.values()) {
+                if (sibling.matchesApp(pkg, safeUserId)) usedGeometrySlots.add(sibling.geometryInstanceSlot);
+            }
+            int geometrySlot = requestedSlot >= 0 ? requestedSlot : 0;
+            while (usedGeometrySlots.contains(geometrySlot)) geometrySlot++;
+            if (geometrySlot > 9999) return -1;
+            String geometryKey = UserProfileAppPolicy.formatAppKey(pkg, safeUserId)
+                    + (geometrySlot == 0 ? "" : "#w" + geometrySlot);
             IntRect initialFrame;
             boolean userAdjustedGeometry = false;
             String initialPres = BridgeProtocol.PRES_FLOATING;
@@ -365,8 +387,8 @@ public final class CompositorEngine {
                 userAdjustedGeometry = true;
                 initialFrame = WindowSnapGeometry.clampWindowFrame(
                         new IntRect(reqLeft, reqTop, reqRight, reqBottom), canvasW, canvasH, canvasDpi, topBarInsetDp);
-            } else if (!hasSiblingSamePkg) {
-                DaemonConfig.SavedWindowBounds remembered = config.getSavedWindowBounds(pkg);
+            } else {
+                DaemonConfig.SavedWindowBounds remembered = config.getSavedWindowBounds(geometryKey);
                 if (remembered != null) {
                     userAdjustedGeometry = remembered.userAdjusted;
                     initialPres = remembered.presentation;
@@ -384,10 +406,6 @@ public final class CompositorEngine {
                             sessionsById.size(), canvasW, canvasH, canvasDpi, dockInsetDp, topBarInsetDp,
                             config.getDockReservedLeftDp(), config.getDockReservedRightDp(), config.getDefaultWindowPreset());
                 }
-            } else {
-                initialFrame = WindowSnapGeometry.computeInitialWindowFrame(
-                        sessionsById.size(), canvasW, canvasH, canvasDpi, dockInsetDp, topBarInsetDp,
-                        config.getDockReservedLeftDp(), config.getDockReservedRightDp(), config.getDefaultWindowPreset());
             }
 
             int[] spec = layoutManager.computeWindowSpecLocked(initialFrame, false, pkg);
@@ -402,18 +420,20 @@ public final class CompositorEngine {
                     spec[0], spec[1], spec[2], now);
             created.presentation = initialPres;
             created.userAdjustedGeometry = userAdjustedGeometry;
-            created.independentTask = independent;
+            created.independentTask = independent || !usedGeometrySlots.isEmpty();
+            created.geometryInstanceSlot = geometrySlot;
+            created.renderResolutionPinned = config.hasAppRenderResolution(pkg);
             if (widgetAction) {
                 created.widgetActionUntilMs = now + WIDGET_ACTION_WAIT_MS;
                 created.widgetActionOnly = true;
             }
-            if (independent) {
+            if (created.independentTask) {
                 for (WindowSession sibling : sessionsById.values()) {
                     if (sibling.matchesApp(pkg, safeUserId)) sibling.independentTask = true;
                 }
             }
             if (!BridgeProtocol.PRES_FLOATING.equals(initialPres)) {
-                DaemonConfig.SavedWindowBounds remembered = config.getSavedWindowBounds(pkg);
+                DaemonConfig.SavedWindowBounds remembered = config.getSavedWindowBounds(geometryKey);
                 if (remembered != null) created.restoreFrame = remembered.toCanvasRect(canvasW, canvasH, canvasDpi, topBarInsetDp);
             }
             sessionsById.put(winId, created);
@@ -429,7 +449,8 @@ public final class CompositorEngine {
         if (surface == null) return -1;
         String pkgToLaunch, clsToLaunch;
         int userIdToLaunch, prevTaskId, assignedDisplayId;
-        boolean reusedExistingLease, forceExplicitLaunch, independentTask, waitForWidgetAction;
+        boolean reusedExistingLease, forceExplicitLaunch, independentTask, waitForWidgetAction, reattachingHelper, restoreFocus;
+        long attachmentGeneration;
 
         synchronized (lock) {
             WindowSession ws = sessionsById.get(windowId);
@@ -447,6 +468,11 @@ public final class CompositorEngine {
                     : (useCommittedGeometry && ws.contentDpi > 0 ? DisplayGeometryUtil.clampDpi(ws.contentDpi)
                     : (customDpi > 0 ? customDpi : io.github.lengsukq.opaldesk.input.DisplayTuningBounds.resolveResponsiveDpi(
                             layoutManager.responsiveWorkspaceDpiLocked(), config.resolveEffectiveWindowScalePct(ws.pkg))));
+            ws.renderResolutionPinned = config.hasAppRenderResolution(ws.pkg);
+            if (ws.renderResolutionPinned) {
+                int[] pinned = layoutManager.computeWindowSpecLocked(ws.frame, BridgeProtocol.PRES_FULLSCREEN.equals(ws.presentation), ws.pkg);
+                cw = pinned[0]; ch = pinned[1]; dpi = pinned[2];
+            }
             int cfgFps = config.getTargetFps();
             float effFps = DisplayGeometryUtil.clampFps(cfgFps > 0 ? cfgFps : fps, 60f);
 
@@ -488,6 +514,10 @@ public final class CompositorEngine {
             independentTask = ws.independentTask;
             forceExplicitLaunch = ws.pendingActivitySwitch;
             ws.pendingActivitySwitch = false;
+            reattachingHelper = ws.isHelperRecoveryProtected(nowMs);
+            restoreFocus = ws.focused;
+            attachmentGeneration = ++ws.surfaceGeneration;
+            ws.helperReattachDeadlineMs = 0L;
             waitForWidgetAction = ws.widgetActionOnly || ws.widgetActionUntilMs > nowMs;
             markDirtyAndNotifyLocked();
         }
@@ -499,7 +529,13 @@ public final class CompositorEngine {
         int existingTopTid = (reusedExistingLease && !forceExplicitLaunch)
                 ? runtimeBridge.findTopVisibleTaskIdOnDisplay(assignedDisplayId, pkgToLaunch, userIdToLaunch) : -1;
         int launchedTid;
-        if (independentTask) {
+        if (reattachingHelper && reusedExistingLease && !forceExplicitLaunch && prevTaskId > 0
+                && runtimeBridge.taskIdentityMatches(prevTaskId, pkgToLaunch, userIdToLaunch)
+                && runtimeBridge.inspectTaskDisplayId(prevTaskId) == assignedDisplayId) {
+            if (restoreFocus) runtimeBridge.focusDisplay(assignedDisplayId);
+            launchedTid = prevTaskId;
+            System.out.println("OPALDESK_HELPER_REATTACH wid=" + windowId + " task=" + prevTaskId);
+        } else if (independentTask) {
             launchedTid = runtimeBridge.launchIndependentFullscreenApp(pkgToLaunch, clsToLaunch, userIdToLaunch, assignedDisplayId, prevTaskId);
             synchronized (lock) {
                 if (launchedTid > 0) {
@@ -522,7 +558,8 @@ public final class CompositorEngine {
         if (launchedTid > 0) {
             synchronized (lock) {
                 WindowSession ws = sessionsById.get(windowId);
-                if (ws != null && ws.displayId == assignedDisplayId) {
+                if (ws != null && ws.displayId == assignedDisplayId && ws.surfaceGeneration == attachmentGeneration
+                        && attachedSurfaces.get(windowId) == surface) {
                     boolean changed = ws.taskId != launchedTid;
                     ws.taskId = launchedTid;
                     if (existingTopTid == launchedTid && ws.taskConfirmedDisplayId != assignedDisplayId) {
@@ -558,7 +595,9 @@ public final class CompositorEngine {
             if (!releaseDisplay && !vdPool.detachSurfaceOnly(windowId)) return false;
             boolean hadSurfaces = !attachedSurfaces.isEmpty();
             Object surf = attachedSurfaces.remove(windowId);
+            ++ws.surfaceGeneration;
             if (releaseDisplay && ws.displayId > 0) {
+                ws.helperReattachDeadlineMs = 0L;
                 releasedDisplayId = ws.displayId;
                 vdPool.releaseLease(windowId);
                 ws.displayId = -1;
@@ -631,12 +670,22 @@ public final class CompositorEngine {
         notifySceneDirty();
     }
 
-    public void detachAllClientSurfaces() {
+    /** Only unexpected process death gets a recovery grace; normal ownership release does not. */
+    public void detachAfterHelperDeath() { detachAllClientSurfaces(true); }
+
+    public void detachAllClientSurfaces() { detachAllClientSurfaces(false); }
+
+    private void detachAllClientSurfaces(boolean recoveringHelper) {
         List<Object> surfacesToRelease = new ArrayList<>();
         boolean hadAny;
         boolean failed = false;
         synchronized (lock) {
             hadAny = !attachedSurfaces.isEmpty() || !sessionsById.isEmpty();
+            long deadline = recoveringHelper ? System.currentTimeMillis() + 60_000L : 0L;
+            for (WindowSession ws : sessionsById.values()) {
+                ws.helperReattachDeadlineMs = ws.displayId > 0 ? deadline : 0L;
+                ++ws.surfaceGeneration;
+            }
             for (int windowId : new ArrayList<>(attachedSurfaces.keySet())) {
                 if (!vdPool.detachSurfaceOnly(windowId)) {
                     failed = true;
@@ -688,6 +737,10 @@ public final class CompositorEngine {
             dpi = (reqDpi > 0) ? DisplayGeometryUtil.clampDpi(reqDpi)
                     : (customDpi > 0 ? customDpi : io.github.lengsukq.opaldesk.input.DisplayTuningBounds.resolveResponsiveDpi(
                             layoutManager.responsiveWorkspaceDpiLocked(), config.resolveEffectiveWindowScalePct(ws.pkg)));
+            if (config.hasAppRenderResolution(ws.pkg)) {
+                int[] pinned = layoutManager.computeWindowSpecLocked(ws.frame, BridgeProtocol.PRES_FULLSCREEN.equals(ws.presentation), ws.pkg);
+                cw = pinned[0]; ch = pinned[1]; dpi = pinned[2];
+            }
             needResize = (cw != ws.contentWidth || ch != ws.contentHeight || dpi != ws.contentDpi);
             if (needResize || vdPool.hasUnconfirmedResize(windowId)) {
                 ws.contentWidth = cw;
@@ -1078,6 +1131,8 @@ public final class CompositorEngine {
     private void handleWindowEvictedLocked(WindowSession victim, byte[] snapshotBytes) {
         int oldDisplayId = victim.displayId;
         victim.displayId = -1;
+        victim.helperReattachDeadlineMs = 0L;
+        ++victim.surfaceGeneration;
         victim.taskConfirmedDisplayId = -1;
         victim.vdUniqueId = "";
         if (!victim.isMinimized()) victim.state = BridgeProtocol.STATE_HIBERNATED;
@@ -1099,11 +1154,15 @@ public final class CompositorEngine {
         return null;
     }
 
-    private boolean hasAnyWindowForPackageLocked(String pkg) {
+    private boolean hasExistingApp(String pkg, int userId) {
+        synchronized (lock) { return findByPackageAndUserLocked(pkg, userId) != null; }
+    }
+
+    private WindowSession findGeometrySlotLocked(String pkg, int userId, int slot) {
         for (WindowSession ws : sessionsById.values()) {
-            if (pkg.equals(ws.pkg)) return true;
+            if (ws.matchesApp(pkg, userId) && ws.geometryInstanceSlot == slot) return ws;
         }
-        return false;
+        return null;
     }
 
     private boolean hasOtherWindowForSameAppLocked(WindowSession target) {

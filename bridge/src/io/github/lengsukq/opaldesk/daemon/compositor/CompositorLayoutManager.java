@@ -49,15 +49,18 @@ final class CompositorLayoutManager {
     }
 
     int[] computeWindowSpecLocked(IntRect frame, boolean fullscreen, String pkg) {
-        return DisplayGeometryUtil.resolveWindowBufferSpec(
+        int[] pinned = config.getAppRenderResolution(pkg);
+        int[] spec = DisplayGeometryUtil.resolveWindowBufferSpec(
                 frame,
                 config.getCanvasDpi(),
                 fullscreen,
                 config.resolveEffectiveWindowScalePct(pkg),
                 runtimeBridge.getHostDisplayDpi(),
                 config.resolveEffectiveCustomDpi(pkg),
-                config.getWindowSupersampleMode(),
+                pinned == null ? config.getWindowSupersampleMode() : DisplayGeometryUtil.WINDOW_SUPERSAMPLE_NATIVE_1X,
                 responsiveWorkspaceDpiLocked());
+        if (pinned != null) { spec[0] = pinned[0]; spec[1] = pinned[1]; }
+        return spec;
     }
 
     int responsiveWorkspaceDpiLocked() {
@@ -73,6 +76,7 @@ final class CompositorLayoutManager {
 
     private void recordDisplaySpecLocked(
             WindowSession ws, int[] spec, long now, List<PendingDisplayResize> outResizes) {
+        ws.renderResolutionPinned = config.hasAppRenderResolution(ws.pkg);
         ws.contentWidth = spec[0];
         ws.contentHeight = spec[1];
         ws.contentDpi = spec[2];
@@ -90,7 +94,8 @@ final class CompositorLayoutManager {
         for (WindowSession ws : sessions) {
             boolean isFs = BridgeProtocol.PRES_FULLSCREEN.equals(ws.presentation);
             int[] spec = computeWindowSpecLocked(ws.frame, isFs, ws.pkg);
-            if (spec[0] != ws.contentWidth || spec[1] != ws.contentHeight || spec[2] != ws.contentDpi) {
+            if (spec[0] != ws.contentWidth || spec[1] != ws.contentHeight || spec[2] != ws.contentDpi
+                    || ws.renderResolutionPinned != config.hasAppRenderResolution(ws.pkg)) {
                 recordDisplaySpecLocked(ws, spec, now, outResizes);
                 System.out.println("OPALDESK_WINDOW_DPI_REAPPLIED wid=" + ws.windowId
                         + " pkg=" + ws.pkg + " dpiPct=" + dpiPct
@@ -110,7 +115,8 @@ final class CompositorLayoutManager {
             if (!pkg.equals(ws.pkg)) continue;
             boolean isFs = BridgeProtocol.PRES_FULLSCREEN.equals(ws.presentation);
             int[] spec = computeWindowSpecLocked(ws.frame, isFs, ws.pkg);
-            if (spec[0] != ws.contentWidth || spec[1] != ws.contentHeight || spec[2] != ws.contentDpi) {
+            if (spec[0] != ws.contentWidth || spec[1] != ws.contentHeight || spec[2] != ws.contentDpi
+                    || ws.renderResolutionPinned != config.hasAppRenderResolution(ws.pkg)) {
                 recordDisplaySpecLocked(ws, spec, now, outResizes);
                 System.out.println("OPALDESK_APP_DPI_REAPPLIED wid=" + ws.windowId
                         + " pkg=" + ws.pkg + " customDpi=" + config.resolveEffectiveCustomDpi(ws.pkg)
@@ -400,6 +406,7 @@ final class CompositorLayoutManager {
         int canvasDpi = config.getCanvasDpi();
         restoreFromFullscreenLocked(ws, canvasW, canvasH, canvasDpi);
         int[] spec = computeWindowSpecLocked(ws.frame, false, ws.pkg);
+        ws.renderResolutionPinned = config.hasAppRenderResolution(ws.pkg);
         ws.contentWidth = spec[0];
         ws.contentHeight = spec[1];
         ws.contentDpi = spec[2];
@@ -416,7 +423,7 @@ final class CompositorLayoutManager {
                 ? (ws.preFullscreenPresentation == null ? BridgeProtocol.PRES_FLOATING : ws.preFullscreenPresentation)
                 : ws.presentation;
         config.rememberWindowBounds(
-                ws.pkg, rectToSave, config.getCanvasWidth(), config.getCanvasHeight(), presToSave, ws.userAdjustedGeometry);
+                ws.geometryMemoryKey(), rectToSave, config.getCanvasWidth(), config.getCanvasHeight(), presToSave, ws.userAdjustedGeometry);
     }
 
     private IntRect computeRotatedWindowFrameLocked(

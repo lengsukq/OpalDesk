@@ -147,6 +147,9 @@ public final class BridgeProtocol {
     public static final int TX_SET_FORCE_PHONE_SPEAKER = 58;
     public static final int TX_SET_WIRED_DISPLAY_ROTATION = 59;
     public static final int TX_ENABLE_CONNECTED_EXTERNAL_DISPLAYS = 109;
+    public static final int TX_GET_APP_RENDER_RESOLUTION = 110;
+    public static final int TX_SET_APP_RENDER_RESOLUTION = 111;
+    public static final int TX_RESTORE_WINDOW_INSTANCE = 112;
     // Transaction 60 retired: old independent-window parcel layout.
     public static final int TX_OPEN_INDEPENDENT_WINDOW = 69;
     public static final int TX_HOLD_RESOURCE_RECLAIM = 61;

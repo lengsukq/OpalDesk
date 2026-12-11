@@ -42,7 +42,12 @@ data class SavedLayoutWindow(
     val minimized: Boolean = false,
     val zOrder: Int = 0,
     val userId: Int = 0,
-)
+    val geometryInstanceSlot: Int = 0,
+    val independentTask: Boolean = false,
+) {
+    val geometryMemoryKey: String get() = io.github.lengsukq.opaldesk.protocol.AppProfileKey.format(pkg, userId) +
+        (if (geometryInstanceSlot > 0) "#w$geometryInstanceSlot" else "")
+}
 
 /**
  * One of the 5 persistent Android-side workspace configuration slots (targeting different
@@ -626,7 +631,7 @@ object ProfileConfigStore {
                 existingTarget.savedLayout
             } else if (saveCurrentLayout && scene != null && scene.windows.isNotEmpty()) {
                 ProfileConfigCodec.captureSceneLayoutWindows(scene).onEach { entry ->
-                    mergedBounds[entry.pkg] = SavedAppWindowBounds(
+                    mergedBounds[entry.geometryMemoryKey] = SavedAppWindowBounds(
                         leftRatio = entry.leftRatio,
                         topRatio = entry.topRatio,
                         rightRatio = entry.rightRatio,

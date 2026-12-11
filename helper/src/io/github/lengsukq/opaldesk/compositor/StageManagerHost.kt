@@ -339,7 +339,7 @@ internal fun StageManagerHost(
             val fresh = scene.windows.filterNot { it.windowId in assigned }
             val adopted = joined.groups.map { group ->
                 val matches = group.deferred.mapNotNull { entry ->
-                    fresh.firstOrNull { it.appKey == StageSlotPolicy.key(entry) && it.windowId !in assigned }?.let { win ->
+                    fresh.firstOrNull { StageSlotPolicy.matchesInstance(it, entry) && it.windowId !in assigned }?.let { win ->
                         assigned.add(win.windowId)
                         win to entry
                     }
@@ -351,9 +351,9 @@ internal fun StageManagerHost(
                     ui.stage.savedLayouts[group.id] = StageSavedLayout(stageWorkArea, frames,
                         matches.firstOrNull { it.first.appKey == group.deferredFocusKey }?.first?.windowId ?: saved?.focusId, true)
                 }
-                val matchedKeys = matches.map { it.first.appKey }.toSet()
+                val matchedEntries = matches.map { it.second }.toSet()
                 group.copy(windows = group.windows + matches.map { it.first.windowId },
-                    deferred = group.deferred.filterNot { StageSlotPolicy.key(it) in matchedKeys })
+                    deferred = group.deferred.filterNot { it in matchedEntries })
             }
             val prepared = joined.copy(groups = adopted)
             val next = prepared.reconcileDesktop(existing, visible, scene.focusedWindow?.windowId, scene.windows.associate { it.windowId to it.appKey }) { label("任务组 $it", "Group $it") }

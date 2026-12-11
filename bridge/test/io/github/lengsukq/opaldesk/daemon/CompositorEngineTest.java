@@ -93,6 +93,187 @@ public class CompositorEngineTest {
         assertTrue(runtime.aliveTasks.contains(tid));
     }
 
+
+    @Test public void helperDeathReusesOriginalTaskAndDisplayWithoutResize() {
+        DaemonConfig cfg = new DaemonConfig(new File(tmpDir.getRoot(), "reattach.conf"));
+        cfg.updateRuntimeConfig(BridgeProtocol.INPUT_BACKEND_AUTO, 4, 1920, 1200, 240);
+        RecordingDriver driver = new RecordingDriver();
+        FakeRuntime runtime = new FakeRuntime();
+        CompositorEngine engine = new CompositorEngine(cfg, new VirtualDisplayPool(driver, 4, false), runtime, null);
+        int wid = engine.openOrFocusWindow("com.example.recover", "", 0, 0, 0, 0);
+        int display = engine.attachWindowSurface(wid, new Object(), 800, 600, 240, 60);
+        WindowSession ws = engine.getWindowSnapshot(wid);
+        int task = ws.taskId;
+        runtime.taskDisplayOverride.put(task, display);
+        runtime.visibleTaskByDisplay.remove(display);
+        int launches = runtime.launchCount, resizes = driver.resizeCount;
+        engine.detachAfterHelperDeath();
+        engine.reconcileWithSystemTasks(System.currentTimeMillis() + 10_000);
+        assertEquals(display, engine.getWindowSnapshot(wid).displayId);
+        assertEquals(display, engine.attachWindowSurface(wid, new Object(), 800, 600, 240, 60));
+        assertEquals(task, engine.getWindowSnapshot(wid).taskId);
+        assertEquals(launches, runtime.launchCount);
+        assertEquals(resizes, driver.resizeCount);
+        assertEquals(0, driver.releaseDisplayCount);
+        assertTrue(runtime.aliveTasks.contains(task));
+    }
+
+    @Test public void windowMemoryCoalescesBurstAndSeparatesInstanceKeys() throws Exception {
+        File file = new File(tmpDir.getRoot(), "bounds.conf");
+        DaemonConfig cfg = new DaemonConfig(file);
+        String pkg = "com.example.geometry";
+        File bounds = new File(tmpDir.getRoot(), "opaldesk_app_bounds.conf");
+        cfg.rememberWindowBounds(pkg, new IntRect(100, 100, 800, 600), 1920, 1200, BridgeProtocol.PRES_FLOATING, true);
+        String first = new String(java.nio.file.Files.readAllBytes(bounds.toPath()), StandardCharsets.UTF_8);
+        cfg.rememberWindowBounds(pkg, new IntRect(200, 100, 1000, 600), 1920, 1200, BridgeProtocol.PRES_FLOATING, true);
+        cfg.rememberWindowBounds(pkg + "#w1", new IntRect(500, 100, 1300, 700), 1920, 1200, BridgeProtocol.PRES_FLOATING, true);
+        cfg.rememberWindowBounds(pkg + "#u999", new IntRect(800, 100, 1600, 900), 1920, 1200, BridgeProtocol.PRES_FLOATING, true);
+        assertEquals(first, new String(java.nio.file.Files.readAllBytes(bounds.toPath()), StandardCharsets.UTF_8));
+        cfg.flushPendingWindowBounds();
+        DaemonConfig loaded = new DaemonConfig(file);
+        loaded.loadAll();
+        assertEquals(200f/1920, loaded.getSavedWindowBounds(pkg).leftRatio, 0.001f);
+        assertEquals(500f/1920, loaded.getSavedWindowBounds(pkg + "#w1").leftRatio, 0.001f);
+        assertEquals(800f/1920, loaded.getSavedWindowBounds(pkg + "#u999").leftRatio, 0.001f);
+        assertFalse(DaemonConfig.isValidWindowBoundsKey(pkg + "#w0"));
+        assertFalse(DaemonConfig.isValidWindowBoundsKey(pkg + "#../../"));
+    }
+
+    @Test public void pinnedResolutionSurvivesAttachAndWindowResizeAndCanReset() {
+        File file = new File(tmpDir.getRoot(), "render.conf");
+        DaemonConfig cfg = new DaemonConfig(file);
+        cfg.updateRuntimeConfig(BridgeProtocol.INPUT_BACKEND_AUTO, 4, 1920, 1200, 240);
+        String pkg = "com.example.render";
+        assertFalse(cfg.setAppRenderResolution(pkg, 4096, 4096));
+        assertFalse(cfg.setAppRenderResolution(pkg, 1279, 720));
+        assertTrue(cfg.setAppRenderResolution(pkg, 1280, 720));
+        DaemonConfig loaded = new DaemonConfig(file);
+        loaded.loadAll();
+        assertEquals(1280, loaded.getAppRenderResolution(pkg)[0]);
+        CompositorEngine engine = new CompositorEngine(cfg, new VirtualDisplayPool(new RecordingDriver(), 4, false), new FakeRuntime(), null);
+        int wid = engine.openOrFocusWindow(pkg, "", 0, 0, 0, 0);
+        engine.attachWindowSurface(wid, new Object(), 800, 600, 240, 60);
+        WindowSession ws = engine.getWindowSnapshot(wid);
+        assertTrue(ws.renderResolutionPinned);
+        assertEquals(1280, ws.contentWidth);
+        assertEquals(720, ws.contentHeight);
+        engine.updateWindowFrame(wid, 100, 100, 900, 900, BridgeProtocol.PRES_FLOATING);
+        engine.resizeWindowDisplay(wid, 640, 480, 240);
+        assertEquals(1280, ws.contentWidth);
+        assertEquals(720, ws.contentHeight);
+        assertTrue(cfg.setAppRenderResolution(pkg, 0, 0));
+        engine.reapplyAppDpi(pkg);
+        assertFalse(ws.renderResolutionPinned);
+        assertNull(cfg.getAppRenderResolution(pkg));
+    }
+
+    @Test public void independentWindowSlotsDoNotOverwriteEachOther() {
+        DaemonConfig cfg = new DaemonConfig(new File(tmpDir.getRoot(), "slots.conf"));
+        cfg.updateRuntimeConfig(BridgeProtocol.INPUT_BACKEND_AUTO, 4, 1920, 1200, 240);
+        FakeRuntime runtime = new FakeRuntime();
+        runtime.independentSupported = true;
+        CompositorEngine engine = new CompositorEngine(cfg, new VirtualDisplayPool(new RecordingDriver(), 4, false), runtime, null);
+        String pkg = "com.example.slots";
+        int a = engine.openOrFocusWindow(pkg, "", 0, 100, 100, 800, 600);
+        int c = engine.openOrFocusWindow(pkg, "", 0, 500, 100, 1300, 700, true);
+        int u = engine.openOrFocusWindow(pkg, "", 999, 800, 100, 1600, 900);
+        assertEquals(0, engine.getWindowSnapshot(a).geometryInstanceSlot);
+        assertEquals(1, engine.getWindowSnapshot(c).geometryInstanceSlot);
+        assertEquals(0, engine.getWindowSnapshot(u).geometryInstanceSlot);
+        engine.closeAllWindows(false);
+        cfg.flushPendingWindowBounds();
+        assertTrue(cfg.getSavedWindowBounds(pkg).leftRatio < cfg.getSavedWindowBounds(pkg + "#w1").leftRatio);
+        assertTrue(cfg.getSavedWindowBounds(pkg + "#w1").leftRatio < cfg.getSavedWindowBounds(pkg + "#u999").leftRatio);
+        int reopened = engine.openOrFocusWindow(pkg, "", 0, 0, 0, 0, 0);
+        int reopened2 = engine.openOrFocusWindow(pkg, "", 0, 0, 0, 0, 0, true);
+        assertTrue(engine.getWindowSnapshot(reopened).frame.left < engine.getWindowSnapshot(reopened2).frame.left);
+    }
+
+    @Test public void restoringExactSlotsIsIdempotentAndPreservesSparseInstance() {
+        DaemonConfig cfg = new DaemonConfig(new File(tmpDir.getRoot(), "restore-instance.conf"));
+        FakeRuntime runtime = new FakeRuntime();
+        runtime.independentSupported = true;
+        CompositorEngine engine = new CompositorEngine(cfg, new VirtualDisplayPool(new RecordingDriver(), 4, false), runtime, null);
+        String pkg = "com.example.restore";
+        int second = engine.restoreWindowInstance(pkg, "", 0, 400, 100, 1200, 700, 3, true);
+        int first = engine.restoreWindowInstance(pkg, "", 0, 100, 100, 800, 600, 0, false);
+        assertTrue(second > 0 && first > 0 && first != second);
+        assertEquals(3, engine.getWindowSnapshot(second).geometryInstanceSlot);
+        assertEquals(0, engine.getWindowSnapshot(first).geometryInstanceSlot);
+        assertEquals(second, engine.restoreWindowInstance(pkg, "", 0, 400, 100, 1200, 700, 3, true));
+        assertEquals(first, engine.restoreWindowInstance(pkg, "", 0, 100, 100, 800, 600, 0, true));
+        assertEquals(2, engine.getWindowCount());
+    }
+
+    @Test public void helperRecoveryProtectsLeasesAtAdmissionAndOnlyFocusesOriginalWindow() {
+        DaemonConfig cfg = new DaemonConfig(new File(tmpDir.getRoot(), "recover-capacity.conf"));
+        cfg.updateRuntimeConfig(BridgeProtocol.INPUT_BACKEND_AUTO, 2, 1920, 1200, 240);
+        RecordingDriver driver = new RecordingDriver();
+        FakeRuntime runtime = new FakeRuntime();
+        CompositorEngine engine = new CompositorEngine(cfg, new VirtualDisplayPool(driver, 2, false), runtime, null);
+        int a = engine.openOrFocusWindow("com.example.a", "", 0, 0, 0, 0);
+        int da = engine.attachWindowSurface(a, new Object(), 800, 600, 240, 60);
+        int b = engine.openOrFocusWindow("com.example.b", "", 0, 0, 0, 0);
+        int db = engine.attachWindowSurface(b, new Object(), 800, 600, 240, 60);
+        WindowSession wa = engine.getWindowSnapshot(a), wb = engine.getWindowSnapshot(b);
+        runtime.taskDisplayOverride.put(wa.taskId, da);
+        runtime.taskDisplayOverride.put(wb.taskId, db);
+        engine.detachAfterHelperDeath();
+        int focuses = runtime.focusDisplayCount;
+        assertEquals(da, engine.attachWindowSurface(a, new Object(), 800, 600, 240, 60));
+        assertEquals(focuses, runtime.focusDisplayCount);
+        assertEquals(db, engine.attachWindowSurface(b, new Object(), 800, 600, 240, 60));
+        assertEquals(focuses + 1, runtime.focusDisplayCount);
+        engine.detachAfterHelperDeath();
+        int c = engine.openOrFocusWindow("com.example.c", "", 0, 0, 0, 0);
+        assertEquals(-1, engine.attachWindowSurface(c, new Object(), 800, 600, 240, 60));
+        assertEquals(da, wa.displayId);
+        assertEquals(db, wb.displayId);
+        assertEquals(0, driver.releaseDisplayCount);
+    }
+
+    @Test public void recoveryGenerationRejectsTaskObservationFromOldSurface() {
+        DaemonConfig cfg = new DaemonConfig(new File(tmpDir.getRoot(), "recover-generation.conf"));
+        cfg.updateRuntimeConfig(BridgeProtocol.INPUT_BACKEND_AUTO, 4, 1920, 1200, 240);
+        FakeRuntime runtime = new FakeRuntime();
+        CompositorEngine engine = new CompositorEngine(cfg, new VirtualDisplayPool(new RecordingDriver(), 4, false), runtime, null);
+        int id = engine.openOrFocusWindow("com.example.race", "", 0, 0, 0, 0);
+        int d = engine.attachWindowSurface(id, new Object(), 800, 600, 240, 60);
+        WindowSession ws = engine.getWindowSnapshot(id);
+        int task = ws.taskId;
+        runtime.taskDisplayOverride.put(task, d);
+        runtime.visibleTaskByDisplay.remove(d);
+        long now = System.currentTimeMillis();
+        ws.lastLaunchAtMs = now - 10000;
+        ws.lastActiveAtMs = now - 10000;
+        ws.emptyDisplayTicks = 4;
+        ws.emptySinceMs = now - 10000;
+        runtime.onRunningTaskQuery = () -> {
+            runtime.onRunningTaskQuery = null;
+            engine.detachAfterHelperDeath();
+            engine.attachWindowSurface(id, new Object(), 800, 600, 240, 60);
+        };
+        engine.reconcileWithSystemTasks(now);
+        assertEquals(BridgeProtocol.STATE_LIVE, ws.state);
+        assertEquals(task, ws.taskId);
+        assertTrue(runtime.aliveTasks.contains(task));
+    }
+
+    @Test public void failedResolutionWriteDoesNotPublishNewValue() throws Exception {
+        File file = new File(tmpDir.getRoot(), "render-failure.conf");
+        DaemonConfig cfg = new DaemonConfig(file);
+        String pkg = "com.example.render";
+        assertTrue(cfg.setAppRenderResolution(pkg, 1280, 720));
+        File stored = new File(tmpDir.getRoot(), "opaldesk_app_render_resolutions.conf");
+        assertTrue(stored.delete());
+        assertTrue(stored.mkdir());
+        assertTrue(new File(stored, "prevent-replace").createNewFile());
+        assertFalse(cfg.setAppRenderResolution(pkg, 1600, 900));
+        assertEquals(1280, cfg.getAppRenderResolution(pkg)[0]);
+        assertFalse(cfg.setAppRenderResolution(pkg, 0, 0));
+        assertEquals(720, cfg.getAppRenderResolution(pkg)[1]);
+    }
+
     @Rule
     public TemporaryFolder tmpDir = new TemporaryFolder();
 

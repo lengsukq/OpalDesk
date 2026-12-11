@@ -99,7 +99,7 @@ public final class BridgeBinderService extends Binder {
 
     private static boolean permitsIdleMaintenance(int code) {
         return code == BridgeProtocol.TX_CLOSE_ALL_WINDOWS || code == BridgeProtocol.TX_OPEN_WINDOW
-                || code == BridgeProtocol.TX_OPEN_INDEPENDENT_WINDOW || code == BridgeProtocol.TX_UPDATE_WINDOW_FRAME
+                || code == BridgeProtocol.TX_OPEN_INDEPENDENT_WINDOW || code == BridgeProtocol.TX_RESTORE_WINDOW_INSTANCE || code == BridgeProtocol.TX_UPDATE_WINDOW_FRAME
                 || code == BridgeProtocol.TX_WINDOW_ACTION;
     }
 
@@ -145,7 +145,7 @@ public final class BridgeBinderService extends Binder {
             System.err.println("OPALDESK_BINDER_REJECTED uid=" + callerUid + " code=" + code);
             throw new SecurityException("Untrusted OpalDesk caller uid=" + callerUid);
         }
-        if (code >= 10 && code <= BridgeProtocol.TX_REMOTE_INPUT_HIT_MAP) {
+        if (code >= 10 && code <= BridgeProtocol.TX_RESTORE_WINDOW_INSTANCE) {
             if (data == null) return false;
             data.enforceInterface(BridgeProtocol.BINDER_DESC);
         }
@@ -162,6 +162,7 @@ public final class BridgeBinderService extends Binder {
             if (!allowed) {
                 if (reply != null) reply.writeInt(code == BridgeProtocol.TX_OPEN_WINDOW
                         || code == BridgeProtocol.TX_OPEN_INDEPENDENT_WINDOW
+                        || code == BridgeProtocol.TX_RESTORE_WINDOW_INSTANCE
                         || code == BridgeProtocol.TX_PREPARE_WIDGET_ACTION ? -1 : 0);
                 return true;
             }
@@ -502,17 +503,21 @@ public final class BridgeBinderService extends Binder {
                 }
                 return true;
             }
+            case BridgeProtocol.TX_RESTORE_WINDOW_INSTANCE:
             case BridgeProtocol.TX_OPEN_INDEPENDENT_WINDOW:
             case BridgeProtocol.TX_OPEN_WINDOW: {
                 String pkg = data.readString();
                 String cls = data.readString();
-                if (data.dataAvail() != 20) return false;
+                boolean restoring = code == BridgeProtocol.TX_RESTORE_WINDOW_INSTANCE;
+                if (data.dataAvail() != (restoring ? 28 : 20)) return false;
                 int left = data.readInt();
                 int top = data.readInt();
                 int right = data.readInt();
                 int bottom = data.readInt();
                 int userId = Math.max(0, data.readInt());
-                int winId = compositor.openOrFocusWindow(pkg, cls, userId, left, top, right, bottom, code == BridgeProtocol.TX_OPEN_INDEPENDENT_WINDOW);
+                int winId = restoring ? compositor.restoreWindowInstance(pkg, cls, userId, left, top, right, bottom,
+                        data.readInt(), data.readInt() != 0)
+                        : compositor.openOrFocusWindow(pkg, cls, userId, left, top, right, bottom, code == BridgeProtocol.TX_OPEN_INDEPENDENT_WINDOW);
                 if (reply != null) reply.writeInt(winId);
                 return true;
             }
@@ -1175,6 +1180,18 @@ public final class BridgeBinderService extends Binder {
                 if (reply != null) reply.writeInt(1);
                 return true;
             }
+            case BridgeProtocol.TX_GET_APP_RENDER_RESOLUTION: {
+                int[] spec = config.getAppRenderResolution(data.readString());
+                if (reply != null) { reply.writeInt(spec == null ? 0 : spec[0]); reply.writeInt(spec == null ? 0 : spec[1]); }
+                return true;
+            }
+            case BridgeProtocol.TX_SET_APP_RENDER_RESOLUTION: {
+                String pkg = data.readString();
+                boolean ok = config.setAppRenderResolution(pkg, data.readInt(), data.readInt());
+                if (ok) compositor.reapplyAppDpi(pkg);
+                if (reply != null) reply.writeInt(ok ? 1 : 0);
+                return true;
+            }
             case BridgeProtocol.TX_SET_APP_CUSTOM_DPI: {
                 String pkg = data.readString();
                 int customDpi = data.readInt();
@@ -1464,6 +1481,7 @@ public final class BridgeBinderService extends Binder {
         switch (code) {
             case BridgeProtocol.TX_OPEN_WINDOW:
             case BridgeProtocol.TX_OPEN_INDEPENDENT_WINDOW:
+            case BridgeProtocol.TX_RESTORE_WINDOW_INSTANCE:
             case BridgeProtocol.TX_UPDATE_WINDOW_FRAME:
             case BridgeProtocol.TX_RESIZE_WINDOW_DISPLAY:
             case BridgeProtocol.TX_WINDOW_ACTION:

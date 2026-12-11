@@ -108,6 +108,17 @@ public final class DaemonConfig {
                     frame.bottom / (float) canvasH,
                     presentation, userAdjusted);
         }
+
+        @Override public boolean equals(Object obj) {
+            if (!(obj instanceof SavedWindowBounds)) return false;
+            SavedWindowBounds b = (SavedWindowBounds) obj;
+            return Float.compare(leftRatio, b.leftRatio) == 0 && Float.compare(topRatio, b.topRatio) == 0
+                    && Float.compare(rightRatio, b.rightRatio) == 0 && Float.compare(bottomRatio, b.bottomRatio) == 0
+                    && presentation.equals(b.presentation) && userAdjusted == b.userAdjusted;
+        }
+        @Override public int hashCode() {
+            return java.util.Objects.hash(leftRatio, topRatio, rightRatio, bottomRatio, presentation, userAdjusted);
+        }
     }
 
     public boolean isPseudoBlackoutPreferred() {
@@ -202,7 +213,14 @@ public final class DaemonConfig {
     private final WindowProfileStore profileStore;
     private final Map<String, Integer> appLaunchCounts = new HashMap<>();
     private final Map<String, Integer> appCustomDpis = new LinkedHashMap<>();
+    private final Map<String, int[]> appRenderResolutions = new LinkedHashMap<>();
     private final Map<String, SavedWindowBounds> appWindowBounds = new LinkedHashMap<>();
+    private static final long BOUNDS_MIN_WRITE_NS = 3_000_000_000L;
+    private static final long BOUNDS_DEBOUNCE_MS = 800L;
+    private long lastBoundsWriteNs = Long.MIN_VALUE;
+    private java.util.concurrent.ScheduledExecutorService boundsWriter;
+    private java.util.concurrent.ScheduledFuture<?> pendingBoundsWrite;
+    private long boundsWriteGeneration;
 
     public volatile boolean shuttingDown = false;
     private int canvasWidth = 1920;
@@ -282,6 +300,7 @@ public final class DaemonConfig {
         loadMainConf();
         profileStore.loadAppLaunchCounts(appLaunchCounts);
         profileStore.loadAppCustomDpis(appCustomDpis);
+        profileStore.loadAppRenderResolutions(appRenderResolutions);
         profileStore.loadAppWindowBounds(appWindowBounds);
         WindowProfileStore.ImeConfSnapshot imeSnap = profileStore.loadImeConf();
         if (imeSnap != null) {
@@ -574,8 +593,58 @@ public final class DaemonConfig {
         }
     }
 
+    /** Window-memory keys isolate Android user profiles and independently opened windows. */
+    public static boolean isValidWindowBoundsKey(String key) {
+        if (key == null || key.length() > 250) return false;
+        int separator = key.indexOf('#');
+        if (separator < 0) return PackagePolicy.isValidPackageName(key);
+        return PackagePolicy.isValidPackageName(key.substring(0, separator))
+                && key.substring(separator).matches("(?:#u[1-9][0-9]{0,8})?(?:#w[1-9][0-9]{0,3})?");
+    }
+
+    public static boolean isValidAppRenderResolution(int width, int height) {
+        return width >= 240 && height >= 200 && width <= DisplayGeometryUtil.MAX_WINDOW_EDGE_PX
+                && height <= DisplayGeometryUtil.MAX_WINDOW_EDGE_PX && (width & 1) == 0 && (height & 1) == 0
+                && (long) width * height <= DisplayGeometryUtil.MAX_SUPERSAMPLED_PIXELS;
+    }
+
+    public int[] getAppRenderResolution(String pkg) {
+        synchronized (lock) {
+            int[] spec = appRenderResolutions.get(pkg);
+            return spec == null ? null : spec.clone();
+        }
+    }
+
+    public boolean hasAppRenderResolution(String pkg) {
+        synchronized (lock) { return appRenderResolutions.containsKey(pkg); }
+    }
+
+    public boolean setAppRenderResolution(String pkg, int width, int height) {
+        if (!PackagePolicy.isValidPackageName(pkg)) return false;
+        boolean reset = width == 0 && height == 0;
+        if (!reset && !isValidAppRenderResolution(width, height)) return false;
+        synchronized (ioLock) {
+            Map<String, int[]> next;
+            synchronized (lock) {
+                int[] previous = appRenderResolutions.get(pkg);
+                if (reset && previous == null) return true;
+                if (!reset && previous != null && previous[0] == width && previous[1] == height) return true;
+                if (!reset && previous == null && appRenderResolutions.size() >= 512) return false;
+                next = new LinkedHashMap<>(appRenderResolutions);
+                if (reset) next.remove(pkg);
+                else next.put(pkg, new int[]{width, height});
+            }
+            if (!profileStore.saveAppRenderResolutions(next)) return false;
+            synchronized (lock) {
+                appRenderResolutions.clear();
+                appRenderResolutions.putAll(next);
+            }
+            return true;
+        }
+    }
+
     public SavedWindowBounds getSavedWindowBounds(String pkg) {
-        if (!PackagePolicy.isValidPackageName(pkg)) return null;
+        if (!isValidWindowBoundsKey(pkg)) return null;
         synchronized (lock) {
             return appWindowBounds.get(pkg);
         }
@@ -587,13 +656,51 @@ public final class DaemonConfig {
 
     public void rememberWindowBounds(String pkg, IntRect frame, int curCanvasW, int curCanvasH,
             String presentation, boolean userAdjusted) {
-        if (!PackagePolicy.isValidPackageName(pkg) || frame == null || frame.isEmpty()) return;
+        if (!isValidWindowBoundsKey(pkg) || frame == null || frame.isEmpty()) return;
         SavedWindowBounds bounds = SavedWindowBounds.fromCanvasRect(frame, curCanvasW, curCanvasH, presentation, userAdjusted);
         if (bounds == null) return;
+        boolean writeNow;
         synchronized (lock) {
-            if (appWindowBounds.size() < 512 || appWindowBounds.containsKey(pkg)) {
-                appWindowBounds.put(pkg, bounds);
+            if (bounds.equals(appWindowBounds.get(pkg))) return;
+            if (appWindowBounds.size() >= 512 && !appWindowBounds.containsKey(pkg)) return;
+            appWindowBounds.put(pkg, bounds);
+            long now = System.nanoTime();
+            writeNow = lastBoundsWriteNs == Long.MIN_VALUE || now - lastBoundsWriteNs >= BOUNDS_MIN_WRITE_NS;
+            long generation = ++boundsWriteGeneration;
+            if (pendingBoundsWrite != null) pendingBoundsWrite.cancel(false);
+            pendingBoundsWrite = null;
+            if (writeNow) {
+                lastBoundsWriteNs = now;
+            } else {
+                if (boundsWriter == null) {
+                    java.util.concurrent.ScheduledThreadPoolExecutor writer = new java.util.concurrent.ScheduledThreadPoolExecutor(1, r -> {
+                        Thread t = new Thread(r, "OpalBoundsWriter"); t.setDaemon(true); return t;
+                    });
+                    writer.setRemoveOnCancelPolicy(true);
+                    boundsWriter = writer;
+                }
+                long remainingMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                        BOUNDS_MIN_WRITE_NS - (now - lastBoundsWriteNs));
+                pendingBoundsWrite = boundsWriter.schedule(() -> {
+                    synchronized (lock) {
+                        if (generation != boundsWriteGeneration) return;
+                        pendingBoundsWrite = null;
+                        lastBoundsWriteNs = System.nanoTime();
+                    }
+                    // WindowProfileStore serializes I/O and reads the current map, never a stale snapshot.
+                    profileStore.saveAppWindowBounds(appWindowBounds);
+                }, Math.max(BOUNDS_DEBOUNCE_MS, remainingMs), java.util.concurrent.TimeUnit.MILLISECONDS);
             }
+        }
+        if (writeNow) profileStore.saveAppWindowBounds(appWindowBounds);
+    }
+
+    public void flushPendingWindowBounds() {
+        synchronized (lock) {
+            ++boundsWriteGeneration;
+            if (pendingBoundsWrite != null) pendingBoundsWrite.cancel(false);
+            pendingBoundsWrite = null;
+            lastBoundsWriteNs = System.nanoTime();
         }
         profileStore.saveAppWindowBounds(appWindowBounds);
     }
@@ -603,13 +710,13 @@ public final class DaemonConfig {
         if (nextMap == null || nextMap.isEmpty()) return;
         synchronized (lock) {
             for (Map.Entry<String, SavedWindowBounds> e : nextMap.entrySet()) {
-                if (PackagePolicy.isValidPackageName(e.getKey()) && e.getValue() != null
+                if (isValidWindowBoundsKey(e.getKey()) && e.getValue() != null
                         && (appWindowBounds.size() < 512 || appWindowBounds.containsKey(e.getKey()))) {
                     appWindowBounds.put(e.getKey(), e.getValue());
                 }
             }
         }
-        profileStore.saveAppWindowBounds(appWindowBounds);
+        flushPendingWindowBounds();
     }
 
     public void replaceAllWindowBounds(Map<String, SavedWindowBounds> nextMap) {
@@ -618,13 +725,13 @@ public final class DaemonConfig {
             if (nextMap != null) {
                 for (Map.Entry<String, SavedWindowBounds> e : nextMap.entrySet()) {
                     if (appWindowBounds.size() >= 512) break;
-                    if (PackagePolicy.isValidPackageName(e.getKey()) && e.getValue() != null) {
+                    if (isValidWindowBoundsKey(e.getKey()) && e.getValue() != null) {
                         appWindowBounds.put(e.getKey(), e.getValue());
                     }
                 }
             }
         }
-        profileStore.saveAppWindowBounds(appWindowBounds);
+        flushPendingWindowBounds();
     }
 
     public Map<String, SavedWindowBounds> getAllSavedWindowBoundsSnapshot() {

@@ -1288,4 +1288,11 @@
     <string name="display_recover_external">Recover connected monitor</string>
     <string name="display_recover_external_ok">External display recovery requested</string>
     <string name="display_recover_external_none">No recoverable external display found</string>
+    <string name="app_render_resolution">Independent render resolution</string>
+    <string name="app_render_resolution_hint">Fixed even pixel dimensions, up to 3.8 million pixels. The window fits the image without stretching. Reset follows the window size.</string>
+    <string name="app_render_resolution_failed">Unable to apply render resolution</string>
+    <string name="app_performance_hud">Performance HUD</string>
+    <string name="app_performance_hud_hint">Show presented window FPS and device telemetry only while this app is focused.</string>
+    <string name="app_hud_presented_fps">Presented FPS</string>
+    <string name="app_hud_device_metrics">Device-wide metrics</string>
 </resources>

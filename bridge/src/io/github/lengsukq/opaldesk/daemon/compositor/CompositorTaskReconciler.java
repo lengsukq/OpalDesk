@@ -126,11 +126,11 @@ final class CompositorTaskReconciler {
         boolean independent;
         String pkg;
         String uniqueId;
-        long resizeAt, launchAt, activeAt;
+        long resizeAt, launchAt, activeAt, surfaceGeneration;
         WindowSession original;
         synchronized (lock) {
             WindowSession ws = sessionsById.get(windowId);
-            if (ws == null || !ws.isLive() || ws.displayId <= 0) return false;
+            if (ws == null || !ws.isLive() || ws.displayId <= 0 || ws.helperReattachDeadlineMs > System.currentTimeMillis()) return false;
             original = ws;
             displayId = ws.displayId;
             taskId = ws.taskId;
@@ -141,8 +141,11 @@ final class CompositorTaskReconciler {
             resizeAt = ws.lastResizeAtMs;
             launchAt = ws.lastLaunchAtMs;
             activeAt = ws.lastActiveAtMs;
+            surfaceGeneration = ws.surfaceGeneration;
         }
         java.util.function.Predicate<WindowSession> sameTarget = ws -> ws == original && ws.isLive()
+                && !ws.isHelperRecoveryProtected(System.currentTimeMillis())
+                && ws.surfaceGeneration == surfaceGeneration
                 && ws.displayId == displayId && java.util.Objects.equals(ws.vdUniqueId, uniqueId)
                 && ws.taskId == taskId && ws.lastLaunchAtMs == launchAt;
         int visibleTid = independent ? runtimeBridge.findOwnedVisibleTask(displayId, pkg, userId, taskId)
@@ -202,10 +205,24 @@ final class CompositorTaskReconciler {
         Map<Integer, WindowSession> observedSessions = new LinkedHashMap<>();
         Map<Integer, String> observedUniqueIds = new LinkedHashMap<>();
         Map<Integer, Long> observedLaunchTimes = new LinkedHashMap<>();
+        Map<Integer, Long> observedGenerations = new LinkedHashMap<>();
+        Map<Integer, Long> observedActiveTimes = new LinkedHashMap<>();
+        Map<Integer, Long> observedResizeTimes = new LinkedHashMap<>();
+        Map<Integer, Integer> observedTasks = new LinkedHashMap<>();
+        Map<Integer, Integer> observedDisplays = new LinkedHashMap<>();
 
         synchronized (lock) {
             if (sessionsById.isEmpty()) return;
             for (WindowSession ws : sessionsById.values()) {
+                if (ws.isHelperRecoveryProtected(now)) continue;
+                observedSessions.put(ws.windowId, ws);
+                observedUniqueIds.put(ws.windowId, ws.vdUniqueId);
+                observedLaunchTimes.put(ws.windowId, ws.lastLaunchAtMs);
+                observedGenerations.put(ws.windowId, ws.surfaceGeneration);
+                observedActiveTimes.put(ws.windowId, ws.lastActiveAtMs);
+                observedResizeTimes.put(ws.windowId, ws.lastResizeAtMs);
+                observedTasks.put(ws.windowId, ws.taskId);
+                observedDisplays.put(ws.windowId, ws.displayId);
                 if (ws.isLive() && ws.displayId > 0) {
                     checkWindowIds.add(ws.windowId);
                     checkDisplayIds.add(ws.displayId);
@@ -213,9 +230,6 @@ final class CompositorTaskReconciler {
                     checkPkgs.add(ws.pkg);
                     checkUserIds.add(ws.userId);
                     independentChecks.add(ws.independentTask);
-                    observedSessions.put(ws.windowId, ws);
-                    observedUniqueIds.put(ws.windowId, ws.vdUniqueId);
-                    observedLaunchTimes.put(ws.windowId, ws.lastLaunchAtMs);
                 }
             }
         }
@@ -251,12 +265,23 @@ final class CompositorTaskReconciler {
             }
         }
 
+        java.util.function.Predicate<WindowSession> stillObserved = ws -> ws != null
+                && ws == observedSessions.get(ws.windowId)
+                && !ws.isHelperRecoveryProtected(System.currentTimeMillis())
+                && java.util.Objects.equals(ws.surfaceGeneration, observedGenerations.get(ws.windowId))
+                && java.util.Objects.equals(ws.taskId, observedTasks.get(ws.windowId))
+                && java.util.Objects.equals(ws.displayId, observedDisplays.get(ws.windowId))
+                && java.util.Objects.equals(ws.vdUniqueId, observedUniqueIds.get(ws.windowId))
+                && java.util.Objects.equals(ws.lastLaunchAtMs, observedLaunchTimes.get(ws.windowId))
+                && java.util.Objects.equals(ws.lastResizeAtMs, observedResizeTimes.get(ws.windowId))
+                && java.util.Objects.equals(ws.lastActiveAtMs, observedActiveTimes.get(ws.windowId));
         List<Integer> toMinimize = new ArrayList<>();
         List<Integer> toClose = new ArrayList<>();
         List<Integer> toDetachMovedToHost = new ArrayList<>();
         synchronized (lock) {
             boolean dirty = false;
             for (WindowSession ws : sessionsById.values()) {
+                if (!stillObserved.test(ws) || ws.isHelperRecoveryProtected(now)) continue;
                 Integer liveTid = discoveredVisibleTasks.get(ws.windowId);
                 if (liveTid != null && liveTid > 0 && checkedDisplays.get(ws.windowId) == ws.displayId
                         && !claimedBySiblingLocked(ws.windowId, liveTid)) {
@@ -311,7 +336,7 @@ final class CompositorTaskReconciler {
             }
             List<WindowSession> idleMinimizedToRelease = new ArrayList<>();
             for (WindowSession ws : sessionsById.values()) {
-                if (ws.isMinimized() && !ws.stageParked
+                if (ws.helperReattachDeadlineMs <= now && ws.isMinimized() && !ws.stageParked
                         && ws.displayId > 0
                         && ws.minimizedAtMs > 0L
                         && (now - ws.minimizedAtMs) >= MINIMIZED_VD_IDLE_RELEASE_MS) {
@@ -347,22 +372,22 @@ final class CompositorTaskReconciler {
         }
 
         for (int wid : toMinimize) {
-            dispatcher.performAction(wid, BridgeProtocol.WIN_ACTION_MINIMIZE, true);
+            dispatcher.performGuardedAction(wid, BridgeProtocol.WIN_ACTION_MINIMIZE, true,
+                    ws -> stillObserved.test(ws) && !inResizeGrace(ws, now));
         }
         for (int wid : toDetachMovedToHost) {
             int expectedDisplay = checkedDisplays.get(wid);
             int expectedTask = checkedTasks.get(wid);
-            if (TaskLaunchPolicy.isTaskMovedToHostDisplay(runtimeBridge.inspectTaskDisplayId(expectedTask), expectedDisplay)) {
-                dispatcher.detachMovedToHostWindow(wid, ws -> ws == observedSessions.get(wid)
-                        && ws.isLive() && ws.displayId == expectedDisplay && ws.taskId == expectedTask
-                        && java.util.Objects.equals(ws.vdUniqueId, observedUniqueIds.get(wid))
-                        && java.util.Objects.equals(ws.lastLaunchAtMs, observedLaunchTimes.get(wid))
-                        && runtimeBridge.taskIdentityMatches(expectedTask, ws.pkg, ws.userId)
-                        && !inResizeGrace(ws, System.currentTimeMillis()));
+            WindowSession observed = observedSessions.get(wid);
+            if (observed != null && runtimeBridge.taskIdentityMatches(expectedTask, observed.pkg, observed.userId)
+                    && TaskLaunchPolicy.isTaskMovedToHostDisplay(runtimeBridge.inspectTaskDisplayId(expectedTask), expectedDisplay)) {
+                dispatcher.detachMovedToHostWindow(wid, ws -> stillObserved.test(ws)
+                        && ws.isLive() && !inResizeGrace(ws, now));
             }
         }
         for (int wid : toClose) {
-            dispatcher.performAction(wid, BridgeProtocol.WIN_ACTION_CLOSE, false);
+            dispatcher.performGuardedAction(wid, BridgeProtocol.WIN_ACTION_CLOSE, false,
+                    ws -> stillObserved.test(ws) && !inResizeGrace(ws, now));
         }
     }
 }

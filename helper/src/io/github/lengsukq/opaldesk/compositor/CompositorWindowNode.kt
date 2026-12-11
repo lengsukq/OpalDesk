@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -609,19 +610,23 @@ fun CompositorWindowFrameNode(
             )
             }
 
-            // Live VirtualDisplay TextureView Surface Host
-            WindowSurfaceHost(
-                window = window,
-                headerHeightPx = headerHeightPx,
-                onTouchFocusRequested = {
-                    BridgeClient.sendWindowActionAsync(window.windowId, BridgeProtocol.WinAction.FOCUS)
-                },
-                occludedByFullscreen = occludedByFullscreen,
-                resizeCommitToken = resizeCommitToken,
-                resizeCommitShrink = resizeCommitShrink,
-                topCropPreviewDp = topCropPreviewDp,
-                modifier = Modifier.weight(1f),
-            )
+            // One mounted surface; fixed render resolutions fit inside the window without stretching.
+            Box(Modifier.weight(1f).fillMaxWidth().background(OpalPalette.WindowCanvasBg),
+                contentAlignment = Alignment.Center) {
+                val aspect = window.contentWidth.coerceAtLeast(1).toFloat() / window.contentHeight.coerceAtLeast(1)
+                WindowSurfaceHost(
+                    window = window,
+                    headerHeightPx = headerHeightPx,
+                    onTouchFocusRequested = {
+                        BridgeClient.sendWindowActionAsync(window.windowId, BridgeProtocol.WinAction.FOCUS)
+                    },
+                    occludedByFullscreen = occludedByFullscreen,
+                    resizeCommitToken = resizeCommitToken,
+                    resizeCommitShrink = resizeCommitShrink,
+                    topCropPreviewDp = topCropPreviewDp,
+                    modifier = if (window.renderResolutionPinned) Modifier.aspectRatio(aspect) else Modifier.fillMaxSize(),
+                )
+            }
         }
 
         // 8-Way Live GPU Resize Handles (pure GPU frame preview during drag; single atomic VirtualDisplay resize on commit)

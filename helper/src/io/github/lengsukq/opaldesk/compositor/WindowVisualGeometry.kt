@@ -62,10 +62,17 @@ internal class WindowVisualGeometryRegistry {
         it.width >= 220 && it.height >= 220
     } ?: window.frame
 
-    fun isOccluded(target: CompositorWindow, localX: Float, localY: Float, visible: List<CompositorWindow>): Boolean {
-        val node = coordinates(target.windowId)
-        val point = node?.localToRoot(Offset(localX, localY))
+    fun isOccluded(target: CompositorWindow, localX: Float, localY: Float, visible: List<CompositorWindow>,
+        contentHeaderPx: Int? = null): Boolean {
+        val contentNode = if (contentHeaderPx != null && target.renderResolutionPinned)
+            contentNodes[target.windowId]?.takeIf { it.isAttached } else null
+        // During a letterbox layout transition the surface origin is unknown. Fail closed
+        // rather than forward a native event to an incorrect underlying window.
+        if (contentHeaderPx != null && target.renderResolutionPinned && contentNode == null) return true
+        val node = contentNode ?: coordinates(target.windowId)
+        val point = node?.localToRoot(Offset(localX, localY - if (contentNode != null) (contentHeaderPx ?: 0) else 0))
         if (point == null || !point.x.isFinite() || !point.y.isFinite()) {
+            if (contentHeaderPx != null && target.renderResolutionPinned) return true
             return CompositorGeometry.isPointOccludedByHigherWindow(target, target.frame.left + localX, target.frame.top + localY, visible)
         }
         val pinned = OpalWindowPinStore.currentIds()
@@ -88,5 +95,6 @@ private fun WindowRect.toVisualRect() = Rect(left.toFloat(), top.toFloat(), righ
 /** Callers supply window-local coordinates, not daemon-space coordinates. */
 internal fun WindowVisualGeometryRegistry?.isWindowPointOccluded(
     target: CompositorWindow, localX: Float, localY: Float, visibleWindows: List<CompositorWindow>,
-): Boolean = this?.isOccluded(target, localX, localY, visibleWindows)
+    contentHeaderPx: Int? = null,
+): Boolean = this?.isOccluded(target, localX, localY, visibleWindows, contentHeaderPx)
     ?: CompositorGeometry.isPointOccludedByHigherWindow(target, target.frame.left + localX, target.frame.top + localY, visibleWindows)

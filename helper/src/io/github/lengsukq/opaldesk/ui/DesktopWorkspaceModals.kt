@@ -349,6 +349,14 @@ fun PerAppDpiEditorModal(
                             fontSize = 11.sp, color = OpalPalette.TextSecondary)
                     }
                 }
+                PerAppRenderResolutionEditor(pkg, isOpen)
+                val monitoredApps by io.github.lengsukq.opaldesk.prefs.PerformanceHudPrefs.enabledApps.collectAsState()
+                OpalSwitchRow(
+                    title = stringResource(R.string.app_performance_hud),
+                    subtitle = stringResource(R.string.app_performance_hud_hint),
+                    checked = pkg in monitoredApps,
+                    onCheckedChange = { io.github.lengsukq.opaldesk.prefs.PerformanceHudPrefs.setEnabled(ctx, pkg, it) },
+                )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OpalButton(label = stringResource(R.string.app_display_editor_reset), enabled = isOpen,
                         compact = true, filled = false, onClick = { onChange(0) }, modifier = Modifier.weight(1f))

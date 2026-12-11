@@ -303,7 +303,8 @@ public final class OpalDeskDaemon implements Runnable {
             } catch (RuntimeException ignored) {
             }
             betaPeripheralRouter.shutdown();
-            compositor.detachAllClientSurfaces();
+            // Remote session ownership still follows its existing disconnect path.
+            compositor.detachAfterHelperDeath();
             mouseRouter.releaseToLocal();
             inputRouter.releaseAllDisplays();
             imeManager.setClientDexSessionActive(false);
@@ -733,6 +734,10 @@ public final class OpalDeskDaemon implements Runnable {
         }
         try {
             compositor.closeAllWindows(false);
+        } catch (RuntimeException ignored) {
+        }
+        try {
+            config.flushPendingWindowBounds();
         } catch (RuntimeException ignored) {
         }
         try {

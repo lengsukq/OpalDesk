@@ -20,6 +20,18 @@ public final class WindowSession {
     public long widgetActionUntilMs = 0L;
     public boolean widgetActionOnly = false;
     public boolean independentTask = false;
+    public int geometryInstanceSlot = 0;
+    public String geometryMemoryKey() {
+        String key = UserProfileAppPolicy.formatAppKey(pkg, userId);
+        return geometryInstanceSlot == 0 ? key : key + "#w" + geometryInstanceSlot;
+    }
+    /** Bounded grace after unexpected Helper process death, not an explicit desktop exit. */
+    public long helperReattachDeadlineMs;
+    /** Invalidates task observations across surface ownership transitions, even within one clock tick. */
+    public long surfaceGeneration;
+    public boolean isHelperRecoveryProtected(long nowMs) {
+        return displayId > 0 && helperReattachDeadlineMs > nowMs;
+    }
 
     public String title;
     public String state;          // LIVE | HIBERNATED | MINIMIZED
@@ -39,6 +51,7 @@ public final class WindowSession {
     public String orientationActivityKey = "";
     public int orientationRequest = Integer.MIN_VALUE;
 
+    public boolean renderResolutionPinned;
     public int contentWidth;      // VirtualDisplay internal pixel width
     public int contentHeight;     // VirtualDisplay internal pixel height
     public int contentDpi;        // VirtualDisplay internal densityDpi
@@ -153,6 +166,9 @@ public final class WindowSession {
                 .put("top", frame.top)
                 .put("right", frame.right)
                 .put("bottom", frame.bottom)
+                .put("geometryInstanceSlot", geometryInstanceSlot)
+                .put("independentTask", independentTask)
+                .put("renderResolutionPinned", renderResolutionPinned)
                 .put("contentW", contentWidth)
                 .put("contentH", contentHeight)
                 .put("contentDpi", contentDpi)
