@@ -466,12 +466,21 @@ internal fun BoxScope.WorkspaceWindowLayer(
     // Dock is a higher sibling and may cover its Save/Done controls even with insets.
     // Suppress only the Dock surface during editing; keep the saved settings and
     // layout reservations unchanged so finishing an edit never reflows the grid.
+    val dockOrderMemo = remember(ctx) { DockEntryOrderMemo(io.github.lengsukq.opaldesk.prefs.DockEntryOrderStore.load(ctx)) }
+    val dockSceneReady = status.connected && scene.seq > 0L
+    val dockWindows = remember(scene.windows, dockSceneReady) {
+        if (dockSceneReady) dockOrderMemo.stabilize(scene.windows) else scene.windows
+    }
+    val dockSequence = dockOrderMemo.sequence
+    LaunchedEffect(dockSequence, dockSceneReady) {
+        if (dockSceneReady) io.github.lengsukq.opaldesk.prefs.DockEntryOrderStore.save(ctx, dockSequence)
+    }
     val editingDesktopWidgets = ui.workMode == WorkspaceMode.DESKTOP && ui.isWidgetEditMode
     if (fullscreenWin == null && dockVisible && !editingDesktopWidgets) {
         DesktopDockOrbHost(
             allApps = ui.allApps,
             dockPinnedPkgs = dockPinnedPkgs,
-            windows = scene.windows,
+            windows = dockWindows,
             canvasW = canvasW,
             canvasH = canvasH,
             showAppDrawer = ui.showAppDrawer,
