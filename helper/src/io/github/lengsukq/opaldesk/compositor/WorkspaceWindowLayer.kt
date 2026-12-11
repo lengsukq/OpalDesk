@@ -80,6 +80,7 @@ import kotlin.math.roundToInt
 @Composable
 internal fun BoxScope.WorkspaceWindowLayer(
     ui: WorkspaceUiState,
+    directInputAllowed: Boolean,
     trayInfo: SystemTrayInfo,
     spotlightController: OpalSpotlightController,
     canvasW: Int,
@@ -192,6 +193,22 @@ internal fun BoxScope.WorkspaceWindowLayer(
     }
     val visualGeometry = remember { WindowVisualGeometryRegistry() }
     Box(Modifier.fillMaxSize().onGloballyPositioned { visualGeometry.canvasOrigin = it.positionInRoot() })
+    val directWindow = scene.visibleWindows.singleOrNull { it.focused }?.takeIf {
+        it.isLive && it.focused && it.taskVerified && !it.isMinimized
+    }
+    val extSession by ExternalTrackpadBridge.sessionFlow.collectAsState()
+    // Dynamic Dock/orb hit regions are not yet published. Keep those desktops on the original path.
+    val staticChrome = !dockVisible || (!dockCustom.orbMode && !stagePrefs.dockAutoHide(ui.stageRequested, dockCustom.autoHide))
+    val safeBounds = if (directWindow?.isFullscreen == true) io.github.lengsukq.opaldesk.protocol.WindowRect(0, 0, canvasW, canvasH)
+        else if (ui.stageRequested) stageWorkArea ?: io.github.lengsukq.opaldesk.protocol.WindowRect(0, 0, 0, 0)
+        else with(density) { io.github.lengsukq.opaldesk.protocol.WindowRect(
+            dockEdgeInsets.left.dp.roundToPx(), effectiveTopWorkInsetDp.dp.roundToPx(),
+            canvasW - dockEdgeInsets.right.dp.roundToPx(), canvasH - dockEdgeInsets.bottom.dp.roundToPx()) }
+    PublishRemoteInputHitMap(LocalDesktopRenderGrant.current, directWindow, extSession.widthPx, extSession.heightPx,
+        visualGeometry, safeBounds, scene.visibleWindows.filter { it.windowId != directWindow?.windowId }, pinnedWindowIds,
+        directInputAllowed && (directWindow?.isFullscreen == true || staticChrome) &&
+            (!ui.stageRequested || directWindow?.isFullscreen == true || (!stageOverlayRail && stageWorkArea != null)) &&
+            canvasW == extSession.widthPx && canvasH == extSession.heightPx)
     val exitMotionStore = remember(visualGeometry) { WindowExitMotionStore(visualGeometry) }
     androidx.compose.runtime.DisposableEffect(exitMotionStore) {
         WindowExitMotionRegistry.register(exitMotionStore)

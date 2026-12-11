@@ -21,6 +21,20 @@ object LiveWindowPreviewRegistry {
         override fun sizeOf(key: Int, value: Bitmap): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
     }
 
+    /** Read on the renderer thread. A logical fullscreen frame alone is not a hit-test grant. */
+    internal fun isExactInputSurface(windowId: Int, displayId: Int, bounds: io.github.lengsukq.opaldesk.protocol.WindowRect): Boolean {
+        val view = liveViews[windowId]?.get() ?: return false
+        val width = bounds.width; val height = bounds.height
+        if (!hasRenderedSurface(windowId) || !view.isAttachedToWindow || !view.isShown ||
+            view.display?.displayId != displayId || view.width != width || view.height != height ||
+            !view.matrix.isIdentity || !view.getTransform(android.graphics.Matrix()).isIdentity) return false
+        val location = IntArray(2)
+        view.getLocationOnScreen(location)
+        val visible = android.graphics.Rect()
+        return location[0] == bounds.left && location[1] == bounds.top && view.getGlobalVisibleRect(visible) &&
+            visible.width() == width && visible.height() == height
+    }
+
     fun register(windowId: Int, view: TextureView) {
         liveViews[windowId] = WeakReference(view)
     }

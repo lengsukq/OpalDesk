@@ -29,6 +29,14 @@ public final class DesktopOwnership {
         RemoteLease(boolean desktop) { this.desktop = desktop; }
     }
 
+    /** Same renderer lease that authorizes surfaces; never reuse a stale display ID. */
+    public synchronized boolean beginDirectRemoteInput(int displayId, long token) {
+        if (token == 0 || token != helperGeneration || helper == null || !remoteRenderer || !rendererReady
+                || draining || processCleanup || rendererDisplayId != displayId || expectedRemoteDisplay != displayId) return false;
+        operations++;
+        return true;
+    }
+
     public synchronized boolean mayLaunchPhysical() {
         expirePhysicalLaunch();
         return !processCleanup && physicalLaunch == 0 && operations == 0 && helper == null && remote.isEmpty() && moonlight == 0;

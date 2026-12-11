@@ -26,6 +26,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import io.github.lengsukq.opaldesk.BridgeClient
@@ -160,6 +161,7 @@ fun WindowSurfaceHost(
         modifier = modifier
             .fillMaxSize()
             .clipToBounds()
+            .onGloballyPositioned { visualGeometry?.updateContent(window.windowId, it) }
             .background(OpalPalette.WindowCanvasBg)
             .windowSurfaceHoverAndScrollInput(
                 windowId = window.windowId,

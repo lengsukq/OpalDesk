@@ -103,6 +103,11 @@ final class OpalCastInputAdapter {
 
     private void cancelProtocolMouseLocked(OpalCastCompositorBridge.ActiveRemoteSession s) {
         if (s.mouseOwner == 0) return;
+        if (s.directMouseHit != null) {
+            inputRouter.cancelDirectRemotePrimary(s.directMouseHit, s.mouseDownTimeMs);
+            clearMouseState(s);
+            return;
+        }
         long now = SystemClock.uptimeMillis();
         MotionEvent.PointerProperties prop = new MotionEvent.PointerProperties();
         prop.id = 0;
@@ -129,8 +134,7 @@ final class OpalCastInputAdapter {
     private void injectHeldKey(OpalCastCompositorBridge.HeldKeyTarget held, int action, int metaState, int repeatCount) {
         if (held.windowId > 0 && compositor != null) {
             WindowSession original = compositor.getWindowSnapshot(held.windowId);
-            if (original == null || !original.isLive() || original.displayId != held.displayId
-                    || !held.uniqueId.equals(original.vdUniqueId == null ? "" : original.vdUniqueId)) return;
+            if (!held.matchesWindow(original)) return;
         }
         inputRouter.injectHeldKeyToDisplay(held.displayId, held.uniqueId, held.width, held.height,
                 action, held.keyCode, metaState, repeatCount);
@@ -384,6 +388,8 @@ final class OpalCastInputAdapter {
 
     private static void clearMouseState(OpalCastCompositorBridge.ActiveRemoteSession s) {
         s.mouseOwner = 0;
+        s.directMouseHit = null;
+        s.directMouseCancelled = false;
         s.airMouseOwnerToken = 0L;
         s.mouseButtons = 0;
         s.mouseDownTimeMs = 0L;
@@ -404,8 +410,8 @@ final class OpalCastInputAdapter {
         if (s.mouseOwner == 1 && !PointerState.matchesMouseTarget(s, geometry)) {
             // A resize/session handoff invalidates the coordinate space. Cancel only
             // the original identity (never inject into a reused display ID).
-            if (s.mouseTargetDisplayId == geometry.displayId
-                    && java.util.Objects.equals(s.mouseTargetUniqueId, geometry.uniqueId)) {
+            if (s.directMouseHit != null || (s.mouseTargetDisplayId == geometry.displayId
+                    && java.util.Objects.equals(s.mouseTargetUniqueId, geometry.uniqueId))) {
                 cancelProtocolMouseLocked(s);
             } else {
                 clearMouseState(s);
@@ -418,12 +424,15 @@ final class OpalCastInputAdapter {
                 && (msg.action == OpalCastProtocol.MOUSE_BUTTON_DOWN
                 || msg.action == OpalCastProtocol.MOUSE_BUTTON_UP)) {
             boolean isDown = (msg.action == OpalCastProtocol.MOUSE_BUTTON_DOWN);
-            int buttonMask = (msg.actionButton != 0)
-                    ? msg.actionButton
-                    : (isDown ? msg.buttons & ~s.mouseButtons : s.mouseButtons & ~msg.buttons);
+            int buttonMask = msg.actionButton;
+            if (Integer.bitCount(buttonMask) != 1) return;
             InputBindingEngine.MatchResult match =
                     inputBindingEngine.onMouseButtonEvent(s.bindingHeldState, isDown, buttonMask, s.lastKeyMetaState);
             if (match.consumed) {
+                if (s.directMouseHit != null) {
+                    inputRouter.cancelDirectRemotePrimary(s.directMouseHit, s.mouseDownTimeMs);
+                    clearMouseState(s);
+                }
                 if (match.actionId != null) {
                     executeInputBindingAction(match.actionId, s);
                 }
@@ -480,32 +489,53 @@ final class OpalCastInputAdapter {
         // Preserve its initial primary contact through chords, without synthesizing another tap or Back.
         int routedButtons = PointerState.routedMouseButtons(androidAction, buttons, inputRouter.isUsingUhid());
         MotionEvent ev = MotionEvent.obtain(downTime, now, androidAction, 1, props, coords,
-                0, routedButtons, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0);
+                s.lastKeyMetaState, routedButtons, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0);
         boolean accepted;
         try {
+            if (s.directMouseHit != null) {
+                if (!s.directMouseCancelled && !Boolean.TRUE.equals(inputRouter.dispatchDirectRemoteMouse(
+                        s.directMouseHit, ev, s.mouseButtons, true))) {
+                    inputRouter.cancelDirectRemotePrimary(s.directMouseHit, s.mouseDownTimeMs);
+                    s.directMouseCancelled = true;
+                }
+                s.mouseButtons = buttons;
+                if (buttons == 0) clearMouseState(s);
+                return;
+            }
+            if (!s.standalone && !s.isMirror() && s.mouseOwner == 0 && s.activeTouchPointers.isEmpty()
+                    && androidAction == MotionEvent.ACTION_DOWN && Integer.bitCount(buttons) == 1
+                    && (buttons & (MotionEvent.BUTTON_PRIMARY | MotionEvent.BUTTON_SECONDARY | MotionEvent.BUTTON_TERTIARY)) != 0
+                    && !localHostTextFieldFocusedSupplier.getAsBoolean()) {
+                var hit = inputRouter.resolveDirectRemotePrimary(targetDisplayId, targetW, targetH, x, y);
+                if (hit != null) {
+                    Boolean result = inputRouter.dispatchDirectRemoteMouse(hit, ev, 0, true);
+                    if (result != null) {
+                        s.directMouseHit = hit;
+                        s.mouseOwner = 1; s.mouseDownTimeMs = downTime; s.mouseButtons = buttons;
+                        s.mouseTargetDisplayId = targetDisplayId; s.mouseTargetUniqueId = targetUid;
+                        s.mouseTargetWidth = targetW; s.mouseTargetHeight = targetH;
+                        s.directMouseCancelled = !result;
+                        if (s.directMouseCancelled) inputRouter.cancelDirectRemotePrimary(hit, downTime);
+                        return;
+                    }
+                }
+            }
             if (edge != null && !inputRouter.isUsingUhid()) {
                 if (edge.motionAction == MotionEvent.ACTION_DOWN) {
                     inputRouter.injectNativeMouseSupplement(ev, targetDisplayId, targetUid, targetW, targetH,
                             MotionEvent.ACTION_HOVER_MOVE, 0, 0);
                 } else {
                     // Chord edges precede their MOVE; the final RELEASE precedes UP.
-                    // Legacy release-all emits one edge per held button, never a multi-bit actionButton.
-                    int remaining = s.mouseButtons;
-                    for (int changed : edge.nativeButtons()) {
-                        remaining = buttonDown ? remaining | changed : remaining & ~changed;
-                        nativeEdgeAccepted |= inputRouter.injectNativeMouseSupplement(ev, targetDisplayId, targetUid,
-                                targetW, targetH, buttonDown ? MotionEvent.ACTION_BUTTON_PRESS
-                                        : MotionEvent.ACTION_BUTTON_RELEASE, changed, remaining);
-                    }
+                    nativeEdgeAccepted = inputRouter.injectNativeMouseSupplement(ev, targetDisplayId, targetUid,
+                            targetW, targetH, buttonDown ? MotionEvent.ACTION_BUTTON_PRESS
+                                    : MotionEvent.ACTION_BUTTON_RELEASE, edge.changed, buttons);
                 }
             }
             accepted = inputRouter.injectRawEventToDisplay(ev, targetDisplayId, targetUid, targetW, targetH);
             if (accepted && edge != null && !inputRouter.isUsingUhid()) {
                 if (edge.motionAction == MotionEvent.ACTION_DOWN) {
-                    for (int changed : edge.nativeButtons()) {
-                        nativeEdgeAccepted |= inputRouter.injectNativeMouseSupplement(ev, targetDisplayId, targetUid,
-                                targetW, targetH, MotionEvent.ACTION_BUTTON_PRESS, changed, buttons);
-                    }
+                    nativeEdgeAccepted = inputRouter.injectNativeMouseSupplement(ev, targetDisplayId, targetUid,
+                            targetW, targetH, MotionEvent.ACTION_BUTTON_PRESS, edge.changed, buttons);
                 } else if (edge.motionAction == MotionEvent.ACTION_UP) {
                     inputRouter.injectNativeMouseSupplement(ev, targetDisplayId, targetUid, targetW, targetH,
                             MotionEvent.ACTION_HOVER_MOVE, 0, 0);
@@ -545,6 +575,10 @@ final class OpalCastInputAdapter {
     }
 
     private void handleTouchEventLocked(OpalCastCompositorBridge.ActiveRemoteSession s, OpalCastProtocol.TouchEventMsg msg) {
+        if (s.directMouseHit != null && msg.action == OpalCastProtocol.TOUCH_DOWN) {
+            inputRouter.cancelDirectRemotePrimary(s.directMouseHit, s.mouseDownTimeMs);
+            s.directMouseCancelled = true;
+        }
         // A token-owned phone swipe is a real touchscreen gesture, not a second mouse.
         if (s.mouseOwner == 3 && s.mouseButtons == BridgeProtocol.TRACKPAD_TOUCH_SWIPE) return;
         io.github.lengsukq.opaldesk.input.DisplayGeometrySnapshot geometry = s.readInputGeometry();
@@ -595,7 +629,9 @@ final class OpalCastInputAdapter {
                 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
         boolean accepted;
         try {
-            accepted = inputRouter.injectRawEventToDisplay(ev, targetDisplayId, targetUid, targetW, targetH);
+            Boolean direct = s.directTouch.route(inputRouter, ev, targetDisplayId, targetW, targetH,
+                    !s.standalone && !s.isMirror() && s.mouseOwner == 0 && !localHostTextFieldFocusedSupplier.getAsBoolean());
+            accepted = direct != null ? direct : inputRouter.injectRawEventToDisplay(ev, targetDisplayId, targetUid, targetW, targetH);
         } finally {
             ev.recycle();
         }
@@ -619,22 +655,8 @@ final class OpalCastInputAdapter {
             this.motionAction = motionAction;
         }
         boolean isChord() { return motionAction == MotionEvent.ACTION_MOVE; }
-        int[] nativeButtons() {
-            int[] result = new int[Integer.bitCount(changed)];
-            int remaining = changed;
-            for (int i = 0; i < result.length; i++) {
-                int bit = Integer.lowestOneBit(remaining);
-                result[i] = bit;
-                remaining &= ~bit;
-            }
-            return result;
-        }
         static ButtonEdge of(int held, int reported, int actionButton, boolean down) {
-            if (!down && actionButton == 0 && reported == 0 && held != 0) {
-                return new ButtonEdge(held, 0, MotionEvent.ACTION_UP); // legacy release-all
-            }
-            int changed = actionButton != 0 ? actionButton : down ? reported & ~held : held & ~reported;
-            if (changed == 0 && down && held == 0 && reported == 0) changed = MotionEvent.BUTTON_PRIMARY;
+            int changed = actionButton;
             // Reports describe one edge. Never adopt unrelated or intercepted buttons from the wire mask.
             if (Integer.bitCount(changed) != 1) return null;
             int next = down ? held | changed : held & ~changed;
@@ -792,7 +814,7 @@ final class OpalCastInputAdapter {
             if (focused != null) {
                 OpalCastCompositorBridge.HeldKeyTarget target = new OpalCastCompositorBridge.HeldKeyTarget(
                         msg.androidKeyCode, focused.windowId, focused.displayId, focused.vdUniqueId,
-                        focused.contentWidth, focused.contentHeight);
+                        focused.contentWidth, focused.contentHeight, focused.taskId);
                 boolean accepted = inputRouter.injectWindowKey(
                         focused, action, msg.androidKeyCode, msg.metaState,
                         KeyCharacterMap.VIRTUAL_KEYBOARD, 0, msg.repeatCount);
@@ -804,12 +826,13 @@ final class OpalCastInputAdapter {
         int targetW = geometry.targetWidth;
         int targetH = geometry.targetHeight;
         String targetUid = geometry.uniqueId;
+        inputRouter.invalidateRemoteInputForDisplay(targetDisplayId);
         boolean accepted = inputRouter.injectRawKeyToDisplay(
                 targetDisplayId, targetUid, targetW, targetH,
                 action, msg.androidKeyCode, msg.metaState, msg.repeatCount, false);
         if (accepted) {
             s.rememberHeldKeyTarget(new OpalCastCompositorBridge.HeldKeyTarget(
-                    msg.androidKeyCode, -1, targetDisplayId, targetUid, targetW, targetH));
+                    msg.androidKeyCode, -1, targetDisplayId, targetUid, targetW, targetH, -1));
         }
     }
 
@@ -846,6 +869,10 @@ final class OpalCastInputAdapter {
             mouseUid = s.mouseTargetUniqueId;
             mouseW = s.mouseTargetWidth;
             mouseH = s.mouseTargetHeight;
+            if (s.directMouseHit != null) {
+                inputRouter.cancelDirectRemotePrimary(s.directMouseHit, s.mouseDownTimeMs);
+                heldButtons = 0;
+            }
             clearMouseState(s);
 
         }
@@ -880,6 +907,7 @@ final class OpalCastInputAdapter {
         }
 
         PointerState.cancelOwnedTouch(s, () -> sendOwnedTouchCancel(s), true);
+        s.directTouch.finish(inputRouter);
 
         if (clearGlobalBindings) {
             inputRouter.releaseAllHeldKeys();
@@ -892,6 +920,10 @@ final class OpalCastInputAdapter {
 
     // The enclosing per-session lock pins the contact snapshot until dispatch returns.
     private boolean sendOwnedTouchCancel(OpalCastCompositorBridge.ActiveRemoteSession s) {
+        if (s.directTouch.isDirect()) {
+            s.directTouch.finish(inputRouter);
+            return true;
+        }
         int count = s.activeTouchPointers.size();
         if (count < 1 || count > 10 || s.touchTargetDisplayId < 0) return false;
         MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[count];

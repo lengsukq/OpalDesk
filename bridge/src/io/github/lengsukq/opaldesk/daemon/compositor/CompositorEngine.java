@@ -245,6 +245,30 @@ public final class CompositorEngine {
     public WindowSession getWindowSnapshot(int windowId) { synchronized (lock) { return sessionsById.get(windowId); } }
     public WindowSession getFocusedLiveWindow() { synchronized (lock) { return CompositorSceneSerializer.getFocusedLiveWindow(sessionsById.values()); } }
 
+    /** Direct input is permitted only for the current, attached, confirmed and geometrically unchanged task. */
+    public WindowSession getDirectRemoteWindow(io.github.lengsukq.opaldesk.daemon.input.RemoteInputHitMap hit) {
+        synchronized (lock) {
+            WindowSession ws = sessionsById.get(hit.windowId);
+            if (ws == null || !ws.isLive() || ws.isMinimized() || !ws.focused
+                    || !hit.validGeometry() || !java.util.Objects.equals(ws.presentation, hit.presentation)
+                    || !java.util.Objects.equals(ws.frame, hit.frame)
+                    || !hit.matchesLayer(ws.windowId, ws.zOrder)
+                    || ws.displayId != hit.displayId || ws.taskId != hit.taskId || ws.taskId <= 0
+                    || ws.taskConfirmedDisplayId != ws.displayId || !java.util.Objects.equals(ws.vdUniqueId, hit.uniqueId)
+                    || ws.contentWidth != hit.width || ws.contentHeight != hit.height
+                    || !attachedSurfaces.containsKey(ws.windowId)) return null;
+            int others = 0;
+            for (WindowSession other : sessionsById.values()) {
+                if (other == ws || other.isMinimized()) continue;
+                if (!java.util.Objects.equals(other.frame, hit.blockers.get(other.windowId))
+                        || !hit.matchesLayer(other.windowId, other.zOrder)) return null;
+                others++;
+            }
+            if (others != hit.blockers.size()) return null;
+            return ws;
+        }
+    }
+
     public int openOrFocusWindow(
             String pkg, String activityClass,
             int reqLeft, int reqTop, int reqRight, int reqBottom) {

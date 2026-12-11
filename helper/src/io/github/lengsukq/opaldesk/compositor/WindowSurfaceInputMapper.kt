@@ -449,7 +449,7 @@ internal fun forwardMotionEventToWindow(
     }
 
     // Retain the actual MotionEvent rather than flattening its pointer/axis/history data.
-    // The compatibility path is still selected for synthetic trackpads, older daemons,
+    // Reconstructed events are selected for synthetic trackpads, remote protocol input,
     // explicit touch compatibility and an already-active UHID backend.
     val candidate = motionTransport(ev)
     val transport = if (isNativeGeneric(masked)) candidate

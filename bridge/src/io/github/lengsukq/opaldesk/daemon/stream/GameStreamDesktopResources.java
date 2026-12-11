@@ -27,6 +27,9 @@ public final class GameStreamDesktopResources implements AutoCloseable {
     private final OpalCastStandaloneSessionHandler handler;
     private final PerDisplayInputRouter input;
     private final BooleanSupplier bridgeImeActive;
+    private final io.github.lengsukq.opaldesk.daemon.compositor.CompositorEngine compositor;
+    private final io.github.lengsukq.opaldesk.daemon.input.InputBindingEngine bindings;
+    private final java.util.Map<Integer, OpalCastCompositorBridge.HeldKeyTarget> directKeys = new java.util.HashMap<>();
     private final GameStreamSessionGate gate = new GameStreamSessionGate();
     private final long ownerLease, displayLease, desktopToken;
     private RemoteStreamSink sink;
@@ -34,6 +37,11 @@ public final class GameStreamDesktopResources implements AutoCloseable {
     private int displayId = -1, width, height;
     private String uniqueId = "";
     private boolean closed;
+    private io.github.lengsukq.opaldesk.daemon.input.RemoteInputHitMap directMouseHit;
+    private long directMouseDownTime;
+    private boolean directMouseCancelled;
+    private final io.github.lengsukq.opaldesk.daemon.input.RemoteTouchSequence directTouch =
+            new io.github.lengsukq.opaldesk.daemon.input.RemoteTouchSequence();
     private int currentBitrate;
     private int negotiatedBitrate;
     public static final class Geometry {
@@ -60,7 +68,9 @@ public final class GameStreamDesktopResources implements AutoCloseable {
 
     GameStreamDesktopResources(RemoteStreamServer server, AndroidServices services,
             DaemonConfig config, OpalCastStandaloneSessionHandler handler,
-            PerDisplayInputRouter input, BooleanSupplier bridgeImeActive, long lease, long desktopToken) {
+            PerDisplayInputRouter input, BooleanSupplier bridgeImeActive, long lease, long desktopToken,
+            io.github.lengsukq.opaldesk.daemon.compositor.CompositorEngine compositor,
+            io.github.lengsukq.opaldesk.daemon.input.InputBindingEngine bindings) {
         if (lease <= 0) throw new IllegalArgumentException("Exclusive resource lease required");
         this.server = server;
         this.services = services;
@@ -68,6 +78,8 @@ public final class GameStreamDesktopResources implements AutoCloseable {
         this.handler = handler;
         this.input = input;
         this.bridgeImeActive = bridgeImeActive;
+        this.compositor = compositor;
+        this.bindings = bindings;
         this.ownerLease = lease;
         this.desktopToken = desktopToken;
         gate.setEnabled(true);
@@ -177,8 +189,33 @@ public final class GameStreamDesktopResources implements AutoCloseable {
     }
     public synchronized boolean injectKey(int action, int keyCode, int metaState, boolean held,int repeat) {
         if (!ownsDisplay()) return false;
+        var target = directKeys.get(keyCode);
+        if (target != null) {
+            if (action == android.view.KeyEvent.ACTION_UP) directKeys.remove(keyCode);
+            return releaseOrRepeatDirectKey(target, action, metaState, repeat);
+        }
+        if (!held && repeat == 0 && action == android.view.KeyEvent.ACTION_DOWN && !bridgeImeActive.getAsBoolean()
+                && compositor != null && RemoteKeyPolicy.isDirectTextKey(keyCode, metaState)
+                && (bindings == null || (!bindings.isCaptureMode() && !bindings.hasEnabledKeyBinding()))) {
+            var hit = input.resolveDirectRemoteKey(displayId, width, height);
+            if (hit != null) {
+                Boolean accepted = input.dispatchDirectRemoteKeyDown(hit, keyCode, metaState);
+                if (accepted != null) {
+                    if (accepted) directKeys.put(keyCode, new OpalCastCompositorBridge.HeldKeyTarget(keyCode,
+                            hit.windowId, hit.displayId, hit.uniqueId, hit.width, hit.height, hit.taskId));
+                    return accepted;
+                }
+            }
+        }
+        if (!held && action == android.view.KeyEvent.ACTION_DOWN) input.invalidateRemoteInputForDisplay(displayId);
         return held ? input.injectHeldKeyToDisplay(displayId, uniqueId, width, height, action, keyCode, metaState, repeat)
                 : input.injectRawKeyToDisplay(displayId, uniqueId, width, height, action, keyCode, metaState);
+    }
+
+    private boolean releaseOrRepeatDirectKey(OpalCastCompositorBridge.HeldKeyTarget target, int action, int meta, int repeat) {
+        if (compositor == null || !target.matchesWindow(compositor.getWindowSnapshot(target.windowId))) return false;
+        return input.injectHeldKeyToDisplay(target.displayId, target.uniqueId, target.width, target.height,
+                action, target.keyCode, meta, repeat);
     }
     void setTextCommitter(java.util.function.Supplier<OpalCastCompositorBridge.DirectImeTextCommitter> source) {
         textCommitter=source;
@@ -193,11 +230,71 @@ public final class GameStreamDesktopResources implements AutoCloseable {
         return injectInput(event);
     }
     public synchronized boolean injectInput(android.view.InputEvent event) {
-        return ownsDisplay() && input.injectRawEventToDisplay(event, displayId, uniqueId, width, height);
+        if (!ownsDisplay()) return false;
+        if (event instanceof android.view.MotionEvent) {
+            android.view.MotionEvent motion = (android.view.MotionEvent) event;
+            int action = motion.getActionMasked();
+            if (motion.isFromSource(android.view.InputDevice.SOURCE_MOUSE)) {
+                if (action == android.view.MotionEvent.ACTION_DOWN && directTouch.isDirect()) directTouch.cancel(input);
+                if (directMouseHit != null) {
+                    if (motion.getDownTime() != directMouseDownTime) {
+                        // A late edge from an earlier contact must never end this gesture.
+                        return true;
+                    }
+                    if (!directMouseCancelled) {
+                        if (!Boolean.TRUE.equals(input.dispatchDirectRemoteMouse(directMouseHit, motion, 0, false))) {
+                            input.cancelDirectRemotePrimary(directMouseHit, directMouseDownTime);
+                            directMouseCancelled = true;
+                        }
+                    }
+                    // Moonlight already emits native edges; do not generate them again.
+                    if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) cancelDirectMouse();
+                    return true;
+                }
+                if (!directTouch.isDirect() && action == android.view.MotionEvent.ACTION_DOWN && motion.getPointerCount() == 1
+                        && Integer.bitCount(motion.getButtonState()) == 1
+                        && (motion.getButtonState() & (android.view.MotionEvent.BUTTON_PRIMARY
+                                | android.view.MotionEvent.BUTTON_SECONDARY | android.view.MotionEvent.BUTTON_TERTIARY)) != 0) {
+                    var hit = input.resolveDirectRemotePrimary(displayId, width, height, motion.getX(), motion.getY());
+                    if (hit != null) {
+                        Boolean accepted = input.dispatchDirectRemoteMouse(hit, motion, 0, false);
+                        if (accepted != null) {
+                            directMouseHit = hit;
+                            directMouseDownTime = motion.getDownTime();
+                            directMouseCancelled = !accepted;
+                            return true; // Consume the sequence even when the injection failed; never repeat DOWN.
+                        }
+                    }
+                }
+            } else if (directMouseHit != null && action == android.view.MotionEvent.ACTION_DOWN) {
+                input.cancelDirectRemotePrimary(directMouseHit, directMouseDownTime);
+                directMouseCancelled = true;
+            }
+            if (motion.isFromSource(android.view.InputDevice.SOURCE_TOUCHSCREEN)) {
+                Boolean direct = directTouch.route(input, motion, displayId, width, height, directMouseHit == null);
+                if (direct != null) return direct;
+            }
+        }
+        return input.injectRawEventToDisplay(event, displayId, uniqueId, width, height);
+    }
+
+    private void cancelDirectMouse() {
+        if (directMouseHit != null) input.cancelDirectRemotePrimary(directMouseHit, directMouseDownTime);
+        directMouseHit = null;
+        directMouseDownTime = 0;
+        directMouseCancelled = false;
     }
 
     @Override public synchronized void close() {
         if (closed) return;
+        cancelDirectMouse();
+        directTouch.finish(input);
+        for (var target : directKeys.values()) {
+            try { releaseOrRepeatDirectKey(target, android.view.KeyEvent.ACTION_UP, 0, 0); }
+            catch (RuntimeException ignored) {}
+        }
+        directKeys.clear();
+        input.invalidateRemoteInputForDisplay(displayId);
         // Revoke input before removing tasks and the display; release shared lease last.
         gate.beginDrain(displayLease);
         closed = true;

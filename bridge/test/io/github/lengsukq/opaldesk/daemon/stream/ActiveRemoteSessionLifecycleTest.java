@@ -92,9 +92,9 @@ public class ActiveRemoteSessionLifecycleTest {
     @Test public void heldKeyKeepsOriginalTargetAcrossFocusChangeAndRepeat() {
         OpalCastCompositorBridge.ActiveRemoteSession s = session();
         OpalCastCompositorBridge.HeldKeyTarget first =
-                new OpalCastCompositorBridge.HeldKeyTarget(29, 1, 10, "first", 800, 600);
+                new OpalCastCompositorBridge.HeldKeyTarget(29, 1, 10, "first", 800, 600, 101);
         s.rememberHeldKeyTarget(first);
-        s.rememberHeldKeyTarget(new OpalCastCompositorBridge.HeldKeyTarget(29, 2, 11, "second", 800, 600));
+        s.rememberHeldKeyTarget(new OpalCastCompositorBridge.HeldKeyTarget(29, 2, 11, "second", 800, 600, 102));
         assertSame(first, s.getHeldKeyTarget(29));
         s.forgetHeldKeyTarget(29);
         assertNull(s.getHeldKeyTarget(29));

@@ -217,6 +217,9 @@ internal fun OpalCompositorWorkspace(
             )
         }
         val localOverlayNeedsFocus = ui.localOverlayNeedsFocus(hasPendingPairing = pendingPairing != null) || modalPortal.hasOpenModal
+        val directInputAllowed = status.connected && !status.restartRequired && extSession.isRemoteCastDisplay &&
+            suppressFullscreenExitOverlay && !ui.stage.busy && ui.stage.menuGroupId == null && ui.stage.splitAssist == null &&
+            !localOverlayNeedsFocus && !ui.hasAnyOpenOverlay() && ui.snapPreviewRect == null && !imeActive && !phoneTrackpadVisible
         LaunchedEffect(localOverlayNeedsFocus) {
             onLocalOverlayNeedsFocusChanged(localOverlayNeedsFocus)
         }
@@ -318,6 +321,7 @@ internal fun OpalCompositorWorkspace(
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 WorkspaceCanvasContent(
                     ui = ui,
+                    directInputAllowed = directInputAllowed,
                     trayInfo = trayInfo,
                     spotlightController = spotlightController,
                     isExternalMonitor = isExternalMonitor,
@@ -341,6 +345,7 @@ internal fun OpalCompositorWorkspace(
 @Composable
 private fun BoxWithConstraintsScope.WorkspaceCanvasContent(
     ui: WorkspaceUiState,
+    directInputAllowed: Boolean,
     trayInfo: SystemTrayInfo,
     spotlightController: OpalSpotlightController,
     isExternalMonitor: Boolean,
@@ -527,6 +532,7 @@ private fun BoxWithConstraintsScope.WorkspaceCanvasContent(
     ) {
     WorkspaceWindowLayer(
         ui = ui,
+        directInputAllowed = directInputAllowed,
         trayInfo = trayInfo,
         spotlightController = spotlightController,
         canvasW = canvasW,

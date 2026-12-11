@@ -3,7 +3,7 @@
  * Byte-for-byte compatible with bridge `OpalCastProtocol.java` and macOS `OpalCastFrame.swift`.
  */
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 export const HEADER_SIZE = 18;
 export const MAGIC_BYTES = new Uint8Array([0x4f, 0x50, 0x44, 0x31]); // "OPD1"
 export const MAX_PAYLOAD_LEN = 16 * 1024 * 1024;

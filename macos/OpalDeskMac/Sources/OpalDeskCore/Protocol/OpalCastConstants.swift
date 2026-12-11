@@ -3,7 +3,7 @@ import Foundation
 /// OpalCast v1.3 wire-protocol constants and typed enumerations.
 /// All multi-byte integers on the wire use Big-Endian (network byte order).
 public enum OpalCastProtocol {
-    public static let version: Int = 1
+    public static let version: Int = 2
     public static let magicBytes: [UInt8] = [0x4F, 0x50, 0x44, 0x31] // "OPD1"
     public static let headerSize: Int = 18
     public static let maxPayloadLength: UInt32 = 16 * 1024 * 1024 // 16 MiB

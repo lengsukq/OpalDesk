@@ -44,10 +44,10 @@ public class OpalCastPointerOwnershipTest {
         assertEquals(p | m, OpalCastInputAdapter.PointerState.routedMouseButtons(add.motionAction, add.next, false));
         assertEquals(p, OpalCastInputAdapter.PointerState.routedMouseButtons(remove.motionAction, remove.next, false));
         assertEquals(0, up.next);
-        assertArrayEquals(new int[]{p}, down.nativeButtons());
-        assertArrayEquals(new int[]{m}, add.nativeButtons());
-        assertArrayEquals(new int[]{m}, remove.nativeButtons());
-        assertArrayEquals(new int[]{p}, up.nativeButtons());
+        assertEquals(p, down.changed);
+        assertEquals(m, add.changed);
+        assertEquals(m, remove.changed);
+        assertEquals(p, up.changed);
     }
 
     @Test public void uhidKeepsPrimaryTouchAliveWhileMiddleIsHeldAndDoesNotInventBack() {
@@ -63,16 +63,16 @@ public class OpalCastPointerOwnershipTest {
         assertEquals(MotionEvent.ACTION_UP, edge(right.next, 0, BUTTON_SECONDARY, false).motionAction);
     }
 
-    @Test public void duplicatesLegacyReleaseAndConsumedKeysDoNotLoseOrAdoptButtons() {
+    @Test public void duplicatesMissingEdgesAndConsumedKeysDoNotLoseOrAdoptButtons() {
         int p = BUTTON_PRIMARY, m = BUTTON_TERTIARY;
         assertNull(edge(p, p, p, true));
         assertNull(edge(p, p, m, false));
         assertNull(edge(0, 0, p, false));
-        assertEquals(p, edge(0, 0, 0, true).next);
-        assertEquals(m, edge(p, p | m, 0, true).changed);
-        assertEquals(m, edge(p | m, p, 0, false).changed);
-        assertEquals(MotionEvent.ACTION_UP, edge(p | m, 0, 0, false).motionAction);
-        assertArrayEquals(new int[]{p, m}, edge(p | m, 0, 0, false).nativeButtons());
+        assertNull(edge(0, 0, 0, true));
+        assertNull(edge(p, p | m, 0, true));
+        assertNull(edge(p | m, p, 0, false));
+        assertNull(edge(p | m, 0, 0, false));
+        assertNull(edge(p | m, 0, p | m, false));
         // A separate binding consumed the secondary button; do not claim it via an aggregate report.
         assertEquals(p, edge(0, p | BUTTON_SECONDARY, p, true).next);
         assertEquals(0, edge(p, BUTTON_SECONDARY, p, false).next);

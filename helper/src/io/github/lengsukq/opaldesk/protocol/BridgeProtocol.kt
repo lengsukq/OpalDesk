@@ -9,7 +9,7 @@ import android.util.Log
  * and caller UID / Binder descriptor trust verification.
  */
 object BridgeProtocol {
-    const val PROTOCOL_VERSION = 3
+    const val PROTOCOL_VERSION = 4
     // Only used in token-scoped host trackpad gesture packets; never sent as a mouse button.
     const val TRACKPAD_TOUCH_SWIPE = 0x40000000
     const val BINDER_DESC = "io.github.lengsukq.opaldesk.daemon.IBridgeControl"
@@ -112,6 +112,7 @@ object BridgeProtocol {
         const val CLOSE_USB_REVERSE = 104
         const val USB_REVERSE_STATE = 105
         const val INJECT_NATIVE_WINDOW_KEY = 106
+        const val REMOTE_INPUT_HIT_MAP = 107
         const val GAMESTREAM_COMMAND = 86
         const val OFFICIAL_PLUGIN_STATE = 87
         const val OFFICIAL_PLUGIN_INSTALL = 88

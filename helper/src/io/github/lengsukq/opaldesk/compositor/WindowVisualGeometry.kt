@@ -15,10 +15,31 @@ internal val LocalWindowVisualGeometry = staticCompositionLocalOf<WindowVisualGe
 /** One instance per workspace host. Coordinates are read on demand, including the live GPU layer matrix. */
 internal class WindowVisualGeometryRegistry {
     private val nodes = mutableMapOf<Int, LayoutCoordinates>()
+    private val contentNodes = mutableMapOf<Int, LayoutCoordinates>()
     var canvasOrigin = Offset.Zero
 
     fun update(id: Int, coordinates: LayoutCoordinates) { nodes[id] = coordinates }
-    fun remove(id: Int) { nodes.remove(id) }
+    fun remove(id: Int) { nodes.remove(id); contentNodes.remove(id) }
+    fun updateContent(id: Int, coordinates: LayoutCoordinates) { contentNodes[id] = coordinates }
+
+    /** Use settled renderer geometry, never an estimated header height or animated logical frame. */
+    fun directInputBounds(window: CompositorWindow): WindowRect? {
+        if (!isSettledForDirectInput(window)) return null
+        val node = contentNodes[window.windowId]?.takeIf { it.isAttached } ?: return null
+        val a = node.localToRoot(Offset.Zero)
+        val b = node.localToRoot(Offset(node.size.width.toFloat(), node.size.height.toFloat()))
+        if (!a.x.isFinite() || !a.y.isFinite() || !b.x.isFinite() || !b.y.isFinite() ||
+            kotlin.math.abs(b.x - a.x - node.size.width) > 1f || kotlin.math.abs(b.y - a.y - node.size.height) > 1f) return null
+        return WindowRect(a.x.roundToInt(), a.y.roundToInt(), b.x.roundToInt(), b.y.roundToInt()).takeUnless { it.isEmpty }
+    }
+
+    fun isSettledForDirectInput(window: CompositorWindow): Boolean {
+        if (canvasOrigin != Offset.Zero || WindowCloseMotion.token(window.windowId) != null) return false
+        val outer = bounds(window.windowId) ?: return false
+        val f = window.frame
+        return kotlin.math.abs(outer.left - f.left) <= 1f && kotlin.math.abs(outer.top - f.top) <= 1f &&
+            kotlin.math.abs(outer.right - f.right) <= 1f && kotlin.math.abs(outer.bottom - f.bottom) <= 1f
+    }
 
     private fun coordinates(id: Int) = nodes[id]?.takeIf { it.isAttached }
 

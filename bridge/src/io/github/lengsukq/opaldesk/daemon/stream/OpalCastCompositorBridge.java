@@ -140,14 +140,21 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
         final String uniqueId;
         final int width;
         final int height;
+        final int taskId;
 
-        HeldKeyTarget(int keyCode, int windowId, int displayId, String uniqueId, int width, int height) {
+        HeldKeyTarget(int keyCode, int windowId, int displayId, String uniqueId, int width, int height, int taskId) {
             this.keyCode = keyCode;
             this.windowId = windowId;
             this.displayId = displayId;
             this.uniqueId = uniqueId != null ? uniqueId : "";
             this.width = width;
             this.height = height;
+            this.taskId = taskId;
+        }
+
+        boolean matchesWindow(WindowSession ws) {
+            return ws != null && ws.isLive() && ws.windowId == windowId && ws.displayId == displayId
+                    && (taskId < 0 || ws.taskId == taskId) && uniqueId.equals(ws.vdUniqueId == null ? "" : ws.vdUniqueId);
         }
     }
 
@@ -199,6 +206,10 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
         volatile int mouseButtons = 0;
         // One synthesized mouse stream per display. An active drag owns it until release.
         int mouseOwner = 0;
+        io.github.lengsukq.opaldesk.daemon.input.RemoteInputHitMap directMouseHit;
+        boolean directMouseCancelled;
+        final io.github.lengsukq.opaldesk.daemon.input.RemoteTouchSequence directTouch =
+                new io.github.lengsukq.opaldesk.daemon.input.RemoteTouchSequence();
         long airMouseOwnerToken = 0L;
         volatile float lastMouseX = 0f;
         volatile float lastMouseY = 0f;
@@ -668,7 +679,7 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
         try {
             mediaDevices.stopAudio();
             GameStreamDesktopResources desktop = new GameStreamDesktopResources(server, services, config, sessionHandler,
-                    inputRouter, bridgeImeActiveSupplier, lease, desktopToken);
+                    inputRouter, bridgeImeActiveSupplier, lease, desktopToken, compositor, inputBindingEngine);
             desktop.setTextCommitter(() -> directImeCommitter);
             return desktop;
         } catch (RuntimeException failure) {

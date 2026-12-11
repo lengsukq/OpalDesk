@@ -145,15 +145,17 @@ public final class BridgeBinderService extends Binder {
             System.err.println("OPALDESK_BINDER_REJECTED uid=" + callerUid + " code=" + code);
             throw new SecurityException("Untrusted OpalDesk caller uid=" + callerUid);
         }
-        if (code >= 10 && code <= BridgeProtocol.TX_USB_REVERSE_STATE) {
+        if (code >= 10 && code <= BridgeProtocol.TX_REMOTE_INPUT_HIT_MAP) {
             if (data == null) return false;
             data.enforceInterface(BridgeProtocol.BINDER_DESC);
         }
 
         boolean windowCommand = requiresWindowGrant(code);
+        long windowGrantGeneration = 0L;
         if (windowCommand) {
             IBinder owner = data.readStrongBinder();
             long token = data.readLong();
+            windowGrantGeneration = token;
             boolean allowed = permitsIdleMaintenance(code) && owner == null && token == 0
                     ? DesktopOwnership.INSTANCE.beginIdleMaintenance()
                     : DesktopOwnership.INSTANCE.beginSurface(owner, token, true);
@@ -166,6 +168,50 @@ public final class BridgeBinderService extends Binder {
         }
         try {
         switch (code) {
+            case BridgeProtocol.TX_REMOTE_INPUT_HIT_MAP: {
+                int source = data.readInt();
+                boolean enabled = data.readInt() != 0;
+                if (!enabled) {
+                    inputRouter.clearRemoteInputHitMap(windowGrantGeneration);
+                } else {
+                    int sw = data.readInt(), sh = data.readInt(), wid = data.readInt(), display = data.readInt(), task = data.readInt();
+                    String unique = data.readString();
+                    int width = data.readInt(), height = data.readInt();
+                    String presentation = data.readString();
+                    var frame = new io.github.lengsukq.opaldesk.daemon.DisplayGeometryUtil.IntRect(data.readInt(), data.readInt(), data.readInt(), data.readInt());
+                    var surface = new io.github.lengsukq.opaldesk.daemon.DisplayGeometryUtil.IntRect(data.readInt(), data.readInt(), data.readInt(), data.readInt());
+                    var safe = new io.github.lengsukq.opaldesk.daemon.DisplayGeometryUtil.IntRect(data.readInt(), data.readInt(), data.readInt(), data.readInt());
+                    int targetZ = data.readInt();
+                    int count = data.readInt();
+                    if (count < 0 || count > 64 || data.dataAvail() < count * 28 + 8) {
+                        inputRouter.clearRemoteInputHitMap(windowGrantGeneration);
+                        if (reply != null) reply.writeInt(0);
+                        return true;
+                    }
+                    var blockers = new java.util.HashMap<Integer, io.github.lengsukq.opaldesk.daemon.DisplayGeometryUtil.IntRect>();
+                    var orders = new java.util.HashMap<Integer, Integer>();
+                    var occluders = new java.util.HashSet<Integer>();
+                    orders.put(wid, targetZ);
+                    for (int i = 0; i < count; i++) {
+                        int id = data.readInt();
+                        blockers.put(id, new io.github.lengsukq.opaldesk.daemon.DisplayGeometryUtil.IntRect(data.readInt(), data.readInt(), data.readInt(), data.readInt()));
+                        orders.put(id, data.readInt());
+                        if (data.readInt() != 0) occluders.add(id);
+                    }
+                    long sampled = data.readLong();
+                    long age = android.os.SystemClock.uptimeMillis() - sampled;
+                    if (source > 0 && sw > 0 && sh > 0 && display > 0 && display != source && task > 0
+                            && unique != null && !unique.isEmpty() && width > 1 && height > 1
+                            && age >= 0 && age < 500 && data.dataAvail() == 0 && blockers.size() == count) {
+                        inputRouter.publishRemoteInputHitMap(compositor,
+                                new io.github.lengsukq.opaldesk.daemon.input.RemoteInputHitMap(windowGrantGeneration,
+                                        System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(500 - age),
+                                        source, sw, sh, wid, display, task, unique, width, height, presentation, frame, surface, safe, blockers, orders, occluders));
+                    } else inputRouter.clearRemoteInputHitMap(windowGrantGeneration);
+                }
+                if (reply != null) reply.writeInt(1);
+                return true;
+            }
             case BridgeProtocol.TX_OPEN_USB_REVERSE: {
                 if (reply == null) return false;
                 RemoteStreamServer.UsbReverseConfig cfg = openUsbReverse(data.readStrongBinder());
@@ -244,8 +290,7 @@ public final class BridgeBinderService extends Binder {
                     reply.writeInt(config.getAudioRouteMode());
                     reply.writeInt(config.getWindowSupersampleMode());
                     reply.writeInt(config.isForcePhoneSpeaker() ? 1 : 0);
-                    // Optional trailing field: old clients ignore it and new clients
-                    // distinguish an old daemon from one with an unavailable fingerprint.
+                    // Required by the current IPC version.
                     reply.writeString(io.github.lengsukq.opaldesk.daemon.util.DaemonBuildIdentity.sha256());
                     reply.writeInt(config.getDefaultWindowPreset());
                     reply.writeInt(config.isFollowAppOrientation() ? 1 : 0);
@@ -1423,6 +1468,7 @@ public final class BridgeBinderService extends Binder {
             case BridgeProtocol.TX_INJECT_WINDOW_MOTION:
             case BridgeProtocol.TX_INJECT_NATIVE_WINDOW_MOTION:
             case BridgeProtocol.TX_INJECT_NATIVE_WINDOW_KEY:
+            case BridgeProtocol.TX_REMOTE_INPUT_HIT_MAP:
             case BridgeProtocol.TX_PREPARE_WIDGET_ACTION:
                 return true;
             default:

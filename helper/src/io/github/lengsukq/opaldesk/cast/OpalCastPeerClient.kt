@@ -543,10 +543,10 @@ class OpalCastPeerClient(
         val actBtn = when {
             resolvedActionButton > 0 -> resolvedActionButton
             isGenericButtonEvent -> ev.actionButton
-            masked == MotionEvent.ACTION_DOWN || masked == MotionEvent.ACTION_UP ->
-                if (ev.buttonState != 0) ev.buttonState else MotionEvent.BUTTON_PRIMARY
+            masked == MotionEvent.ACTION_DOWN || masked == MotionEvent.ACTION_UP -> MotionEvent.BUTTON_PRIMARY
             else -> 0
         }
+        if ((mouseAction == 1 || mouseAction == 2) && Integer.bitCount(actBtn) != 1) return
         val normButtons = when {
             masked == MotionEvent.ACTION_BUTTON_PRESS ->
                 if (ev.buttonState != 0) ev.buttonState else actBtn
@@ -644,7 +644,7 @@ class OpalCastPeerClient(
             val localUdp = if (sessionRole != SESSION_ROLE_APP_CATALOG && !usbForward && usbAdbFingerprint.isEmpty()) OpalCastUdpReceiver.openLocalSocket(targetNetwork) else null
             pendingUdpSocket = localUdp
             val helloJson = JSONObject().apply {
-                put("protocolVersion", 1)
+                put("protocolVersion", 2)
                 put("clientName", Build.MODEL ?: "Android")
                 put("clientId", clientId)
                 put("preferredCodec", "hevc")

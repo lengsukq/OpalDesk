@@ -58,7 +58,7 @@ public final class OpalCastInputPayloads {
 
     public static OpalCastProtocol.MouseEventMsg decodeMouseEvent(byte[] payload)
             throws OpalCastProtocol.ProtocolException {
-        if (payload == null || payload.length < 25) {
+        if (payload == null || payload.length != 25) {
             throw new OpalCastProtocol.ProtocolException("INPUT_MOUSE payload must be 25 bytes");
         }
         ByteBuffer bb = ByteBuffer.wrap(payload).order(ByteOrder.BIG_ENDIAN);

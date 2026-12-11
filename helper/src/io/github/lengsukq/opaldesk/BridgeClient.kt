@@ -228,6 +228,8 @@ object BridgeClient {
         } catch (_: Throwable) {
         }
         ioExec.execute {
+            val initialStatus = refreshStatus()
+            if (binder !== next || !initialStatus.connected || initialStatus.restartRequired) return@execute
             val ctx = appContext
             if (ctx != null) {
                 io.github.lengsukq.opaldesk.prefs.ProfileConfigStore.hydrate(ctx)
@@ -414,9 +416,13 @@ object BridgeClient {
             return disconnected
         }
         return transact(svc, BridgeProtocol.Tx.GET_DAEMON_STATUS, oneway = false, writeArgs = {}) { reply ->
+            val protocol = reply.readInt()
+            if (protocol != BridgeProtocol.PROTOCOL_VERSION) return@transact DaemonStatus(
+                connected = true, protocolVersion = protocol,
+                versionState = io.github.lengsukq.opaldesk.protocol.DaemonVersionState.RESTART_REQUIRED)
             DaemonStatus(
                 connected = true,
-                protocolVersion = reply.readInt(),
+                protocolVersion = protocol,
                 daemonUid = reply.readInt(),
                 injectStatus = reply.readInt(),
                 inputBackendMode = reply.readInt(),
@@ -427,25 +433,25 @@ object BridgeClient {
                 canvasWidth = reply.readInt(),
                 canvasHeight = reply.readInt(),
                 canvasDpi = reply.readInt(),
-                targetFps = if (reply.dataAvail() >= 4) reply.readInt() else 0,
-                windowDpiScalePct = if (reply.dataAvail() >= 4) reply.readInt() else 100,
-                mouseTargetMode = if (reply.dataAvail() >= 4) reply.readInt() else BridgeProtocol.MouseTarget.EXTERNAL,
-                boundMouseCount = if (reply.dataAvail() >= 4) reply.readInt() else 0,
-                connectedMouseCount = if (reply.dataAvail() >= 4) reply.readInt() else 0,
-                mouseRoutedDisplayId = if (reply.dataAvail() >= 4) reply.readInt() else -1,
-                hostScreenOff = if (reply.dataAvail() >= 4) reply.readInt() != 0 else false,
-                globalCustomDpi = if (reply.dataAvail() >= 4) reply.readInt() else 0,
-                remoteMicEnabled = if (reply.dataAvail() >= 4) reply.readInt() != 0 else false,
-                remoteCameraEnabled = if (reply.dataAvail() >= 4) reply.readInt() != 0 else false,
-                audioRouteMode = if (reply.dataAvail() >= 4) reply.readInt() else BridgeProtocol.AudioRoute.SPLIT_BY_APP,
-                windowSupersampleMode = if (reply.dataAvail() >= 4) reply.readInt() else BridgeProtocol.WindowSupersample.COMPAT,
-                forcePhoneSpeaker = if (reply.dataAvail() >= 4) reply.readInt() != 0 else false,
-                daemonJarSha256 = if (reply.dataAvail() >= 4) reply.readString().orEmpty() else null,
-                defaultWindowPreset = if (reply.dataAvail() >= 4) reply.readInt().coerceIn(0, 2) else BridgeProtocol.WindowPreset.PORTRAIT,
-                followAppOrientation = if (reply.dataAvail() >= 4) reply.readInt() != 0 else true,
-                mouseTouchCompatibility = if (reply.dataAvail() >= 4) reply.readInt() != 0 else false,
-                nativeMotionPassthrough = if (reply.dataAvail() >= 4) reply.readInt() != 0 else false,
-                nativeKeyPassthrough = if (reply.dataAvail() >= 4) reply.readInt() != 0 else false,
+                targetFps = reply.readInt(),
+                windowDpiScalePct = reply.readInt(),
+                mouseTargetMode = reply.readInt(),
+                boundMouseCount = reply.readInt(),
+                connectedMouseCount = reply.readInt(),
+                mouseRoutedDisplayId = reply.readInt(),
+                hostScreenOff = reply.readInt() != 0,
+                globalCustomDpi = reply.readInt(),
+                remoteMicEnabled = reply.readInt() != 0,
+                remoteCameraEnabled = reply.readInt() != 0,
+                audioRouteMode = reply.readInt(),
+                windowSupersampleMode = reply.readInt(),
+                forcePhoneSpeaker = reply.readInt() != 0,
+                daemonJarSha256 = reply.readString(),
+                defaultWindowPreset = reply.readInt().coerceIn(0, 2),
+                followAppOrientation = reply.readInt() != 0,
+                mouseTouchCompatibility = reply.readInt() != 0,
+                nativeMotionPassthrough = reply.readInt() != 0,
+                nativeKeyPassthrough = reply.readInt() != 0,
             )
         }?.let { st ->
             st.copy(versionState = io.github.lengsukq.opaldesk.protocol.DaemonVersionPolicy.evaluate(
@@ -456,7 +462,7 @@ object BridgeClient {
                 OpalLogStore.w("IPC", "Running daemon differs from bundled engine; reactivation required")
             }
             _statusFlow.value = st
-            if (st.connected && !st.rootEnhanced && io.github.lengsukq.opaldesk.prefs.AppPrefs.remoteCameraEnabledFlow.value) {
+            if (st.connected && !st.restartRequired && !st.rootEnhanced && io.github.lengsukq.opaldesk.prefs.AppPrefs.remoteCameraEnabledFlow.value) {
                 io.github.lengsukq.opaldesk.prefs.AppPrefs.setRemoteCameraEnabled(appContext, false)
             }
         } ?: DaemonStatus(connected = false).also { _statusFlow.value = it }
@@ -912,6 +918,8 @@ object BridgeClient {
         writeArgs: (Parcel) -> Unit,
         readReply: (Parcel) -> T,
     ): T? {
+        if (code != BridgeProtocol.Tx.GET_DAEMON_STATUS && code != BridgeProtocol.Tx.SHUTDOWN &&
+            (statusFlow.value.restartRequired || statusFlow.value.protocolVersion != BridgeProtocol.PROTOCOL_VERSION)) return null
         val data = Parcel.obtain()
         val reply = if (oneway) null else Parcel.obtain()
         return try {

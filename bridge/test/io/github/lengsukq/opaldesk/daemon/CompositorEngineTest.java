@@ -28,6 +28,50 @@ import static org.junit.Assert.assertTrue;
 
 public class CompositorEngineTest {
 
+    @Test public void directRemoteTargetRejectsStaleTaskAndFullscreenChanges() {
+        DaemonConfig cfg = new DaemonConfig(new File(tmpDir.getRoot(), "direct-input.conf"));
+        cfg.updateRuntimeConfig(BridgeProtocol.INPUT_BACKEND_AUTO, 4, 1920, 1080, 220);
+        RecordingDriver driver = new RecordingDriver();
+        FakeRuntime runtime = new FakeRuntime(driver.events);
+        CompositorEngine engine = new CompositorEngine(cfg, new VirtualDisplayPool(driver, 4, false), runtime, null);
+        int wid = engine.openOrFocusWindow("com.example.direct", "", 0, 0, 0, 0);
+        engine.attachWindowSurface(wid, new Object(), 0, 0, 0, 60f);
+        engine.reconcileWithSystemTasks();
+        WindowSession ws = engine.getWindowSnapshot(wid);
+        // Test the renderer's exact, confirmed target validation independently of device layout.
+        ws.focused = true;
+        ws.presentation = BridgeProtocol.PRES_FULLSCREEN;
+        ws.taskConfirmedDisplayId = ws.displayId;
+        assertTrue(ws.taskId > 0);
+        io.github.lengsukq.opaldesk.daemon.input.RemoteInputHitMap hit =
+                new io.github.lengsukq.opaldesk.daemon.input.RemoteInputHitMap(1, 100, 10, 1920, 1080,
+                        wid, ws.displayId, ws.taskId, ws.vdUniqueId, ws.contentWidth, ws.contentHeight,
+                        ws.presentation, ws.frame, ws.frame, new IntRect(0, 0, 1920, 1080));
+        assertTrue(ws == engine.getDirectRemoteWindow(hit));
+        ws.taskConfirmedDisplayId = -1;
+        assertNull(engine.getDirectRemoteWindow(hit));
+        ws.taskConfirmedDisplayId = ws.displayId;
+        ws.contentWidth++;
+        assertNull(engine.getDirectRemoteWindow(hit));
+        ws.contentWidth--;
+        ws.stageParked = true;
+        assertNull(engine.getDirectRemoteWindow(hit));
+        ws.stageParked = false;
+        ws.presentation = BridgeProtocol.PRES_FLOATING;
+        assertNull(engine.getDirectRemoteWindow(hit));
+        int otherId = engine.openOrFocusWindow("com.example.blocker", "", 600, 100, 1200, 600);
+        WindowSession other = engine.getWindowSnapshot(otherId);
+        other.focused = false;
+        ws.focused = true;
+        var withBlocker = new io.github.lengsukq.opaldesk.daemon.input.RemoteInputHitMap(1, 100, 10, 1920, 1080,
+                wid, ws.displayId, ws.taskId, ws.vdUniqueId, ws.contentWidth, ws.contentHeight,
+                ws.presentation, ws.frame, ws.frame, new IntRect(0, 0, 1920, 1080),
+                java.util.Collections.singletonMap(otherId, other.frame));
+        assertTrue(ws == engine.getDirectRemoteWindow(withBlocker));
+        other.frame = new IntRect(610, 100, 1210, 600);
+        assertNull(engine.getDirectRemoteWindow(withBlocker));
+    }
+
     @Rule
     public TemporaryFolder tmpDir = new TemporaryFolder();
 

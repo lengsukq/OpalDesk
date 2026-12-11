@@ -147,10 +147,16 @@ public class DesktopOwnershipTest {
         assertTrue(gate.expectRemoteDisplay(1, 10));
         long token = gate.acquireRemoteRenderer(a, 10);
         assertFalse(gate.awaitRendererReady(1, 0, 10, 1));
+        assertFalse(gate.beginDirectRemoteInput(10, token));
         assertFalse(gate.rendererReady(a, token + 1));
         assertTrue(gate.rendererReady(a, token));
         assertTrue(gate.awaitRendererReady(1, 0, 10, 10));
+        assertFalse(gate.beginDirectRemoteInput(11, token));
+        assertFalse(gate.beginDirectRemoteInput(10, token + 1));
+        assertTrue(gate.beginDirectRemoteInput(10, token));
+        gate.endSurface();
         gate.invalidateRemoteDisplay(1, 10);
+        assertFalse(gate.beginDirectRemoteInput(10, token));
         assertFalse(gate.awaitRendererReady(1, 0, 10, 1));
         assertFalse(gate.rendererReady(a, token));
     }

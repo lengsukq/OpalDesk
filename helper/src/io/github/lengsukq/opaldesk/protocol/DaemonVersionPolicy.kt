@@ -8,9 +8,9 @@ object DaemonVersionPolicy {
 
     fun evaluate(connected: Boolean, protocol: Int, embedded: String, running: String?): DaemonVersionState {
         if (!connected) return DaemonVersionState.UNKNOWN
-        if (protocol > 0 && protocol != BridgeProtocol.PROTOCOL_VERSION) return DaemonVersionState.RESTART_REQUIRED
+        if (protocol != BridgeProtocol.PROTOCOL_VERSION) return DaemonVersionState.RESTART_REQUIRED
         if (!shaPattern.matches(embedded)) return DaemonVersionState.UNKNOWN
-        // Missing field means a pre-fingerprint daemon, not merely a failed hash.
+        // A missing fingerprint cannot identify the current bundled daemon.
         if (running == null) return DaemonVersionState.RESTART_REQUIRED
         if (!shaPattern.matches(running)) return DaemonVersionState.UNKNOWN
         return if (embedded == running) DaemonVersionState.MATCH else DaemonVersionState.RESTART_REQUIRED
