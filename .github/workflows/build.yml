@@ -538,10 +538,10 @@ jobs:
     needs: [build-android, build-receiver, build-macos, build-windows]
     if: >-
       always() &&
-      needs.build-android.result == 'success' &&
-      (needs.build-receiver.result == 'success' || (needs.build-receiver.result == 'skipped' && github.event_name == 'workflow_dispatch' && (inputs.android_only || inputs.android_windows_only))) &&
-      (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') &&
-      (needs.build-windows.result == 'success' || (needs.build-windows.result == 'skipped' && github.event_name == 'workflow_dispatch' && inputs.android_only && !inputs.android_windows_only)) &&
+      !cancelled() &&
+      ((needs.build-android.result == 'success' && needs.build-android.outputs.is_signed == 'true') ||
+      (needs.build-receiver.result == 'success' && needs.build-receiver.outputs.receiver_is_signed == 'true') ||
+      needs.build-macos.result == 'success' || needs.build-windows.result == 'success') &&
       (startsWith(github.ref, 'refs/tags/v') ||
       (github.event_name == 'workflow_dispatch' && github.event.inputs.create_release == 'true' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-latest
@@ -549,24 +549,24 @@ jobs:
       contents: write
 
     steps:
+      - name: Checkout release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: release-source
+
       - name: Verify release preconditions & tag immutability
+        id: release_version
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          IS_SIGNED: ${{ needs.build-android.outputs.is_signed }}
-          APK_NAME: ${{ needs.build-android.outputs.apk_name }}
-          RECEIVER_IS_SIGNED: ${{ needs.build-receiver.outputs.receiver_is_signed }}
-          RECEIVER_APK_NAME: ${{ needs.build-receiver.outputs.receiver_apk_name }}
-          HAS_RECEIVER: ${{ needs.build-receiver.result == 'success' && '1' || '0' }}
-          TARGET_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', needs.build-android.outputs.app_version) }}
           EVENT_NAME: ${{ github.event_name }}
           REPO: ${{ github.repository }}
         run: |
-          if [ "$IS_SIGNED" != "true" ] || echo "$APK_NAME" | grep -q "unsigned"; then
-            echo "::error::Refusing to publish unsigned OpalDesk APK ($APK_NAME) to GitHub Releases."
-            exit 1
-          fi
-          if [ "$HAS_RECEIVER" = "1" ] && { [ "$RECEIVER_IS_SIGNED" != "true" ] || echo "$RECEIVER_APK_NAME" | grep -q "unsigned"; }; then
-            echo "::error::Refusing to publish unsigned OpalCast APK ($RECEIVER_APK_NAME) to GitHub Releases."
+          VERSION=$(sed -nE 's/.*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' release-source/helper/build.gradle.kts | head -n 1)
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          TARGET_TAG="v$VERSION"
+          if [ "$EVENT_NAME" = "push" ] && [ "$GITHUB_REF_NAME" != "$TARGET_TAG" ]; then
+            echo "::error::Tag does not match source version $VERSION"
             exit 1
           fi
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
@@ -575,33 +575,44 @@ jobs:
               exit 1
             fi
           fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TARGET_TAG" >> "$GITHUB_OUTPUT"
 
       - name: Download Verified Android Release Artifacts
+        id: download_android
+        if: ${{ needs.build-android.result == 'success' && needs.build-android.outputs.is_signed == 'true' }}
+        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: OpalDesk-Android_v${{ needs.build-android.outputs.app_version }}
-          path: dist
+          path: dist/android
 
       - name: Download Verified OpalCast Receiver Release Artifacts
-        if: ${{ needs.build-receiver.result == 'success' }}
+        id: download_receiver
+        if: ${{ needs.build-receiver.result == 'success' && needs.build-receiver.outputs.receiver_is_signed == 'true' }}
+        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: OpalCast-Android_v${{ needs.build-receiver.outputs.receiver_version }}
-          path: dist
+          path: dist/receiver
 
       - name: Download Verified macOS Release Artifacts
+        id: download_macos
         if: ${{ needs.build-macos.result == 'success' }}
+        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: OpalCast-macOS_v${{ needs.build-macos.outputs.app_version }}
-          path: dist
+          path: dist/macos
 
       - name: Download Verified Windows Release Artifacts
+        id: download_windows
         if: ${{ needs.build-windows.result == 'success' }}
+        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: OpalCast-Windows_v${{ needs.build-windows.outputs.app_version }}
-          path: dist
+          path: dist/windows
 
       - name: Collect Release Asset Manifest
         id: assets
@@ -612,38 +623,60 @@ jobs:
           MACOS_ARCHIVE: ${{ needs.build-macos.outputs.macos_archive_name }}
           WIN_SETUP: ${{ needs.build-windows.outputs.windows_setup_name }}
           WIN_MSI: ${{ needs.build-windows.outputs.windows_msi_name }}
-          HAS_MACOS: ${{ needs.build-macos.result == 'success' && '1' || '0' }}
-          HAS_WINDOWS: ${{ needs.build-windows.result == 'success' && '1' || '0' }}
-          HAS_RECEIVER: ${{ needs.build-receiver.result == 'success' && '1' || '0' }}
+          VERSION: ${{ steps.release_version.outputs.version }}
+          HAS_ANDROID: ${{ steps.download_android.outcome == 'success' && '1' || '0' }}
+          HAS_MACOS: ${{ steps.download_macos.outcome == 'success' && '1' || '0' }}
+          HAS_WINDOWS: ${{ steps.download_windows.outcome == 'success' && '1' || '0' }}
+          HAS_RECEIVER: ${{ steps.download_receiver.outcome == 'success' && '1' || '0' }}
         run: |
-          {
-            echo "files<<EOF"
-            echo "dist/${APK_NAME}"
-            if [ "$HAS_RECEIVER" = "1" ] && [ -n "$RECEIVER_APK_NAME" ]; then
-              echo "dist/${RECEIVER_APK_NAME}"
-            fi
-            echo "dist/opaldesk.jar"
-            if [ "$HAS_MACOS" = "1" ] && [ -n "$MACOS_ARCHIVE" ]; then
-              echo "dist/${MACOS_ARCHIVE}"
-            fi
-            if [ "$HAS_WINDOWS" = "1" ] && [ -n "$WIN_SETUP" ] && [ -n "$WIN_MSI" ]; then
-              echo "dist/${WIN_SETUP}"
-              echo "dist/${WIN_MSI}"
-            fi
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
-          ls -lh dist
-
-      - name: Checkout release notes
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: release-source
+          mkdir -p dist
+          : > dist/release-assets.txt
+          incomplete=0
+          collect() {
+            local platform="$1"; shift
+            local file
+            for file in "$@"; do
+              if [ ! -s "$file" ]; then
+                echo "::warning::$platform asset missing: $file; skipping platform"
+                incomplete=1
+                return 0
+              fi
+            done
+            printf '%s\n' "$@" >> dist/release-assets.txt
+          }
+          if [ "$HAS_ANDROID" = 1 ] && [ "$APK_NAME" = "OpalDesk_v${VERSION}.apk" ]; then
+            collect Android "dist/android/$APK_NAME" dist/android/opaldesk.jar
+          elif [ "$HAS_ANDROID" = 1 ]; then
+            echo "::warning::Unexpected Android APK name; skipping platform"
+            incomplete=1
+          fi
+          if [ "$HAS_RECEIVER" = 1 ] && [ "$RECEIVER_APK_NAME" = "OpalCast_v${VERSION}.apk" ]; then
+            collect Receiver "dist/receiver/$RECEIVER_APK_NAME"
+          elif [ "$HAS_RECEIVER" = 1 ]; then
+            echo "::warning::Unexpected receiver APK name; skipping platform"
+            incomplete=1
+          fi
+          if [ "$HAS_MACOS" = 1 ] && [ "$MACOS_ARCHIVE" = "OpalCast_v${VERSION}-macos.zip" ]; then
+            collect macOS "dist/macos/$MACOS_ARCHIVE"
+          elif [ "$HAS_MACOS" = 1 ]; then
+            echo "::warning::Unexpected macOS archive name; skipping platform"
+            incomplete=1
+          fi
+          if [ "$HAS_WINDOWS" = 1 ] && [ "$WIN_SETUP" = "OpalCast_v${VERSION}-windows-x64-setup.exe" ] && [ "$WIN_MSI" = "OpalCast_v${VERSION}-windows-x64.msi" ]; then
+            collect Windows "dist/windows/$WIN_SETUP" "dist/windows/$WIN_MSI"
+          elif [ "$HAS_WINDOWS" = 1 ]; then
+            echo "::warning::Unexpected Windows installer name; skipping platform"
+            incomplete=1
+          fi
+          echo "incomplete=$incomplete" >> "$GITHUB_OUTPUT"
+          test -s dist/release-assets.txt || { echo "::error::No verified platform artifacts to publish"; exit 1; }
+          cat dist/release-assets.txt
 
       - name: Resolve version-specific release notes
         id: notes
         shell: bash
         env:
-          VERSION: ${{ needs.build-android.outputs.app_version }}
+          VERSION: ${{ steps.release_version.outputs.version }}
         run: |
           NOTES="release-source/scripts/v${VERSION}-notes.md"
           if [ -f "$NOTES" ]; then
@@ -657,16 +690,40 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', needs.build-android.outputs.app_version) }}
+          tag_name: ${{ steps.release_version.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: OpalDesk v${{ needs.build-android.outputs.app_version }}
+          name: OpalDesk v${{ steps.release_version.outputs.version }}
           body_path: ${{ steps.notes.outputs.body_path }}
           generate_release_notes: ${{ steps.notes.outputs.generate == 'true' }}
           prerelease: ${{ github.event_name == 'workflow_dispatch' && format('{0}', github.event.inputs.prerelease) == 'true' }}
-          fail_on_unmatched_files: true
-          files: ${{ steps.assets.outputs.files }}
+
+      - name: Upload platform assets independently
+        id: upload_assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release_version.outputs.tag }}
+        run: |
+          failed=0
+          android_failed=0
+          android_uploaded=0
+          while IFS= read -r file; do
+            if gh release upload "$TAG" "$file" --clobber --repo "$GITHUB_REPOSITORY"; then
+              echo "Published $(basename "$file")" >> "$GITHUB_STEP_SUMMARY"
+              if [[ "$file" == dist/android/* ]]; then android_uploaded=$((android_uploaded + 1)); fi
+            else
+              echo "::error::Failed to publish $file"
+              failed=1
+              if [[ "$file" == dist/android/* ]]; then android_failed=1; fi
+            fi
+          done < dist/release-assets.txt
+          if [ "$android_failed" = 0 ] && [ "$android_uploaded" = 2 ]; then
+            echo "android_published=true" >> "$GITHUB_OUTPUT"
+          fi
+          exit "$failed"
 
       - name: Register Sentry Release (optional)
+        if: ${{ !cancelled() && steps.upload_assets.outputs.android_published == 'true' }}
         shell: bash
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
@@ -695,3 +752,10 @@ jobs:
             -d "$PAYLOAD" \
             "https://us.sentry.io/api/0/organizations/${SENTRY_ORG}/releases/" >/dev/null || \
             echo "::warning::Sentry release registration failed (non-fatal)"
+
+      - name: Report incomplete platform downloads
+        if: ${{ !cancelled() && (steps.download_android.outcome == 'failure' || steps.download_receiver.outcome == 'failure' || steps.download_macos.outcome == 'failure' || steps.download_windows.outcome == 'failure' || steps.assets.outputs.incomplete == '1') }}
+        shell: bash
+        run: |
+          echo "::error::Some platform artifacts could not be downloaded or verified. Other valid assets were not blocked."
+          exit 1
