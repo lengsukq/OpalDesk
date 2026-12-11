@@ -1,0 +1,12 @@
+[package]
+name = "opal-audio"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "AAC-LC decoding & PipeWire/ALSA playback for the OpalDesk Linux client (owner: agent A)."
+
+# Allowed dependency set: docs/LINUX_AGENT_TASK_SPLIT.md §5.3.
+[dependencies]
+opal-contract = { path = "../opal-contract" }
+symphonia = { version = "0.5", features = ["aac"] }
+cpal = "0.15"

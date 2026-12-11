@@ -1,0 +1,61 @@
+# OpalDesk Linux Wayland client — Cargo workspace root.
+#
+# Layout and dependency direction are specified in
+# docs/LINUX_AGENT_TASK_SPLIT.md §2 (contract ← protocol ← transport;
+# video/audio/wayland-shell/input/deskextras depend on contract;
+# session depends on contract/protocol/transport/video/audio; bin depends on all).
+
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+# Integration crate and binary (`src/main.rs`). The path equals the workspace
+# root on purpose: the bin lives in the workspace-root member.
+# Owner: agent E (Wave 4) — docs/LINUX_AGENT_TASK_SPLIT.md §5.9.
+[package]
+name = "opaldesk-linux"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "OpalDesk Linux Wayland client front-end (window, input, IME, clipboard, files, audio)."
+
+# §2 dependency direction: the bin depends on every workspace crate.
+[dependencies]
+opal-contract = { path = "crates/opal-contract" }
+opalcast-protocol = { path = "crates/opalcast-protocol" }
+opalcast-transport = { path = "crates/opalcast-transport" }
+opalcast-session = { path = "crates/opalcast-session" }
+opal-video = { path = "crates/opal-video" }
+opal-audio = { path = "crates/opal-audio" }
+opal-wayland-shell = { path = "crates/opal-wayland-shell" }
+opal-input = { path = "crates/opal-input" }
+opal-deskextras = { path = "crates/opal-deskextras" }
+
+# Integration-layer dependencies (reported in the Wave 4 delivery report):
+# - clap: CLI front-end (§5.9 "CLI 逻辑做成可测的库函数").
+# - tokio (signal): Ctrl+C graceful shutdown; the session/transport crates
+#   already compile tokio, this only adds the `signal` feature.
+# - wl-clipboard-rs: wlr-data-control / ext-data-control clipboard read,
+#   write and change watching (sanctioned by §5.9 "wl-clipboard-rs(如用)").
+# - xkbcommon: xkb_state_key_get_utf32 unicode derivation for the keyboard
+#   router (§5.9 integration fact 3); links the system libxkbcommon.
+# - wayland-client/wayland-protocols: the bin-side wl_seat, text-input-v3 and
+#   wl_data_device bindings (same versions as opal-wayland-shell).
+# - serde_json: persisted client config (client id + auth tokens); already a
+#   workspace dependency through opalcast-protocol.
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
+wl-clipboard-rs = "0.9"
+xkbcommon = { version = "0.7", default-features = false }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+serde_json = "1"
+rustix = { version = "1", features = ["event"] }
+
+[dev-dependencies]
+# E2E mock daemon: temporary trust dirs + self-signed certificates + TLS
+# server connection + OPD1 wire-frame payloads.
+tempfile = "3"
+bytes = "1"
+rcgen = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }

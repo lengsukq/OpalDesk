@@ -1,0 +1,12 @@
+# Workspace build environment.
+# Cap rustc parallelism: unbounded parallelism peaks past available RAM on
+# smaller machines when several builds run simultaneously (observed OOM kill).
+[build]
+jobs = 4
+
+# NOTE: no [env] section here on purpose. BINDGEN_EXTRA_CLANG_ARGS (needed by
+# bindgen for ffmpeg-sys-next / xkbcommon when it cannot resolve glibc's
+# `#include_next <limits.h>` chain) is machine-specific — a hardcoded gcc
+# include path would break every checkout on distros with a different gcc.
+# CI computes it dynamically in .github/workflows/linux-client.yml; for local
+# builds source scripts/bindgen-env.sh (see README "Build dependencies").
