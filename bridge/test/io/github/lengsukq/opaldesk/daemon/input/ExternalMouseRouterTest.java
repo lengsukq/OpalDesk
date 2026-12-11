@@ -52,6 +52,15 @@ public class ExternalMouseRouterTest {
     }
 
     @Test
+    public void pogoPinCombinedMouseTouchpadRoutesButTouchscreenDoesNot() {
+        int sources = MouseRoutingPolicy.SOURCE_MOUSE | MouseRoutingPolicy.SOURCE_TOUCHPAD;
+        assertTrue(MouseRoutingPolicy.isPhysicalMouse("Keyboard Touchpad", sources, false, false));
+        assertFalse(MouseRoutingPolicy.isPhysicalMouse("Keyboard Touchpad", sources, true, false));
+        assertFalse(MouseRoutingPolicy.isPhysicalMouse("Unknown Internal Sensor", sources, false, false));
+        assertFalse(MouseRoutingPolicy.isPhysicalMouse("Touchscreen", sources | MouseRoutingPolicy.SOURCE_TOUCHSCREEN, false, false));
+    }
+
+    @Test
     public void shouldRoutePhysicalExternalAlphabeticKeyboardsOnly() {
         // Real external Bluetooth / USB keyboard -> routed to external/casted display
         assertTrue(MouseRoutingPolicy.shouldRouteDevice(

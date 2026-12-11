@@ -229,13 +229,17 @@ public final class MouseRoutingPolicy {
     }
 
     public static boolean isPhysicalMouse(String name, int sources, boolean isVirtual, boolean isExternal) {
-        if (isVirtual || !isExternal) return false;
+        if (isVirtual) return false;
         if (name != null && name.startsWith("OpalDesk Virtual")) return false;
         if (isAuxiliaryKeyboardMediaSubDevice(name)) return false;
         if (isStylusCompanionMouseDevice(name)) return false;
-        return (sources & SOURCE_MOUSE) == SOURCE_MOUSE
-                || (sources & SOURCE_MOUSE_RELATIVE) == SOURCE_MOUSE_RELATIVE
-                || (sources & SOURCE_TOUCHPAD) == SOURCE_TOUCHPAD;
+        boolean touchpad = (sources & SOURCE_TOUCHPAD) == SOURCE_TOUCHPAD;
+        boolean mouse = (sources & SOURCE_MOUSE) == SOURCE_MOUSE;
+        // Require positive pointer identity as well as both capability bits for internal devices.
+        // Never convert the resulting native input event into another event type.
+        if (!isExternal) return touchpad && mouse && hasPointerOrTouchpadName(name)
+                && (sources & SOURCE_TOUCHSCREEN) != SOURCE_TOUCHSCREEN;
+        return mouse || (sources & SOURCE_MOUSE_RELATIVE) == SOURCE_MOUSE_RELATIVE || touchpad;
     }
 
     /**
