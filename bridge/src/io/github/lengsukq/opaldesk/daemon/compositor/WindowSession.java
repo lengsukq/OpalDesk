@@ -49,6 +49,8 @@ public final class WindowSession {
     public int taskConfirmedDisplayId = -1;
     public int zOrder = 0;
     public boolean focused = false;
+    /** Hidden by Stage Manager only; its live display and task remain attached. */
+    public boolean stageParked = false;
     public long lastActiveAtMs = 0L;
     public long lastLaunchAtMs = 0L;
     public long lastResizeAtMs = 0L;
@@ -126,7 +128,11 @@ public final class WindowSession {
     }
 
     public boolean isMinimized() {
-        return BridgeProtocol.STATE_MINIMIZED.equals(state);
+        return stageParked || BridgeProtocol.STATE_MINIMIZED.equals(state);
+    }
+
+    public boolean isStageProtected() {
+        return stageParked || (!isMinimized() && preStageFrame != null);
     }
 
     public boolean isHibernated() {
@@ -141,6 +147,7 @@ public final class WindowSession {
                 .put("cls", activityClass)
                 .put("title", title)
                 .put("state", state)
+                .put("stageParked", stageParked)
                 .put("presentation", presentation)
                 .put("left", frame.left)
                 .put("top", frame.top)

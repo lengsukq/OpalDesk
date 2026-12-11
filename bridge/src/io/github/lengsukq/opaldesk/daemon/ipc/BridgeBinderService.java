@@ -550,6 +550,7 @@ public final class BridgeBinderService extends Binder {
                 }
                 if (action == BridgeProtocol.WIN_ACTION_FOCUS
                         || action == BridgeProtocol.WIN_ACTION_MINIMIZE
+                        || action == BridgeProtocol.WIN_ACTION_STAGE_PARK
                         || action == BridgeProtocol.WIN_ACTION_CLOSE) {
                     inputRouter.releaseAllHeldKeys();
                 }

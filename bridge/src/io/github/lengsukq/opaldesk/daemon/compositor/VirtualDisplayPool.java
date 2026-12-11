@@ -145,7 +145,7 @@ public final class VirtualDisplayPool {
         long nowMs = System.currentTimeMillis();
         java.util.List<WindowSession> candidates = new java.util.ArrayList<>();
         if (sessions != null) for (WindowSession ws : sessions) {
-            if (ws != null && ws.isMinimized() && !ws.focused && ws.minimizedAtMs > 0
+            if (ws != null && ws.isMinimized() && !ws.isStageProtected() && !ws.focused && ws.minimizedAtMs > 0
                     && nowMs - ws.minimizedAtMs >= 30_000L) candidates.add(ws);
         }
         if (!evictOldestBackgroundLocked(protectedId, candidates, listener)) return false;
@@ -234,7 +234,9 @@ public final class VirtualDisplayPool {
         if (probe) lastQuotaProbeNanos = nowNanos;
         while (!probe && activeLeases.size() >= getEffectiveMaxDisplays()) {
             if (!evictOldestBackgroundLocked(target.windowId, allSessions, evictionListener)) {
-                break;
+                // Never destroy an active stage member or exceed the configured budget.
+                System.err.println("OPALDESK_VD_STAGE_CAPACITY wid=" + target.windowId + " active=" + activeLeases.size());
+                return null;
             }
         }
 
@@ -429,7 +431,7 @@ public final class VirtualDisplayPool {
         if (candidates == null || activeLeases.isEmpty()) return false;
         WindowSession victim = null;
         for (WindowSession ws : candidates) {
-            if (ws == null || ws.windowId == protectedWindowId) continue;
+            if (ws == null || ws.windowId == protectedWindowId || ws.isStageProtected()) continue;
             if (!activeLeases.containsKey(ws.windowId)) continue;
             if (victim == null || compareEvictionPriority(ws, victim) < 0) {
                 victim = ws;

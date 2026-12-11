@@ -296,6 +296,7 @@ public final class CompositorEngine {
                     existing.pendingActivitySwitch = true;
                 }
                 if (wasHidden) {
+                    existing.stageParked = false;
                     existing.state = BridgeProtocol.STATE_LIVE;
                     existing.minimizedAtMs = 0L;
                 } else if (clsChanged && existing.isLive() && existing.displayId > 0) {
@@ -709,13 +710,27 @@ public final class CompositorEngine {
                 case BridgeProtocol.WIN_ACTION_FOCUS:
                 case BridgeProtocol.WIN_ACTION_WAKE:
                     if (ws.isMinimized() || ws.isHibernated()) {
+                        ws.stageParked = false;
                         ws.state = BridgeProtocol.STATE_LIVE;
                         ws.minimizedAtMs = 0L;
                     }
                     layoutManager.focusWindowLocked(sessionsById.values(), ws, now);
                     markDirtyAndNotifyLocked();
                     return true;
+                case BridgeProtocol.WIN_ACTION_STAGE_PARK:
+                    // Presentation-only: retain the same Surface, VD and running task.
+                    if (ws.stageParked) return true;
+                    if (ws.isMinimized()) return true;
+                    layoutManager.restoreFullscreenBeforeMinimizeLocked(ws);
+                    ws.stageParked = true;
+                    ws.minimizedAtMs = 0L;
+                    ws.focused = false;
+                    layoutManager.promoteTopVisibleFocusLocked(sessionsById.values(), now);
+                    System.out.println("OPALDESK_STAGE_PARK wid=" + windowId + " display=" + ws.displayId + " task=" + ws.taskId);
+                    markDirtyAndNotifyLocked();
+                    return true;
                 case BridgeProtocol.WIN_ACTION_MINIMIZE:
+                    ws.stageParked = false;
                     if (optionalPreMinimizeSnapshot != null && optionalPreMinimizeSnapshot.length > 0) {
                         ws.hibernatedSnapshotBytes = optionalPreMinimizeSnapshot;
                         ws.snapshotVersion++;
@@ -940,7 +955,8 @@ public final class CompositorEngine {
         synchronized (lock) {
             boolean changed = false;
             for (WindowSession ws : sessionsById.values()) {
-                if (ws.isMinimized()) continue;
+                if (ws.isMinimized() && !ws.stageParked) continue;
+                ws.stageParked = false;
                 if (ws.displayId > 0) vdPool.detachSurfaceOnly(ws.windowId);
                 Object surf = attachedSurfaces.remove(ws.windowId);
                 if (surf != null) surfacesToRelease.add(surf);

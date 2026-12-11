@@ -272,7 +272,7 @@ final class CompositorTaskReconciler {
             }
             List<WindowSession> idleMinimizedToRelease = new ArrayList<>();
             for (WindowSession ws : sessionsById.values()) {
-                if (ws.isMinimized()
+                if (ws.isMinimized() && !ws.stageParked
                         && ws.displayId > 0
                         && ws.minimizedAtMs > 0L
                         && (now - ws.minimizedAtMs) >= MINIMIZED_VD_IDLE_RELEASE_MS) {

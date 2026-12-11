@@ -265,6 +265,7 @@ public final class BridgeProtocol {
     public static final int WIN_ACTION_RELOAD_APP = 10;
     public static final int WIN_ACTION_TOGGLE_FULLSCREEN = 11;
     public static final int WIN_ACTION_TOGGLE_ORIENTATION = 12;
+    public static final int WIN_ACTION_STAGE_PARK = 13;
 
     // ---- Input Backends & Status ----
     public static final int INPUT_BACKEND_AUTO = 0;

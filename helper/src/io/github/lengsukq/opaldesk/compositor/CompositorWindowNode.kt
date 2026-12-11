@@ -223,7 +223,7 @@ fun CompositorWindowFrameNode(
             .pointerInput(window.windowId, "focus_and_shield") {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    if (currentCloseToken != null) {
+                    if (currentCloseToken != null || currentWin.stageParked) {
                         down.consume()
                         do {
                             val ev = awaitPointerEvent(PointerEventPass.Initial)

@@ -38,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
@@ -172,11 +173,13 @@ internal fun BoxScope.WorkspaceWindowLayer(
     // Live Z-ordered macOS Compositor Windows:
     // Keep composition order STABLE by windowId so AndroidView(TextureView) never detaches
     // or desyncs AndroidViewsHandler hit-testing on focus changes; drive draw & touch order via zIndex!
-    val stableWindows = remember(scene.visibleWindows) {
-        scene.visibleWindows.sortedBy { it.windowId }
+    val stableWindows = remember(scene.windows) {
+        // Keep the original AndroidView/TextureView alive across stage switches.
+        // A second preview Surface would race the existing renderer grant.
+        scene.windows.filter { !it.isMinimized || it.stageParked }.sortedBy { it.windowId }
     }
     val appLabels = remember(ui.allApps) { ui.allApps.associate { it.appKey to it.label } }
-    val visibleIds = stableWindows.map { it.windowId }.toSet()
+    val visibleIds = scene.visibleWindows.map { it.windowId }.toSet()
     var previousVisibleIds by remember { mutableStateOf(visibleIds) }
     val knownIds = scene.windows.map { it.windowId }.toSet()
     LaunchedEffect(knownIds, status.connected) { WindowCloseMotion.reconcile(knownIds, status.connected) }
@@ -200,6 +203,7 @@ internal fun BoxScope.WorkspaceWindowLayer(
         scene.windows.filter { it.isMinimized }.map { it.windowId }.toSet())
     for (win in stableWindows) {
         key(win.windowId) {
+            val stagePreviewOnly = win.stageParked || (ui.stageRequested && fullscreenWin != null && win.windowId != fullscreenWin.windowId)
             val displayTitle = rememberWindowAppTitle(win, appLabels[win.appKey])
             CompositionLocalProvider(LocalWindowVisualGeometry provides visualGeometry) {
                 CompositorWindowFrameNode(
@@ -210,10 +214,10 @@ internal fun BoxScope.WorkspaceWindowLayer(
                     topBarDp = effectiveTopWorkInsetDp,
                     leftDockInsetDp = dockEdgeInsets.left,
                     rightDockInsetDp = dockEdgeInsets.right,
-                    occludedByFullscreen = (fullscreenWin != null && win.windowId != fullscreenWin.windowId),
+                    occludedByFullscreen = (!stagePreviewOnly && fullscreenWin != null && win.windowId != fullscreenWin.windowId),
                     animateEntrance = win.windowId in enteringIds,
                     restoringWindow = win.windowId in restoringIds,
-                    suppressWindowMotion = ui.stage.busy || ui.stage.ghosts.isNotEmpty() || ui.exposeMotion.isReturning(win.windowId) ||
+                    suppressWindowMotion = stagePreviewOnly || ui.stage.busy || ui.stage.ghosts.isNotEmpty() || ui.exposeMotion.isReturning(win.windowId) ||
                         (fullscreenWin != null && win.windowId != fullscreenWin.windowId),
                     onSnapPreviewChanged = { ui.snapPreviewRect = it },
                     onWindowInteraction = { ui.dexSettingsFocused = false },
@@ -258,7 +262,11 @@ internal fun BoxScope.WorkspaceWindowLayer(
                         target != null
                     },
                     topCropPreviewDp = ui.appTopCropPreviewFor(win.pkg),
-                    modifier = Modifier.zIndex(CompositorGeometry.effectiveZOrder(win, pinnedWindowIds).toFloat()),
+                    modifier = if (stagePreviewOnly) Modifier.zIndex(-1f).graphicsLayer {
+                        // Nonzero scale/alpha keep the native texture attached and consuming frames,
+                        // without leaving a full-sized interactive window over the active group.
+                        scaleX = 0.001f; scaleY = 0.001f; alpha = 0.01f
+                    } else Modifier.zIndex(CompositorGeometry.effectiveZOrder(win, pinnedWindowIds).toFloat()),
                 )
             }
         }
@@ -431,7 +439,7 @@ internal fun BoxScope.WorkspaceWindowLayer(
     }
 
     // Controller must also be mounted during exit to restore daemon window frames.
-    if (ui.workMode == WorkspaceMode.STAGE || ui.stage.groups != null || ui.stage.busy || ui.stage.managedWindows.isNotEmpty()) {
+    if (ui.workMode == WorkspaceMode.STAGE || ui.stage.groups != null || ui.stage.busy || ui.stage.managedWindows.isNotEmpty() || scene.windows.any { it.stageParked }) {
         StageModeSurface(ui, scene, status.connected, fullscreenWin != null, canvasW, canvasH,
             stageWorkArea, stageRailWidthDp, effectiveTopWorkInsetDp, dockEdgeInsets, stageOverlayRail)
     }

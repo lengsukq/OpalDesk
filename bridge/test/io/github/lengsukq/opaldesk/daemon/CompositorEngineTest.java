@@ -563,6 +563,40 @@ public class CompositorEngineTest {
     }
 
     @Test
+    public void stageParkingKeepsOriginalTaskSurfaceAndDisplayAcrossSwitches() throws Exception {
+        DaemonConfig cfg = new DaemonConfig(new File(tmpDir.getRoot(), "stage-park.conf"));
+        cfg.updateRuntimeConfig(BridgeProtocol.INPUT_BACKEND_AUTO, 4, 2560, 1600, 360);
+        RecordingDriver driver = new RecordingDriver();
+        VirtualDisplayPool pool = new VirtualDisplayPool(driver, 4, false);
+        FakeRuntime runtime = new FakeRuntime(driver.events);
+        CompositorEngine engine = new CompositorEngine(cfg, pool, runtime, null);
+        int wid = engine.openOrFocusWindow("com.example.stage", "", 0, 0, 0, 0);
+        int display = engine.attachWindowSurface(wid, new Object(), 800, 600, 240, 60f);
+        int task = engine.getWindowSnapshot(wid).taskId;
+        int detachBefore = driver.detachSurfaceCount;
+        for (int i = 0; i < 4; i++) {
+            assertTrue(engine.performWindowAction(wid, BridgeProtocol.WIN_ACTION_STAGE_PARK, null));
+            WindowSession parked = engine.getWindowSnapshot(wid);
+            assertTrue(parked.stageParked);
+            assertTrue(parked.isMinimized());
+            assertTrue(parked.isLive());
+            assertEquals(display, parked.displayId);
+            assertEquals(task, parked.taskId);
+            assertEquals(0L, parked.minimizedAtMs);
+            assertTrue(engine.performWindowAction(wid, BridgeProtocol.WIN_ACTION_FOCUS, null));
+            assertFalse(engine.getWindowSnapshot(wid).stageParked);
+        }
+        assertEquals(1, runtime.launchCount);
+        assertEquals(detachBefore, driver.detachSurfaceCount);
+        assertEquals(0, driver.releaseDisplayCount);
+        assertTrue(engine.performWindowAction(wid, BridgeProtocol.WIN_ACTION_STAGE_PARK, null));
+        assertTrue(engine.performWindowAction(wid, BridgeProtocol.WIN_ACTION_MINIMIZE, null));
+        assertFalse(engine.getWindowSnapshot(wid).stageParked);
+        assertEquals(BridgeProtocol.STATE_MINIMIZED, engine.getWindowSnapshot(wid).state);
+        assertTrue(driver.detachSurfaceCount > detachBefore);
+    }
+
+    @Test
     public void testFullscreenMinimizeKeepsVirtualDisplayAliveAndCloseRemovesTaskBeforeDisplay() throws Exception {
         DaemonConfig cfg = new DaemonConfig(new File(tmpDir.getRoot(), "c2.conf"));
         cfg.updateRuntimeConfig(BridgeProtocol.INPUT_BACKEND_AUTO, 4, 2560, 1600, 360);

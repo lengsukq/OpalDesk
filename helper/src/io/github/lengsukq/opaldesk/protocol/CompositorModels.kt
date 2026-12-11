@@ -392,10 +392,11 @@ data class CompositorWindow(
     val widgetActionPending: Boolean = false,
     val orientationBaseFrame: WindowRect? = null,
     val appOrientationDirection: Int = 0,
+    val stageParked: Boolean = false,
 ) {
     val isLive: Boolean get() = state == BridgeProtocol.WinState.LIVE && displayId > 0
     val isHibernated: Boolean get() = state == BridgeProtocol.WinState.HIBERNATED
-    val isMinimized: Boolean get() = state == BridgeProtocol.WinState.MINIMIZED
+    val isMinimized: Boolean get() = stageParked || state == BridgeProtocol.WinState.MINIMIZED
     val isMaximized: Boolean get() = presentation == BridgeProtocol.Presentation.MAXIMIZED
     val isFullscreen: Boolean get() = presentation == BridgeProtocol.Presentation.FULLSCREEN
     val isSecondaryProfile: Boolean get() = userId > 0
@@ -489,6 +490,7 @@ object CompositorSceneParser {
                                     o.optInt("orientationBaseRight"), o.optInt("orientationBaseBottom"))
                             } else null,
                             appOrientationDirection = o.optInt("appOrientationDirection", 0),
+                            stageParked = o.optBoolean("stageParked", false),
                             zOrder = o.optInt("zOrder", 0),
                             focused = o.optBoolean("focused", false),
                             snapshotVersion = o.optLong("snapshotVer", 0L),

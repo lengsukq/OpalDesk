@@ -54,6 +54,20 @@ internal fun StageManagerHost(
     val state = ui.stage.groups
     val busy = ui.stage.busy
 
+    // A renderer/Activity may be recreated while the daemon still owns live parked tasks.
+    // If Stage is no longer enabled, unpark those tasks instead of stranding them invisibly.
+    val orphanedParkedIds = if (!ui.stageRequested && state == null && !busy)
+        scene.windows.filter { it.stageParked }.map { it.windowId }.sorted() else emptyList()
+    LaunchedEffect(connected, orphanedParkedIds) {
+        if (connected && orphanedParkedIds.isNotEmpty()) withContext(Dispatchers.IO) {
+            for (id in orphanedParkedIds) {
+                BridgeClient.updateWindowFrameSync(id, 0, 0, 0, 0, BridgeProtocol.Presentation.STAGE_RESTORE)
+                BridgeClient.performWindowActionSync(id, BridgeProtocol.WinAction.FOCUS)
+            }
+            BridgeClient.refreshSceneSnapshot()
+        }
+    }
+
     fun planForGroup(groupId: Int, windows: List<io.github.lengsukq.opaldesk.protocol.CompositorWindow>): Pair<StageLayoutStamp, Map<Int, WindowRect>>? {
         val area = stageWorkArea ?: return null
         val ids = windows.map { it.windowId }.sorted()
@@ -161,7 +175,7 @@ internal fun StageManagerHost(
                 val restored = mutableSetOf<Int>()
                 var ok = true
                 for (id in change.minimize) {
-                    if (BridgeClient.performWindowActionSync(id, BridgeProtocol.WinAction.MINIMIZE)) minimized.add(id)
+                    if (BridgeClient.performWindowActionSync(id, BridgeProtocol.WinAction.STAGE_PARK)) minimized.add(id)
                     else { ok = false; break }
                 }
                 if (ok && !disable) {
@@ -192,7 +206,7 @@ internal fun StageManagerHost(
                             else BridgeClient.updateWindowFrameSync(id, 0, 0, 0, 0, BridgeProtocol.Presentation.STAGE_RESTORE)
                         if (reverted && id !in managed) stageApplied.remove(id)
                     }
-                    for (id in restored.toList()) if (BridgeClient.performWindowActionSync(id, BridgeProtocol.WinAction.MINIMIZE)) restored.remove(id)
+                    for (id in restored.toList()) if (BridgeClient.performWindowActionSync(id, BridgeProtocol.WinAction.STAGE_PARK)) restored.remove(id)
                     for (id in minimized.toList()) if (BridgeClient.performWindowActionSync(id, BridgeProtocol.WinAction.FOCUS)) minimized.remove(id)
                     priorFocus?.let { BridgeClient.performWindowActionSync(it, BridgeProtocol.WinAction.FOCUS) }
                 }
@@ -303,6 +317,7 @@ internal fun StageManagerHost(
         }
         if (ui.stageRequested && current == null) {
             val initial = StageTaskGroups.startDesktop(scene.windows.map { it.windowId }, scene.focusedWindow?.windowId, scene.visibleWindows.map { it.windowId }.toSet(), scene.windows.associate { it.windowId to it.appKey }) { label("任务组 $it", "Group $it") }
+                .copy(hiddenByStage = scene.windows.filter { it.stageParked }.map { it.windowId }.toSet())
             ui.stage.groups = initial
             transition(initial, initial.activeId)
         } else if (!ui.stageRequested && current != null) {

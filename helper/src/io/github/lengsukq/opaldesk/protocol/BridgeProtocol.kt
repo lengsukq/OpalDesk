@@ -255,6 +255,7 @@ object BridgeProtocol {
     object WinAction {
         const val FOCUS = 1
         const val MINIMIZE = 2
+        const val STAGE_PARK = 13
         const val TOGGLE_MAXIMIZE = 3
         const val CLOSE = 4
         const val SEND_BACK = 5

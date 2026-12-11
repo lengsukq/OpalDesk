@@ -88,6 +88,28 @@ internal fun StageTaskRail(ui: WorkspaceUiState, scene: CompositorScene, connect
     // A window may intentionally occupy the rail area. Keep a small edge handle
     // available rather than intercepting input over the application.
     val collapsed = (autoHideRail || activeOverlaps) && !reveal
+    // Sample the already-mounted textures rather than allocating a second VD/Surface.
+    // Bound readbacks across all groups; stop sampling when the rail is hidden.
+    val livePreviews = remember { mutableStateMapOf<Int, android.graphics.Bitmap>() }
+    val previewIds = inactive.flatMap { group ->
+        scene.windows.filter { it.windowId in group.windows }.sortedByDescending { it.zOrder }.take(3)
+            .filter { it.stageParked && it.isLive }.map { it.windowId }
+    }.distinct()
+    LaunchedEffect(previewIds, collapsed) {
+        livePreviews.keys.retainAll(previewIds.toSet())
+        if (collapsed || previewIds.isEmpty()) return@LaunchedEffect
+        var cursor = 0
+        while (true) {
+            repeat(minOf(3, previewIds.size)) {
+                val id = previewIds[cursor % previewIds.size]
+                cursor = (cursor + 1) % previewIds.size
+                if (LiveWindowPreviewRegistry.hasRenderedSurface(id)) {
+                    LiveWindowPreviewRegistry.captureLivePreview(id, 160)?.let { livePreviews[id] = it }
+                }
+            }
+            kotlinx.coroutines.delay(200L)
+        }
+    }
     val slide by animateFloatAsState(if (collapsed) 0f else 1f, tween(230, easing = DesktopMotion.Ease), label = "stageRailReveal")
     LaunchedEffect(collapsed) {
         if (collapsed) { ui.stage.dropTargets.clear(); ui.stage.railBounds = null; ui.stage.menuGroupId = null }
@@ -179,7 +201,7 @@ internal fun StageTaskRail(ui: WorkspaceUiState, scene: CompositorScene, connect
                         }
                         previews.forEachIndexed { index, win ->
                             val shape = OpalShapes.compact
-                            val bmp = LiveWindowPreviewRegistry.getCachedPreview(win.windowId)
+                            val bmp = livePreviews[win.windowId] ?: LiveWindowPreviewRegistry.getCachedPreview(win.windowId)
                             Box(Modifier.fillMaxWidth(.82f).height(56.dp)
                                 .offset(x = ((index - previews.lastIndex) * 5).dp, y = ((index - previews.lastIndex) * 5 - 4).dp)
                                 .clip(shape).background(OpalPalette.GlassSurface)
@@ -272,7 +294,7 @@ internal fun StageTaskRail(ui: WorkspaceUiState, scene: CompositorScene, connect
                 onMerge = { ui.stage.mergeRequest = editingGroup.id; ui.stage.menuGroupId = null },
                 onSave = {
                     val saved = TaskLayoutPresetStore.saveCurrentScene(ctx, scene.copy(windows = members.map { win ->
-                        if (win.windowId in state.hiddenByStage) win.copy(state = BridgeProtocol.WinState.LIVE) else win
+                        if (win.windowId in state.hiddenByStage) win.copy(state = BridgeProtocol.WinState.LIVE, stageParked = false) else win
                     }), { pkg, userId -> ui.allApps.firstOrNull { it.pkg == pkg && it.userId == userId }?.label ?: pkg }, editingGroup.name)
                     Toast.makeText(ctx, if (saved != null) label("已保存任务布局", "Layout saved") else label("没有可保存的窗口", "No windows to save"), Toast.LENGTH_SHORT).show()
                     ui.stage.menuGroupId = null
@@ -284,7 +306,7 @@ internal fun StageTaskRail(ui: WorkspaceUiState, scene: CompositorScene, connect
         val dragged = draggingId?.let { id -> state.groups.firstOrNull { it.id == id } }
         if (dragged != null) {
             val win = scene.windows.filter { it.windowId in dragged.windows }.maxByOrNull { it.zOrder }
-            val bmp = win?.let { LiveWindowPreviewRegistry.getCachedPreview(it.windowId) }
+            val bmp = win?.let { livePreviews[it.windowId] ?: LiveWindowPreviewRegistry.getCachedPreview(it.windowId) }
             val width = 96.dp
             val height = 64.dp
             Box(Modifier.offset {

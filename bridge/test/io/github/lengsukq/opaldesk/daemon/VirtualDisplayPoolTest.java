@@ -176,6 +176,24 @@ public class VirtualDisplayPoolTest {
     }
 
     @Test
+    public void stageMembersAreNotEvictedAtCapacity() {
+        FakeDisplayDriver driver = new FakeDisplayDriver();
+        VirtualDisplayPool pool = new VirtualDisplayPool(driver, 2, false);
+        WindowSession parked = makeSession(1, 501, 1000L, BridgeProtocol.STATE_LIVE, false);
+        parked.stageParked = true;
+        WindowSession active = makeSession(2, 502, 2000L, BridgeProtocol.STATE_LIVE, true);
+        active.preStageFrame = active.frame;
+        WindowSession incoming = makeSession(3, 503, 3000L, BridgeProtocol.STATE_LIVE, false);
+        List<WindowSession> all = Arrays.asList(parked, active, incoming);
+        assertNotNull(pool.acquireOrBind(parked, "s1", 800, 560, 200, 60f, all, null));
+        assertNotNull(pool.acquireOrBind(active, "s2", 800, 560, 200, 60f, all, null));
+        assertNull(pool.acquireOrBind(incoming, "s3", 800, 560, 200, 60f, all, null));
+        assertNotNull(pool.getLease(1));
+        assertNotNull(pool.getLease(2));
+        assertEquals(2, pool.getActiveCount());
+    }
+
+    @Test
     public void testLruEvictionCapturesSnapshotAndPrefersMinimizedThenOldestBackground() {
         FakeDisplayDriver driver = new FakeDisplayDriver();
         VirtualDisplayPool pool = new VirtualDisplayPool(driver, 3, false);
