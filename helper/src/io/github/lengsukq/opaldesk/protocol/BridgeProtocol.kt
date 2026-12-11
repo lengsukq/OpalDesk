@@ -136,6 +136,7 @@ object BridgeProtocol {
         const val INPUT_BINDING_CAPTURE = 57
         const val SET_FORCE_PHONE_SPEAKER = 58
         const val SET_WIRED_DISPLAY_ROTATION = 59
+        const val ENABLE_CONNECTED_EXTERNAL_DISPLAYS = 109
         // Transaction 60 retired: old independent-window parcel layout.
         const val OPEN_INDEPENDENT_WINDOW = 69
         const val HOLD_RESOURCE_RECLAIM = 61

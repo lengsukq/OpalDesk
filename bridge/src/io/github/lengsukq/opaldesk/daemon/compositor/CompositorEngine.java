@@ -101,6 +101,7 @@ public final class CompositorEngine {
             Set<Integer> alive = collectAliveTaskIds();
             return alive != null && alive.contains(taskId);
         }
+        default int inspectTaskDisplayId(int taskId) { return -1; }
         Set<Integer> collectAliveTaskIds();
         void removeTask(int taskId);
         void forceStopPackage(String pkg);
@@ -152,6 +153,9 @@ public final class CompositorEngine {
                     @Override public void markDirtyAndNotifyLocked() { CompositorEngine.this.markDirtyAndNotifyLocked(); }
                     @Override public void performAction(int windowId, int action, boolean forceStopOnClose) {
                         performWindowActionInternal(windowId, action, null, forceStopOnClose);
+                    }
+                    @Override public boolean detachMovedToHostWindow(int windowId, java.util.function.Predicate<WindowSession> guard) {
+                        return detachWindowMovedToHostInternal(windowId, guard);
                     }
                     @Override public boolean performGuardedAction(int windowId, int action, boolean forceStopOnClose,
                             java.util.function.Predicate<WindowSession> guard) {
@@ -701,6 +705,38 @@ public final class CompositorEngine {
 
     public boolean performWindowAction(int windowId, int action, byte[] optionalPreMinimizeSnapshot) {
         return performWindowActionInternal(windowId, action, optionalPreMinimizeSnapshot, true);
+    }
+
+    /**
+     * Detaches an OpalDesk window session and releases its VirtualDisplay without removing or
+     * force-stopping the underlying Android task, used when the task has migrated back to host
+     * Display 0 (e.g. user switched to the app on the tablet).
+     */
+    private boolean detachWindowMovedToHostInternal(int windowId, java.util.function.Predicate<WindowSession> guard) {
+        int displayToRelease = -1;
+        boolean allSurfacesNowDetached;
+        synchronized (lock) {
+            WindowSession ws = sessionsById.get(windowId);
+            if (ws == null || !guard.test(ws)) return false;
+            long now = System.currentTimeMillis();
+            layoutManager.rememberWindowBoundsLocked(ws);
+            sessionsById.remove(windowId);
+            Object closeSurf = attachedSurfaces.remove(windowId);
+            if (closeSurf != null) runtimeBridge.releaseSurfaceHandle(closeSurf);
+            if (ws.displayId > 0) {
+                vdPool.detachSurfaceOnly(windowId);
+                displayToRelease = ws.displayId;
+            }
+            layoutManager.promoteTopVisibleFocusLocked(sessionsById.values(), now);
+            allSurfacesNowDetached = attachedSurfaces.isEmpty();
+            markDirtyAndNotifyLocked();
+        }
+        if (displayToRelease > 0) {
+            vdPool.releaseLease(windowId);
+            runtimeBridge.onDisplayReleased(displayToRelease);
+        }
+        if (allSurfacesNowDetached) runtimeBridge.onAllClientSurfacesDetached();
+        return true;
     }
 
     private boolean performWindowActionInternal(

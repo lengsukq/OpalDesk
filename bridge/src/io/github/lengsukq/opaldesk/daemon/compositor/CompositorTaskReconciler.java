@@ -3,6 +3,7 @@ package io.github.lengsukq.opaldesk.daemon.compositor;
 import io.github.lengsukq.opaldesk.daemon.DaemonConfig;
 import io.github.lengsukq.opaldesk.daemon.DisplayGeometryUtil;
 import io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol;
+import io.github.lengsukq.opaldesk.daemon.platform.TaskLaunchPolicy;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -19,6 +20,7 @@ final class CompositorTaskReconciler {
     interface ActionDispatcher {
         void markDirtyAndNotifyLocked();
         void performAction(int windowId, int action, boolean forceStopOnClose);
+        boolean detachMovedToHostWindow(int windowId, java.util.function.Predicate<WindowSession> guard);
         boolean performGuardedAction(int windowId, int action, boolean forceStopOnClose,
                 java.util.function.Predicate<WindowSession> guard);
     }
@@ -172,6 +174,14 @@ final class CompositorTaskReconciler {
             }
             if (ws.lastActiveAtMs != activeAt) return false;
         }
+        if (!stillRunningInBg && taskId > 0
+                && runtimeBridge.taskIdentityMatches(taskId, pkg, userId)
+                && TaskLaunchPolicy.isTaskMovedToHostDisplay(runtimeBridge.inspectTaskDisplayId(taskId), displayId)) {
+            dispatcher.detachMovedToHostWindow(windowId, ws -> sameTarget.test(ws)
+                    && ws.lastResizeAtMs == resizeAt && ws.lastActiveAtMs == activeAt
+                    && !inResizeGrace(ws, System.currentTimeMillis()));
+            return false;
+        }
         boolean applied = dispatcher.performGuardedAction(windowId,
                 stillRunningInBg ? BridgeProtocol.WIN_ACTION_MINIMIZE : BridgeProtocol.WIN_ACTION_CLOSE,
                 stillRunningInBg,
@@ -189,6 +199,9 @@ final class CompositorTaskReconciler {
         List<String> checkPkgs = new ArrayList<>();
         List<Integer> checkUserIds = new ArrayList<>();
         List<Boolean> independentChecks = new ArrayList<>();
+        Map<Integer, WindowSession> observedSessions = new LinkedHashMap<>();
+        Map<Integer, String> observedUniqueIds = new LinkedHashMap<>();
+        Map<Integer, Long> observedLaunchTimes = new LinkedHashMap<>();
 
         synchronized (lock) {
             if (sessionsById.isEmpty()) return;
@@ -200,6 +213,9 @@ final class CompositorTaskReconciler {
                     checkPkgs.add(ws.pkg);
                     checkUserIds.add(ws.userId);
                     independentChecks.add(ws.independentTask);
+                    observedSessions.put(ws.windowId, ws);
+                    observedUniqueIds.put(ws.windowId, ws.vdUniqueId);
+                    observedLaunchTimes.put(ws.windowId, ws.lastLaunchAtMs);
                 }
             }
         }
@@ -207,23 +223,37 @@ final class CompositorTaskReconciler {
         Set<Integer> aliveTids = runtimeBridge.collectAliveTaskIds();
         Map<Integer, Integer> discoveredVisibleTasks = new LinkedHashMap<>();
         Map<Integer, Boolean> stillRunningBg = new LinkedHashMap<>();
+        Map<Integer, Boolean> movedToHostDisplay = new LinkedHashMap<>();
+        Map<Integer, Integer> checkedTasks = new LinkedHashMap<>();
+        // Session identity is captured before querying Android's task service.
         Map<Integer, Integer> checkedDisplays = new LinkedHashMap<>();
         for (int i = 0; i < checkWindowIds.size(); i++) {
             int wid = checkWindowIds.get(i);
             int dId = checkDisplayIds.get(i);
             checkedDisplays.put(wid, dId);
+            int tid = checkTaskIds.get(i);
+            checkedTasks.put(wid, tid);
             int topVisibleTid = independentChecks.get(i)
                     ? runtimeBridge.findOwnedVisibleTask(dId, checkPkgs.get(i), checkUserIds.get(i), checkTaskIds.get(i))
                     : runtimeBridge.findTopVisibleTaskIdOnDisplay(dId, checkPkgs.get(i), checkUserIds.get(i));
             if (topVisibleTid > 0) {
                 discoveredVisibleTasks.put(wid, topVisibleTid);
             } else {
-                stillRunningBg.put(wid, runtimeBridge.isTaskRunningWithActivities(checkTaskIds.get(i), dId));
+                boolean bgOnSameDisplay = runtimeBridge.isTaskRunningWithActivities(tid, dId);
+                stillRunningBg.put(wid, bgOnSameDisplay);
+                if (!bgOnSameDisplay && tid > 0) {
+                    int currentTaskDisp = runtimeBridge.inspectTaskDisplayId(tid);
+                    if (TaskLaunchPolicy.isTaskMovedToHostDisplay(currentTaskDisp, dId)
+                            && runtimeBridge.taskIdentityMatches(tid, checkPkgs.get(i), checkUserIds.get(i))) {
+                        movedToHostDisplay.put(wid, Boolean.TRUE);
+                    }
+                }
             }
         }
 
         List<Integer> toMinimize = new ArrayList<>();
         List<Integer> toClose = new ArrayList<>();
+        List<Integer> toDetachMovedToHost = new ArrayList<>();
         synchronized (lock) {
             boolean dirty = false;
             for (WindowSession ws : sessionsById.values()) {
@@ -248,6 +278,15 @@ final class CompositorTaskReconciler {
                     // Off-surface VirtualDisplay resize momentarily toggles Display.STATE_OFF and
                     // triggers Activity reconfiguration; never treat that transient as backgrounded.
                     continue;
+                } else if (Boolean.TRUE.equals(movedToHostDisplay.get(ws.windowId))
+                        && java.util.Objects.equals(checkedDisplays.get(ws.windowId), ws.displayId)
+                        && java.util.Objects.equals(checkedTasks.get(ws.windowId), ws.taskId)
+                        && (now - ws.lastLaunchAtMs) > 2500L) {
+                    // User switched this app onto Display 0 (tablet); detach OpalDesk window
+                    // cleanly without calling removeTask so the Display 0 app stays alive.
+                    System.out.println("OPALDESK_TASK_MOVED_TO_HOST_DETACH wid=" + ws.windowId
+                            + " pkg=" + ws.pkg + " tid=" + ws.taskId);
+                    toDetachMovedToHost.add(ws.windowId);
                 } else if (ws.taskId > 0
                         && aliveTids != null
                         && !aliveTids.isEmpty()
@@ -309,6 +348,18 @@ final class CompositorTaskReconciler {
 
         for (int wid : toMinimize) {
             dispatcher.performAction(wid, BridgeProtocol.WIN_ACTION_MINIMIZE, true);
+        }
+        for (int wid : toDetachMovedToHost) {
+            int expectedDisplay = checkedDisplays.get(wid);
+            int expectedTask = checkedTasks.get(wid);
+            if (TaskLaunchPolicy.isTaskMovedToHostDisplay(runtimeBridge.inspectTaskDisplayId(expectedTask), expectedDisplay)) {
+                dispatcher.detachMovedToHostWindow(wid, ws -> ws == observedSessions.get(wid)
+                        && ws.isLive() && ws.displayId == expectedDisplay && ws.taskId == expectedTask
+                        && java.util.Objects.equals(ws.vdUniqueId, observedUniqueIds.get(wid))
+                        && java.util.Objects.equals(ws.lastLaunchAtMs, observedLaunchTimes.get(wid))
+                        && runtimeBridge.taskIdentityMatches(expectedTask, ws.pkg, ws.userId)
+                        && !inResizeGrace(ws, System.currentTimeMillis()));
+            }
         }
         for (int wid : toClose) {
             dispatcher.performAction(wid, BridgeProtocol.WIN_ACTION_CLOSE, false);

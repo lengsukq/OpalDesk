@@ -907,6 +907,11 @@ public final class BridgeBinderService extends Binder {
                 if (reply != null) reply.writeInt(1);
                 return true;
             }
+            case BridgeProtocol.TX_ENABLE_CONNECTED_EXTERNAL_DISPLAYS: {
+                int count = services != null ? services.enableConnectedExternalDisplays() : 0;
+                if (reply != null) reply.writeInt(count);
+                return true;
+            }
             case BridgeProtocol.TX_SET_WIRED_DISPLAY_ROTATION: {
                 int displayId = data.readInt();
                 int rotation = data.readInt();

@@ -139,6 +139,23 @@ internal fun ConsoleExternalDisplayCard(
             modifier = Modifier.fillMaxWidth(),
         )
 
+        var recoveringDisplay by remember { mutableIntStateOf(0) }
+        Spacer(Modifier.height(8.dp))
+        OpalButton(
+            label = stringResource(R.string.display_recover_external),
+            filled = false, compact = true, enabled = status.connected && recoveringDisplay == 0,
+            onClick = {
+                recoveringDisplay = 1
+                BridgeClient.enableConnectedExternalDisplaysAsync { count ->
+                    recoveringDisplay = 0
+                    BridgeService.requestExternalDisplayRescan(500L)
+                    Toast.makeText(ctx, ctx.getString(if (count > 0) R.string.display_recover_external_ok
+                        else R.string.display_recover_external_none), Toast.LENGTH_SHORT).show()
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+
         if (detectedExtDisplays.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -551,6 +551,9 @@ object BridgeClient {
         triggerHotspotSyncImpl(clientId, nonceHex, hmacHex)
 
     // ---- Display, Input, DPI, Profile & IME Facade (BridgeClientDisplayPrefs.kt) ----
+    fun enableConnectedExternalDisplaysAsync(onDone: (Int) -> Unit) =
+        enableConnectedExternalDisplaysAsyncImpl(onDone)
+
     fun setExternalDisplayModeAsync(
         displayId: Int,
         width: Int,

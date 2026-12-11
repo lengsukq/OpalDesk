@@ -428,7 +428,7 @@ public final class AndroidDisplayDriver
         if (displayId <= 0 || PackagePolicy.isBlockedWindowPkg(pkg)) return CompositorEngine.LAUNCH_REJECTED;
         int existing = taskApi.findExactTaskOnDisplay(displayId, pkg, userId);
         if (existing > 0 && (ownedTaskId <= 0 || existing == ownedTaskId)) {
-            services.focusDisplay(displayId);
+            focusConfirmedLaunchTarget(displayId, pkg, userId, existing);
             return existing;
         }
         if (ownedTaskId > 0) {
@@ -449,7 +449,7 @@ public final class AndroidDisplayDriver
         if (!startActivityWithAmFallback(intent, opts, displayId, false, userId)) return CompositorEngine.LAUNCH_REJECTED;
         for (int i = 0; i < 10; i++) {
             int task = taskApi.findExactTaskOnDisplay(displayId, pkg, userId);
-            if (task > 0) { services.focusDisplay(displayId); return task; }
+            if (task > 0) { focusConfirmedLaunchTarget(displayId, pkg, userId, task); return task; }
             SystemClock.sleep(50L);
         }
         return CompositorEngine.LAUNCH_REJECTED;
@@ -533,7 +533,7 @@ public final class AndroidDisplayDriver
             }
             return existingOnTarget;
         }
-        services.focusDisplay(displayId);
+        services.focusDisplayTaskOnly(displayId);
         SystemClock.sleep(60L);
         int topTid = taskApi.findTopTaskIdOnDisplay(displayId, pkg, safeUserId);
         // On ColorOS / OEM ROMs where a background Display-0 task refuses to reparent via moveRootTaskToDisplay,
@@ -543,7 +543,7 @@ public final class AndroidDisplayDriver
             SystemClock.sleep(80L);
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK);
             startActivityWithAmFallback(launchIntent, launchOpts, displayId, true, safeUserId);
-            services.focusDisplay(displayId);
+            services.focusDisplayTaskOnly(displayId);
             SystemClock.sleep(80L);
             topTid = taskApi.findTopTaskIdOnDisplay(displayId, pkg, safeUserId);
         } else if (topTid > 0 && !cleanedBeforeLaunch && existingTaskId <= 0 && candidateTid > 0 && candidateDisplayId <= 0) {
@@ -557,13 +557,14 @@ public final class AndroidDisplayDriver
                 SystemClock.sleep(80L);
                 launchIntent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK);
                 startActivityWithAmFallback(launchIntent, launchOpts, displayId, true, safeUserId);
-                services.focusDisplay(displayId);
+                services.focusDisplayTaskOnly(displayId);
                 SystemClock.sleep(80L);
                 topTid = taskApi.findTopTaskIdOnDisplay(displayId, pkg, safeUserId);
             }
         }
         int resolvedTid = (topTid > 0) ? topTid
                 : (existingOnTarget > 0 ? existingOnTarget : taskApi.findRunningOrRecentTaskForPackage(pkg, safeUserId));
+        focusConfirmedLaunchTarget(displayId, pkg, safeUserId, topTid);
         System.out.println("OPALDESK_LAUNCH_START_OK pkg=" + pkg + " user=" + safeUserId
                 + " displayId=" + displayId + " tid=" + resolvedTid);
         reconcileTaskLocalInset(displayId, resolvedTid);
@@ -596,9 +597,10 @@ public final class AndroidDisplayDriver
                     + " displayId=" + displayId);
             return -1;
         }
-        services.focusDisplay(displayId);
+        services.focusDisplayTaskOnly(displayId);
         SystemClock.sleep(100L);
         int topTid = taskApi.findTopTaskIdOnDisplay(displayId, pkg, safeUserId);
+        focusConfirmedLaunchTarget(displayId, pkg, safeUserId, topTid);
         int resolvedTid = (topTid > 0) ? topTid : taskApi.findRunningOrRecentTaskForPackage(pkg, safeUserId);
         System.out.println("OPALDESK_RELOAD_FRESH_OK pkg=" + pkg + " user=" + safeUserId
                 + " displayId=" + displayId + " tid=" + resolvedTid);
@@ -632,14 +634,32 @@ public final class AndroidDisplayDriver
                     + " cls=" + cls + " displayId=" + displayId);
             return taskApi.findTopTaskIdOnDisplay(displayId, pkg, safeUserId);
         }
-        services.focusDisplay(displayId);
+        services.focusDisplayTaskOnly(displayId);
         SystemClock.sleep(60L);
         int topTid = taskApi.findTopTaskIdOnDisplay(displayId, pkg, safeUserId);
+        focusConfirmedLaunchTarget(displayId, pkg, safeUserId, topTid);
         int resolvedTid = (topTid > 0) ? topTid : taskApi.findRunningOrRecentTaskForPackage(pkg, safeUserId);
         System.out.println("OPALDESK_LAUNCH_EXPLICIT_OK pkg=" + pkg + " user=" + safeUserId
                 + " cls=" + cls + " displayId=" + displayId + " tid=" + resolvedTid);
         reconcileTaskLocalInset(displayId, resolvedTid);
         return resolvedTid;
+    }
+
+    /**
+     * Activity launch acknowledgement is not proof of a visible window. Do not move a newly
+     * created empty virtual display to global top focus: Display 0 can otherwise lose its
+     * focused window while the new app is still starting. Input routing can focus it later.
+     */
+    private void focusConfirmedLaunchTarget(int displayId, String pkg, int userId, int taskId) {
+        if (taskId <= 0) return;
+        int visibleTaskId = taskApi.findTopVisibleTaskIdOnDisplay(displayId, pkg, userId);
+        if (TaskLaunchPolicy.shouldPromoteLaunchedDisplay(taskId, visibleTaskId,
+                visibleTaskId == taskId && taskApi.matchesTaskIdentity(taskId, pkg, userId))) {
+            services.focusDisplay(displayId);
+        } else {
+            System.out.println("OPALDESK_LAUNCH_FOCUS_DEFERRED displayId=" + displayId
+                    + " taskId=" + taskId + " visibleTaskId=" + visibleTaskId);
+        }
     }
 
     private void reconcileTaskLocalInset(int displayId, int taskId) {

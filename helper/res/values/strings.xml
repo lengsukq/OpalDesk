@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="peer_av1_beta">Receive with AV1 (Beta)</string>
+    <string name="peer_av1_beta_desc">Requires hardware support on both devices. Applies to the next connection.</string>
     <string name="usb_adb_forward_title">Connect USB ADB device</string>
     <string name="usb_adb_forward_empty">No USB ADB devices. Check the OTG cable and USB debugging.</string>
     <string name="usb_adb_title">USB ADB direct connection (Beta)</string>
@@ -1280,4 +1282,10 @@
     <string name="wifi_share_error_usb">No active USB tethering interface was found.</string>
     <string name="wifi_share_error_engine">The engine is unavailable. Reconnect it and try again.</string>
     <string name="wifi_share_error_generic">Could not start sharing. Check the diagnostic log for details.</string>
+    <string name="settings_dex_settings_icon_title">Show desktop DeX Settings icon</string>
+    <string name="settings_dex_settings_icon_sub">DeX Settings remains available from the desktop context menu.</string>
+    <string name="workspace_dex_settings_hidden_toast">DeX Settings shortcut hidden. Restore it in Desktop &amp; Maintenance.</string>
+    <string name="display_recover_external">Recover connected monitor</string>
+    <string name="display_recover_external_ok">External display recovery requested</string>
+    <string name="display_recover_external_none">No recoverable external display found</string>
 </resources>

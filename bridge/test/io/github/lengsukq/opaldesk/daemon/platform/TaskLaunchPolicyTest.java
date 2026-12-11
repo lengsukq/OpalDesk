@@ -13,6 +13,14 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 public class TaskLaunchPolicyTest {
+    @Test
+    public void launchFocusRequiresVisibleMatchingTask() {
+        org.junit.Assert.assertFalse(TaskLaunchPolicy.shouldPromoteLaunchedDisplay(12, -1, false));
+        org.junit.Assert.assertFalse(TaskLaunchPolicy.shouldPromoteLaunchedDisplay(12, 13, true));
+        org.junit.Assert.assertFalse(TaskLaunchPolicy.shouldPromoteLaunchedDisplay(12, 12, false));
+        org.junit.Assert.assertFalse(TaskLaunchPolicy.shouldPromoteLaunchedDisplay(-1, -1, true));
+        org.junit.Assert.assertTrue(TaskLaunchPolicy.shouldPromoteLaunchedDisplay(12, 12, true));
+    }
 
     static final class FakeRect {
         public final int left;

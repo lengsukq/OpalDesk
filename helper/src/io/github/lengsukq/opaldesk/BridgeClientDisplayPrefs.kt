@@ -196,6 +196,15 @@ internal fun BridgeClient.launchExternalDesktopOnDisplayAsyncImpl(
     }
 }
 
+internal fun BridgeClient.enableConnectedExternalDisplaysAsyncImpl(onDone: (Int) -> Unit) {
+    ioExec.execute {
+        val svc = getService()
+        val count = if (svc != null) transact(svc, BridgeProtocol.Tx.ENABLE_CONNECTED_EXTERNAL_DISPLAYS,
+            oneway = false, writeArgs = {}) { it.readInt() } ?: 0 else 0
+        mainHandler.post { onDone(count) }
+    }
+}
+
 internal fun BridgeClient.setGlobalCustomDpiAsyncImpl(ctx: Context?, globalCustomDpi: Int) {
     bindAppContext(ctx)
     val updated = ProfileConfigStore.setWorkingGlobalCustomDpi(globalCustomDpi)

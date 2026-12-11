@@ -72,6 +72,27 @@ public class CompositorEngineTest {
         assertNull(engine.getDirectRemoteWindow(withBlocker));
     }
 
+    @Test public void migratedHostTaskIsDetachedWithoutRemovingOrForceStoppingIt() {
+        DaemonConfig cfg = new DaemonConfig(new File(tmpDir.getRoot(), "migrate-host.conf"));
+        cfg.updateRuntimeConfig(BridgeProtocol.INPUT_BACKEND_AUTO, 4, 1920, 1080, 220);
+        RecordingDriver driver = new RecordingDriver();
+        FakeRuntime runtime = new FakeRuntime(driver.events);
+        CompositorEngine engine = new CompositorEngine(cfg, new VirtualDisplayPool(driver, 4, false), runtime, null);
+        int wid = engine.openOrFocusWindow("com.example.migrate", "", 0, 0, 0, 0);
+        engine.attachWindowSurface(wid, new Object(), 0, 0, 0, 60f);
+        WindowSession ws = engine.getWindowSnapshot(wid);
+        int tid = ws.taskId;
+        runtime.topTaskByDisplay.remove(ws.displayId);
+        runtime.visibleTaskByDisplay.remove(ws.displayId);
+        runtime.runningBgTasks.remove(tid);
+        runtime.taskDisplayOverride.put(tid, 0);
+        engine.reconcileWithSystemTasks(ws.lastLaunchAtMs + 5000L);
+        assertNull(engine.getWindowSnapshot(wid));
+        assertFalse(runtime.removedTasks.contains(tid));
+        assertTrue(runtime.forceStoppedPackages.isEmpty());
+        assertTrue(runtime.aliveTasks.contains(tid));
+    }
+
     @Rule
     public TemporaryFolder tmpDir = new TemporaryFolder();
 
@@ -225,6 +246,11 @@ public class CompositorEngineTest {
         final AtomicInteger nextTaskId = new AtomicInteger(900);
         final Set<Integer> aliveTasks = new HashSet<>();
         final Set<Integer> runningBgTasks = new HashSet<>();
+        final Map<Integer, Integer> taskDisplayOverride = new HashMap<>();
+
+        @Override public int inspectTaskDisplayId(int taskId) {
+            return taskDisplayOverride.getOrDefault(taskId, -1);
+        }
         final Map<Integer, Integer> topTaskByDisplay = new HashMap<>();
         final Map<Integer, List<Integer>> allTasksByDisplay = new HashMap<>();
         final Map<Integer, Integer> visibleTaskByDisplay = new HashMap<>();

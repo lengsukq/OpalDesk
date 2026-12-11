@@ -13,11 +13,15 @@ import io.github.lengsukq.opaldesk.daemon.util.ShellCommand;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -170,7 +174,8 @@ final class AndroidDisplayPowerHelper {
     boolean setPrimaryPhysicalDisplayPower(boolean screenOn) {
         synchronized (screenTransitionLock) {
             if (pseudoScreenOff) return !screenOn || setPseudoScreenOff(false);
-            if (!screenOn && !hostScreenOff && preferPseudoBlackout.getAsBoolean()) {
+            if (!screenOn && !hostScreenOff &&
+                    (preferPseudoBlackout.getAsBoolean() || !wakeMonitor.hasReadableWakeDevice())) {
                 if (pendingMirrorCaptures > 0 || !allowPseudoBlackout.getAsBoolean()) {
                     System.out.println("OPALDESK_PSEUDO_BLACKOUT_UNAVAILABLE mode=mirror_or_no_extended_session");
                     return false;
@@ -962,6 +967,225 @@ final class AndroidDisplayPowerHelper {
     void clearAllForcedExternalDisplaySizes() {
         ExternalDisplayOverrideJournal.Snapshot snap = overrideJournal.drainAll();
         ExternalDisplayOverrideJournal.applySnapshot(snap, createOverrideResetter());
+    }
+
+    /**
+     * Discovers connected physical external displays left in the disabled state (for example on
+     * Android 15–17 after dismissing or cancelling the system "Mirror display?" prompt) and
+     * enables them via {@code IDisplayManager.enableConnectedDisplay} / {@code DisplayManager} /
+     * {@code cmd display enable-display}.
+     *
+     * @return number of previously disabled physical external displays successfully enabled
+     */
+    synchronized int enableDisabledConnectedExternalDisplays() {
+        Set<Integer> enabledIds = new HashSet<>();
+        Set<Integer> standbyPowerOffIds = new LinkedHashSet<>();
+        boolean primaryDisplayOn = false;
+        if (services.displayManager != null) {
+            try {
+                Display d0 = services.displayManager.getDisplay(Display.DEFAULT_DISPLAY);
+                if (d0 != null) {
+                    primaryDisplayOn = d0.getState() != Display.STATE_OFF;
+                }
+                Display[] active = services.displayManager.getDisplays();
+                if (active != null) {
+                    for (Display d : active) {
+                        if (d == null || d.getDisplayId() < 0) continue;
+                        int id = d.getDisplayId();
+                        enabledIds.add(id);
+                        int type = queryDisplayTypeReflective(d);
+                        if (ConnectedDisplayEnablerPolicy.isStandbyExternalDisplayForWake(
+                                id, d.getName(), type, d.getState(), primaryDisplayOn)) {
+                            standbyPowerOffIds.add(id);
+                        }
+                    }
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+
+        Set<Integer> candidates = new LinkedHashSet<>();
+
+        // Path 1: DisplayManager.getDisplays(DISPLAY_CATEGORY_ALL_INCLUDING_DISABLED)
+        if (services.displayManager != null) {
+            try {
+                Display[] all = services.displayManager.getDisplays(
+                        ConnectedDisplayEnablerPolicy.DISPLAY_CATEGORY_ALL_INCLUDING_DISABLED);
+                if (all != null) {
+                    for (Display d : all) {
+                        if (d == null) continue;
+                        int id = d.getDisplayId();
+                        int type = queryDisplayTypeReflective(d);
+                        if (ConnectedDisplayEnablerPolicy.isCandidateDisabledExternalDisplay(
+                                id, d.getName(), type, enabledIds.contains(id))) {
+                            candidates.add(id);
+                        }
+                    }
+                }
+            } catch (RuntimeException e) {
+                System.err.println("OPALDESK_EXT_ENABLE_ALL_CAT_WARN: " + AndroidServices.unwrapMessage(e));
+            }
+        }
+
+        // Path 2: IDisplayManager.getDisplayIds(true) + getDisplayInfo(id)
+        if (services.iDisplayManager != null) {
+            try {
+                Method getIdsM = AndroidServices.findMethodOrNull(
+                        services.iDisplayManager.getClass(), "getDisplayIds", boolean.class);
+                Method getInfoM = AndroidServices.findMethodOrNull(
+                        services.iDisplayManager.getClass(), "getDisplayInfo", int.class);
+                if (getIdsM != null) {
+                    Object rawIds = getIdsM.invoke(services.iDisplayManager, true);
+                    if (rawIds instanceof int[]) {
+                        for (int id : (int[]) rawIds) {
+                            if (id <= 0 || enabledIds.contains(id) || candidates.contains(id)) continue;
+                            int type = ConnectedDisplayEnablerPolicy.TYPE_UNKNOWN;
+                            String name = "";
+                            if (getInfoM != null) {
+                                Object info = getInfoM.invoke(services.iDisplayManager, id);
+                                if (info != null) {
+                                    type = readIntFieldQuietly(info, "type", ConnectedDisplayEnablerPolicy.TYPE_UNKNOWN);
+                                    name = readStringFieldQuietly(info, "name");
+                                }
+                            }
+                            if (ConnectedDisplayEnablerPolicy.isCandidateDisabledExternalDisplay(
+                                    id, name, type, false)) {
+                                candidates.add(id);
+                            }
+                        }
+                    }
+                }
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                System.err.println("OPALDESK_EXT_ENABLE_IDM_LIST_WARN: " + AndroidServices.unwrapMessage(e));
+            }
+        }
+
+        // Path 3: Shell fallback via `cmd display get-displays`
+        if (candidates.isEmpty()) {
+            ShellCommand.Result res = ShellCommand.runWithTimeout(
+                    2500L, "/system/bin/cmd", "display", "get-displays", "-t", "EXTERNAL");
+            if (res != null && res.isSuccess() && res.output != null && !res.output.isEmpty()) {
+                candidates.addAll(ConnectedDisplayEnablerPolicy
+                        .parseDisabledExternalDisplayIdsFromCmdOutput(res.output, enabledIds));
+            }
+        }
+        if (candidates.isEmpty()) {
+            ShellCommand.Result res = ShellCommand.runWithTimeout(
+                    2500L, "/system/bin/cmd", "display", "get-displays", "-c",
+                    ConnectedDisplayEnablerPolicy.DISPLAY_CATEGORY_ALL_INCLUDING_DISABLED);
+            if (res != null && res.isSuccess() && res.output != null && !res.output.isEmpty()) {
+                candidates.addAll(ConnectedDisplayEnablerPolicy
+                        .parseDisabledExternalDisplayIdsFromCmdOutput(res.output, enabledIds));
+            }
+        }
+
+        if (!primaryDisplayOn || isHostScreenOff()) return 0;
+        int enabledCount = 0;
+        for (int displayId : candidates) {
+            if (enableSingleConnectedDisplay(displayId)) {
+                enabledCount++;
+            }
+        }
+        for (int displayId : standbyPowerOffIds) {
+            if (candidates.contains(displayId)) continue;
+            if (powerOnSingleExternalDisplay(displayId)) {
+                enabledCount++;
+            }
+        }
+        if (!candidates.isEmpty() || !standbyPowerOffIds.isEmpty()) {
+            System.out.println("OPALDESK_EXT_ENABLE_SCAN disabled=" + candidates.size()
+                    + " standby=" + standbyPowerOffIds.size()
+                    + " woken=" + enabledCount);
+        }
+        return enabledCount;
+    }
+
+    private boolean powerOnSingleExternalDisplay(int displayId) {
+        if (displayId <= 0) return false;
+        ShellCommand.Result res = ShellCommand.runWithTimeout(
+                2500L, "/system/bin/cmd", "display", "power-on", Integer.toString(displayId));
+        boolean ok = isCmdDisplaySuccess(res);
+        System.out.println("OPALDESK_POWER_ON_EXT_DISPLAY id=" + displayId + " ok=" + ok);
+        return ok;
+    }
+
+    private boolean enableSingleConnectedDisplay(int displayId) {
+        if (displayId <= 0) return false;
+        if (services.iDisplayManager != null) {
+            try {
+                Method m = AndroidServices.findMethodOrNull(
+                        services.iDisplayManager.getClass(), "enableConnectedDisplay", int.class);
+                if (m != null) {
+                    m.invoke(services.iDisplayManager, displayId);
+                    System.out.println("OPALDESK_ENABLE_CONNECTED_DISPLAY id=" + displayId + " ok=true via=IDisplayManager");
+                    return true;
+                }
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                System.err.println("OPALDESK_ENABLE_DISP_IDM_WARN id=" + displayId + ": " + AndroidServices.unwrapMessage(e));
+            }
+        }
+        if (services.displayManager != null) {
+            try {
+                Method m = AndroidServices.findMethodOrNull(
+                        DisplayManager.class, "enableConnectedDisplay", int.class);
+                if (m != null) {
+                    m.invoke(services.displayManager, displayId);
+                    System.out.println("OPALDESK_ENABLE_CONNECTED_DISPLAY id=" + displayId + " ok=true via=DisplayManager");
+                    return true;
+                }
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                System.err.println("OPALDESK_ENABLE_DISP_DM_WARN id=" + displayId + ": " + AndroidServices.unwrapMessage(e));
+            }
+        }
+        try {
+            Class<?> dmgCls = Class.forName("android.hardware.display.DisplayManagerGlobal");
+            Object dmg = dmgCls.getMethod("getInstance").invoke(null);
+            Method m = AndroidServices.findMethodOrNull(dmgCls, "enableConnectedDisplay", int.class);
+            if (dmg != null && m != null) {
+                m.invoke(dmg, displayId);
+                System.out.println("OPALDESK_ENABLE_CONNECTED_DISPLAY id=" + displayId + " ok=true via=DisplayManagerGlobal");
+                return true;
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+        }
+        ShellCommand.Result res = ShellCommand.runWithTimeout(
+                2500L, "/system/bin/cmd", "display", "enable-display", Integer.toString(displayId));
+        boolean ok = isCmdDisplaySuccess(res);
+        System.out.println("OPALDESK_ENABLE_CONNECTED_DISPLAY id=" + displayId + " ok=" + ok + " via=cmd");
+        return ok;
+    }
+
+    private static int queryDisplayTypeReflective(Display d) {
+        if (d == null) return ConnectedDisplayEnablerPolicy.TYPE_UNKNOWN;
+        try {
+            Method m = AndroidServices.findMethodOrNull(Display.class, "getType");
+            if (m != null) {
+                Object val = m.invoke(d);
+                if (val instanceof Number) return ((Number) val).intValue();
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+        }
+        return ConnectedDisplayEnablerPolicy.TYPE_UNKNOWN;
+    }
+
+    private static int readIntFieldQuietly(Object target, String fieldName, int fallback) {
+        try {
+            Field f = target.getClass().getField(fieldName);
+            Object val = f.get(target);
+            if (val instanceof Number) return ((Number) val).intValue();
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+        }
+        return fallback;
+    }
+
+    private static String readStringFieldQuietly(Object target, String fieldName) {
+        try {
+            Field f = target.getClass().getField(fieldName);
+            Object val = f.get(target);
+            if (val instanceof String) return (String) val;
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+        }
+        return "";
     }
 
     private ExternalDisplayOverrideJournal.OverrideResetter createOverrideResetter() {

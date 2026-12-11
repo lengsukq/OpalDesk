@@ -251,6 +251,7 @@ public final class AndroidServices {
     // ---- Display power & external display mode delegates ----
 
     public boolean isHostScreenOff() { return displayPowerHelper.isHostScreenOff(); }
+    public int enableConnectedExternalDisplays() { return displayPowerHelper.enableDisabledConnectedExternalDisplays(); }
     public boolean setPrimaryPhysicalDisplayPower(boolean screenOn) { return displayPowerHelper.setPrimaryPhysicalDisplayPower(screenOn); }
     public void configurePseudoBlackout(java.util.function.BooleanSupplier preferred,
             java.util.function.BooleanSupplier allowed, HostScreenBlackOverlay overlay) {

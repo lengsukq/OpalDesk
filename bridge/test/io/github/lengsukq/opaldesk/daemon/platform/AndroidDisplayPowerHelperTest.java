@@ -57,6 +57,37 @@ public class AndroidDisplayPowerHelperTest {
     }
 
     @Test
+    public void unreadableWakeDevicesUsePseudoWithoutPoweringOffPhysicalPanel() {
+        FakeDisplayPowerBackend backend = new FakeDisplayPowerBackend();
+        FakeBlackOverlay overlay = new FakeBlackOverlay();
+        HostScreenWakeMonitor monitor = new HostScreenWakeMonitor((gen, onWake) -> {}, () -> false);
+        AndroidDisplayPowerHelper helper = new AndroidDisplayPowerHelper(null, backend, monitor);
+        helper.configurePseudoBlackout(() -> false, () -> true, overlay);
+        assertTrue(helper.setPrimaryPhysicalDisplayPower(false));
+        assertEquals(0, backend.surfaceOffCalls);
+        assertEquals(1, overlay.showCalls);
+        assertTrue(helper.notifyHostBlackoutDismissed("active"));
+        assertFalse(helper.isHostScreenOff());
+    }
+
+    @Test
+    public void unreadableWakeDevicesNeverBlackOutMirroredScreenOrFailedOverlay() {
+        FakeDisplayPowerBackend backend = new FakeDisplayPowerBackend();
+        FakeBlackOverlay overlay = new FakeBlackOverlay();
+        AndroidDisplayPowerHelper helper = new AndroidDisplayPowerHelper(null, backend,
+                new HostScreenWakeMonitor((gen, onWake) -> {}, () -> false));
+        helper.configurePseudoBlackout(() -> false, () -> true, overlay);
+        assertTrue(helper.beginMirrorCapture());
+        assertFalse(helper.setPrimaryPhysicalDisplayPower(false));
+        assertEquals(0, overlay.showCalls);
+        helper.endMirrorCapture();
+        overlay.showOk = false;
+        assertFalse(helper.setPrimaryPhysicalDisplayPower(false));
+        assertFalse(helper.isHostScreenOff());
+        assertEquals(0, backend.surfaceOffCalls);
+    }
+
+    @Test
     public void physicalSuccessNeverStartsPseudoFallback() {
         FakeDisplayPowerBackend backend = new FakeDisplayPowerBackend();
         FakeBlackOverlay overlay = new FakeBlackOverlay();
