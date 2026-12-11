@@ -8,7 +8,19 @@ All notable changes to **OpalDesk** will be documented in this file.
 
 ## [Unreleased]
 
-Changes prepared for v1.0.37; not a published release until signed builds and release checks complete.
+## [1.0.38]
+
+- Preserve native Android motion and key events, separate remote protocol input from physical peripherals, and share guarded direct input routing between OpalCast and Moonlight.
+- Improve window geometry restoration, task group transitions, external display ownership and USB transport; improve wireless listener recovery and notification reconnection.
+- Improve connected-display wake and recovery, protect task migration, and allow hiding/restoring the desktop DeX Settings shortcut.
+- Add opt-in AV1 beta: Android hardware encoding, Android/macOS/WebCodecs decoding, capability negotiation, sequence-header recovery, bounded codec fallback and performance diagnostics. Keep HEVC/H.264 as the default; live AV1 hardware streaming remains subject to device validation.
+- Reduce Android release APK size with R8 and retain mapping files for crash diagnosis.
+- Update Bridge IPC to v4 and OpalCast protocol to v2. Update both ends and reactivate the daemon after installation.
+- Publish verified platform artifacts independently; failures on one platform do not block publication of the others.
+
+See [v1.0.38 release notes](scripts/v1.0.38-notes.md). Hardware-specific input behavior remains subject to real-device validation.
+
+## [1.0.37]
 
 - **Official plugins:** independent signed Moonlight and IPv6 code packages, plugin center, declarative settings registration, versioned configuration and pre-release verification of public artifacts.
 - **Device management:** multi-device background connections and device-scoped tools; Android verifies full certificate identities before merging connection routes and supports recovery through known alternate routes.
