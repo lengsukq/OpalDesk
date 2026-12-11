@@ -44,7 +44,7 @@ internal object DockTrashDropPolicy {
     }
 }
 
-internal enum class DesktopTrashAction { REMOVE_APP_SHORTCUT, HIDE_GUIDE_ICON, NONE }
+internal enum class DesktopTrashAction { REMOVE_APP_SHORTCUT, HIDE_GUIDE_ICON, HIDE_DEX_SETTINGS_ICON, NONE }
 
 internal object DesktopTrashDropPolicy {
     fun action(
@@ -54,9 +54,11 @@ internal object DesktopTrashDropPolicy {
         builtin: BuiltinDesktopShortcut?,
         guideVisible: Boolean,
         onDesktop: Boolean,
+        dexSettingsVisible: Boolean = true,
     ): DesktopTrashAction = when {
         target != SpotlightDropTarget.TRASH || distance < minimumDistance -> DesktopTrashAction.NONE
-        builtin == BuiltinDesktopShortcut.DEX_SETTINGS -> DesktopTrashAction.NONE
+        builtin == BuiltinDesktopShortcut.DEX_SETTINGS ->
+            if (dexSettingsVisible) DesktopTrashAction.HIDE_DEX_SETTINGS_ICON else DesktopTrashAction.NONE
         builtin == BuiltinDesktopShortcut.GUIDE ->
             if (guideVisible) DesktopTrashAction.HIDE_GUIDE_ICON else DesktopTrashAction.NONE
         onDesktop -> DesktopTrashAction.REMOVE_APP_SHORTCUT
@@ -227,16 +229,17 @@ internal fun DockShortcutDragHost(
         desktopDrag.onDrop = { item ->
             val latestGrid = ui.desktopDropGrid
             val dock = drag.sourceBounds.takeIf { enabled }
-            val canTrash = desktopEnabled && item.builtin != BuiltinDesktopShortcut.DEX_SETTINGS
+            val canTrash = desktopEnabled
             val latestTrash = if (canTrash) resolveTrashBounds(dock) else null
             val target = SpotlightDropPolicy.target(item.position, latestGrid?.bounds, dock, latestTrash)
             val distance = (item.position - item.start).getDistance()
             val minDist = 12f * density
             val builtin = item.builtin
             val guideVisible = AppPrefs.isDesktopGuideIconVisible(ctx)
+            val dexSettingsVisible = AppPrefs.isDesktopDexSettingsIconVisible(ctx)
             val exists = item.appKey in AppPrefs.getDesktopShortcuts(ctx)
             val trashAction = if (canTrash) {
-                DesktopTrashDropPolicy.action(target, distance, minDist, builtin, guideVisible, exists)
+                DesktopTrashDropPolicy.action(target, distance, minDist, builtin, guideVisible, exists, dexSettingsVisible)
             } else {
                 DesktopTrashAction.NONE
             }
@@ -246,6 +249,11 @@ internal fun DockShortcutDragHost(
                         AppPrefs.setDesktopGuideIconVisible(ctx, false)
                         latestGrid?.let { DesktopPlacementStore.remove(ctx, it.slot, BuiltinDesktopShortcut.GUIDE.placementKey) }
                         Toast.makeText(ctx, ctx.getString(R.string.workspace_guide_hidden_toast), Toast.LENGTH_SHORT).show()
+                    }
+                    DesktopTrashAction.HIDE_DEX_SETTINGS_ICON -> {
+                        AppPrefs.setDesktopDexSettingsIconVisible(ctx, false)
+                        latestGrid?.let { DesktopPlacementStore.remove(ctx, it.slot, BuiltinDesktopShortcut.DEX_SETTINGS.placementKey) }
+                        Toast.makeText(ctx, ctx.getString(R.string.workspace_dex_settings_hidden_toast), Toast.LENGTH_SHORT).show()
                     }
                     DesktopTrashAction.REMOVE_APP_SHORTCUT -> {
                         if (AppPrefs.removeDesktopShortcut(ctx, item.appKey)) {
@@ -262,7 +270,8 @@ internal fun DockShortcutDragHost(
                 desktopLanding = item
             } else if (builtin != null) {
                 val key = DesktopDockDropPolicy.builtinPlacementKey(builtin, target, distance, minDist, desktopEnabled &&
-                    (builtin != BuiltinDesktopShortcut.GUIDE || guideVisible))
+                    (builtin != BuiltinDesktopShortcut.GUIDE || guideVisible) &&
+                    (builtin != BuiltinDesktopShortcut.DEX_SETTINGS || dexSettingsVisible))
                 desktopLandingTarget = SpotlightDropTarget.NONE
                 desktopLandingCenter = item.start
                 if (key != null && latestGrid != null) {
@@ -326,8 +335,7 @@ internal fun DockShortcutDragHost(
     (desktopLanding ?: desktopDrag.item)?.let { item ->
         val dockBounds = drag.sourceBounds.takeIf { enabled }
         val itemTrash = trashBounds.takeIf {
-            item.builtin != BuiltinDesktopShortcut.DEX_SETTINGS &&
-                (desktopLanding == null || desktopLandingTarget == SpotlightDropTarget.TRASH)
+            desktopLanding == null || desktopLandingTarget == SpotlightDropTarget.TRASH
         }
         val target = if (desktopLanding != null) {
             desktopLandingTarget

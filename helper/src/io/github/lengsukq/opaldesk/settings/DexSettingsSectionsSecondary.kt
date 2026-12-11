@@ -18,10 +18,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.lengsukq.opaldesk.BridgeClient
+import io.github.lengsukq.opaldesk.R
 import io.github.lengsukq.opaldesk.notifications.OpalNotificationStore
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
 import io.github.lengsukq.opaldesk.prefs.ProfileConfigStore
@@ -438,6 +440,7 @@ internal fun DexWindowsSettingsSection(
     val profileState by ProfileConfigStore.stateFlow.collectAsState()
     val sortByUsage by AppPrefs.sortAppsByUsageFlow.collectAsState()
     val showGuideIcon by AppPrefs.showDesktopGuideIconFlow.collectAsState()
+    val showDexSettingsIcon by AppPrefs.showDesktopDexSettingsIconFlow.collectAsState()
     val swapHeaderButtons by AppPrefs.swapWindowHeaderButtonsFlow.collectAsState()
 
     val working = profileState.workingConfig
@@ -590,6 +593,12 @@ internal fun DexWindowsSettingsSection(
             subtitle = "",
             checked = showGuideIcon,
             onCheckedChange = { AppPrefs.setDesktopGuideIconVisible(ctx, it) },
+        )
+        OpalSwitchRow(
+            title = stringResource(R.string.settings_dex_settings_icon_title),
+            subtitle = stringResource(R.string.settings_dex_settings_icon_sub),
+            checked = showDexSettingsIcon,
+            onCheckedChange = { AppPrefs.setDesktopDexSettingsIconVisible(ctx, it) },
         )
         if (status.connected) {
             DexSettingsDivider()

@@ -97,7 +97,7 @@ class DockDesktopDropPolicyTest {
         )
     }
 
-    @Test fun desktopTrashActionRemovesAppsAndGuideOnly() {
+    @Test fun desktopTrashActionRemovesAppsAndBuiltinIcons() {
         assertEquals(
             DesktopTrashAction.REMOVE_APP_SHORTCUT,
             DesktopTrashDropPolicy.action(SpotlightDropTarget.TRASH, 100f, 12f, builtin = null, guideVisible = true, onDesktop = true),
@@ -115,8 +115,12 @@ class DockDesktopDropPolicyTest {
             DesktopTrashDropPolicy.action(SpotlightDropTarget.TRASH, 100f, 12f, builtin = BuiltinDesktopShortcut.GUIDE, guideVisible = false, onDesktop = false),
         )
         assertEquals(
-            DesktopTrashAction.NONE,
+            DesktopTrashAction.HIDE_DEX_SETTINGS_ICON,
             DesktopTrashDropPolicy.action(SpotlightDropTarget.TRASH, 100f, 12f, builtin = BuiltinDesktopShortcut.DEX_SETTINGS, guideVisible = true, onDesktop = false),
+        )
+        assertEquals(
+            DesktopTrashAction.NONE,
+            DesktopTrashDropPolicy.action(SpotlightDropTarget.TRASH, 100f, 12f, builtin = BuiltinDesktopShortcut.DEX_SETTINGS, guideVisible = true, onDesktop = false, dexSettingsVisible = false),
         )
     }
 

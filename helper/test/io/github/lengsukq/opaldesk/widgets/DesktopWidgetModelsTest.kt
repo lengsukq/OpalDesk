@@ -538,6 +538,13 @@ class DesktopWidgetModelsTest {
     }
 
     @Test
+    fun desktopSettingsShortcutCanBeHiddenAndRestored() {
+        assertEquals(listOf(DesktopGridShortcutItem.BuiltinGuide), buildDesktopGridShortcuts(true, emptyList(), emptyList(), showDexSettingsIcon = false))
+        assertEquals(emptyList<DesktopGridShortcutItem>(), buildDesktopGridShortcuts(false, emptyList(), emptyList(), showDexSettingsIcon = false))
+        assertEquals(listOf(DesktopGridShortcutItem.BuiltinDexSettings), buildDesktopGridShortcuts(false, emptyList(), emptyList(), showDexSettingsIcon = true))
+    }
+
+    @Test
     fun allocateShortcutSlotsLandscapeHandlesTwentyPlusShortcutsAndOverflowRows() {
         // 24 shortcuts on an empty 12x7 landscape grid fit cleanly without truncation
         val emptyLandscapeSlots = DesktopWidgetGridMath.allocateShortcutSlots(

@@ -39,6 +39,7 @@ internal object DisplayAndInputPrefs {
     private const val KEY_GLOBAL_SHORTCUTS_ENABLED = "global_shortcuts_enabled_v1"
     private const val KEY_DISABLED_SHORTCUT_IDS = "disabled_shortcut_ids_v1"
     private const val KEY_SHOW_DESKTOP_GUIDE_ICON = "show_desktop_guide_icon_v1"
+    private const val KEY_SHOW_DESKTOP_DEX_SETTINGS_ICON = "show_desktop_dex_settings_icon"
     private const val KEY_SWAP_WINDOW_HEADER_BUTTONS = "swap_window_header_buttons_v1"
     private const val KEY_CUSTOM_RES_PRESETS = "custom_resolution_presets_v1"
     private const val KEY_DEX_IME_DISPLAY_MODE = "dex_ime_display_mode_v1"
@@ -122,6 +123,8 @@ internal object DisplayAndInputPrefs {
 
     private val _showDesktopGuideIconFlow = MutableStateFlow(true)
     val showDesktopGuideIconFlow: StateFlow<Boolean> = _showDesktopGuideIconFlow.asStateFlow()
+    private val _showDesktopDexSettingsIconFlow = MutableStateFlow(true)
+    val showDesktopDexSettingsIconFlow: StateFlow<Boolean> = _showDesktopDexSettingsIconFlow.asStateFlow()
 
     private val _swapWindowHeaderButtonsFlow = MutableStateFlow(false)
     val swapWindowHeaderButtonsFlow: StateFlow<Boolean> = _swapWindowHeaderButtonsFlow.asStateFlow()
@@ -182,6 +185,7 @@ internal object DisplayAndInputPrefs {
             p.getString(KEY_DISABLED_SHORTCUT_IDS, null),
         )
         _showDesktopGuideIconFlow.value = p.getBoolean(KEY_SHOW_DESKTOP_GUIDE_ICON, true)
+        _showDesktopDexSettingsIconFlow.value = p.getBoolean(KEY_SHOW_DESKTOP_DEX_SETTINGS_ICON, true)
         _swapWindowHeaderButtonsFlow.value = p.getBoolean(KEY_SWAP_WINDOW_HEADER_BUTTONS, false)
         _customResolutionPresetsFlow.value = CustomResolutionPolicy.parsePresets(
             p.getString(KEY_CUSTOM_RES_PRESETS, null),
@@ -498,6 +502,16 @@ internal object DisplayAndInputPrefs {
     fun setDesktopGuideIconVisible(ctx: Context?, visible: Boolean) {
         AppPrefs.sharedPrefs(ctx)?.edit()?.putBoolean(KEY_SHOW_DESKTOP_GUIDE_ICON, visible)?.apply()
         _showDesktopGuideIconFlow.value = visible
+    }
+
+    fun isDesktopDexSettingsIconVisible(ctx: Context?): Boolean {
+        AppPrefs.hydrateFlows(ctx)
+        return _showDesktopDexSettingsIconFlow.value
+    }
+
+    fun setDesktopDexSettingsIconVisible(ctx: Context?, visible: Boolean) {
+        AppPrefs.sharedPrefs(ctx)?.edit()?.putBoolean(KEY_SHOW_DESKTOP_DEX_SETTINGS_ICON, visible)?.apply()
+        _showDesktopDexSettingsIconFlow.value = visible
     }
 
     fun isSwapWindowHeaderButtonsEnabled(ctx: Context?): Boolean {

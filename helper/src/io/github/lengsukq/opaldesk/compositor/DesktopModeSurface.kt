@@ -94,6 +94,7 @@ internal fun DesktopModeSurface(
     val remote by BridgeClient.remoteStatusFlow.collectAsState()
     val desktopPkgs by AppPrefs.desktopShortcutsFlow.collectAsState()
     val showDesktopGuideIcon by AppPrefs.showDesktopGuideIconFlow.collectAsState()
+    val showDesktopDexSettingsIcon by AppPrefs.showDesktopDexSettingsIconFlow.collectAsState()
     val notifications by io.github.lengsukq.opaldesk.notifications.OpalNotificationStore.notificationsFlow.collectAsState()
     val notifAccessGranted by io.github.lengsukq.opaldesk.notifications.OpalNotificationStore.accessGrantedFlow.collectAsState()
     val widgetInstances by DesktopWidgetStore.instancesFlow.collectAsState()
@@ -107,12 +108,13 @@ internal fun DesktopModeSurface(
         onDispose { ui.desktopDropGrid = null; ui.isWidgetEditMode = false; ui.showWidgetStore = false; ui.wallpaperMenuPos = null; ui.guideIconMenuPos = null }
     }
     WorkspaceModeBackdrop(ui, stage = false, fullscreen = false)
-    val desktopGridShortcuts = remember(status.connected, showDesktopGuideIcon, ui.allApps, desktopPkgs) {
+    val desktopGridShortcuts = remember(status.connected, showDesktopGuideIcon, showDesktopDexSettingsIcon, ui.allApps, desktopPkgs) {
         if (!status.connected) {
             emptyList()
         } else {
             buildDesktopGridShortcuts(
                 showGuideIcon = showDesktopGuideIcon,
+                showDexSettingsIcon = showDesktopDexSettingsIcon,
                 allApps = ui.allApps,
                 desktopAppKeys = desktopPkgs,
             )
@@ -297,7 +299,11 @@ internal fun DesktopModeSurface(
         onRemoveDesktopShortcut = { item ->
             val activeSlotId = DesktopWidgetStore.activeSlotIdFlow.value
             when (item) {
-                DesktopGridShortcutItem.BuiltinDexSettings -> Unit
+                DesktopGridShortcutItem.BuiltinDexSettings -> {
+                    AppPrefs.setDesktopDexSettingsIconVisible(ctx, false)
+                    io.github.lengsukq.opaldesk.widgets.DesktopPlacementStore.remove(ctx, activeSlotId, item.stableKey)
+                    Toast.makeText(ctx, ctx.getString(R.string.workspace_dex_settings_hidden_toast), Toast.LENGTH_SHORT).show()
+                }
                 DesktopGridShortcutItem.BuiltinGuide -> {
                     AppPrefs.setDesktopGuideIconVisible(ctx, false)
                     io.github.lengsukq.opaldesk.widgets.DesktopPlacementStore.remove(ctx, activeSlotId, item.stableKey)

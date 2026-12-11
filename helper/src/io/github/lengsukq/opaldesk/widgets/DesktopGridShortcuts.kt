@@ -176,10 +176,11 @@ internal fun buildDesktopGridShortcuts(
     showGuideIcon: Boolean,
     allApps: List<InstalledAppEntry>,
     desktopAppKeys: List<String>,
+    showDexSettingsIcon: Boolean = true,
 ): List<DesktopGridShortcutItem> {
     val byKey = allApps.associateBy { it.appKey }
     return buildList(2 + desktopAppKeys.size) {
-        add(DesktopGridShortcutItem.BuiltinDexSettings)
+        if (showDexSettingsIcon) add(DesktopGridShortcutItem.BuiltinDexSettings)
         if (showGuideIcon) add(DesktopGridShortcutItem.BuiltinGuide)
         desktopAppKeys.asSequence().distinct().mapNotNull { byKey[it] }.forEach { entry ->
             add(DesktopGridShortcutItem.App(entry))
@@ -388,7 +389,7 @@ internal fun DesktopGridShortcutTile(
                 }
             }
             val removeAction = onRemoveShortcut?.takeIf {
-                isEditMode && !lifted && item !is DesktopGridShortcutItem.BuiltinDexSettings
+                isEditMode && !lifted
             }
             if (removeAction != null) {
                 FrostedDeleteBadge(

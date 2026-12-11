@@ -79,6 +79,7 @@ object AppPrefs {
     val globalShortcutsEnabledFlow: StateFlow<Boolean> = DisplayAndInputPrefs.globalShortcutsEnabledFlow
     val disabledShortcutIdsFlow: StateFlow<Set<String>> = DisplayAndInputPrefs.disabledShortcutIdsFlow
     val showDesktopGuideIconFlow: StateFlow<Boolean> = DisplayAndInputPrefs.showDesktopGuideIconFlow
+    val showDesktopDexSettingsIconFlow: StateFlow<Boolean> = DisplayAndInputPrefs.showDesktopDexSettingsIconFlow
     val swapWindowHeaderButtonsFlow: StateFlow<Boolean> = DisplayAndInputPrefs.swapWindowHeaderButtonsFlow
     val customResolutionPresetsFlow: StateFlow<List<CustomResolutionSpec>> = DisplayAndInputPrefs.customResolutionPresetsFlow
     val usbTetherCastEnabledFlow: StateFlow<Boolean> = CastAndCompanionPrefs.usbTetherCastEnabledFlow
@@ -365,6 +366,12 @@ object AppPrefs {
 
     fun setDesktopGuideIconVisible(ctx: Context?, visible: Boolean) =
         DisplayAndInputPrefs.setDesktopGuideIconVisible(ctx, visible)
+
+    fun isDesktopDexSettingsIconVisible(ctx: Context?): Boolean =
+        DisplayAndInputPrefs.isDesktopDexSettingsIconVisible(ctx)
+
+    fun setDesktopDexSettingsIconVisible(ctx: Context?, visible: Boolean) =
+        DisplayAndInputPrefs.setDesktopDexSettingsIconVisible(ctx, visible)
 
     fun isSwapWindowHeaderButtonsEnabled(ctx: Context?): Boolean =
         DisplayAndInputPrefs.isSwapWindowHeaderButtonsEnabled(ctx)
