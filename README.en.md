@@ -12,7 +12,7 @@ OpalDesk is a desktop workstation for Android phones, tablets, and external disp
 - **More than screen casting:** connect to devices, access files and synchronize clipboard and notifications through OpalCast. Supported background connections can remain active after casting stops.
 - **Independent app windows:** separate virtual displays enable window layouts, task groups, per-app display settings and resource management.
 
-Stable: [1.0.38](https://github.com/lengsukq/OpalDesk/releases/tag/v1.0.38) · Preview: [1.0.39-r2](https://github.com/Su163/OpalDesk/releases/tag/beta-v1.0.39-r2). Use matching host and receiver versions and reactivate the engine after updating.
+[Latest stable release](https://github.com/lengsukq/OpalDesk/releases/latest) · [Preview releases](https://github.com/Su163/OpalDesk/releases). Use matching host and receiver versions and reactivate the engine after updating.
 
 ## Two work modes, one window engine
 
@@ -62,7 +62,7 @@ These captures are from the Xiaomi Pad 8 Pro (Android 17) and Xiaomi 14 Pro (And
 - **Desktop tools**: Unified app search, Dock and desktop shortcuts, saved workspace layouts, desktop widgets, Notification Center, Control Center, and light/dark themes.
 - **Rootless-first activation**: Activate with on-device Wireless Debugging, Shizuku/Sui, or computer ADB. When started through Root, the daemon attempts to drop to the Android shell identity before registering services; optional root enhancement is separate.
 
-### Released features (1.0.37–1.0.38)
+### Advanced features
 
 - **Official plugins**: Moonlight and public IPv6 remote access use independently versioned, signed plugins with declarative settings. Install and update plugins independently; ordinary LAN casting does not require them.
 - **Multi-device workspace**: One OpalCast can maintain multiple background device connections with one selected casting target at a time. Files, notifications, and clipboard operations are scoped to verified devices; connection methods and capabilities vary by platform.
@@ -73,14 +73,14 @@ These captures are from the Xiaomi Pad 8 Pro (Android 17) and Xiaomi 14 Pro (And
 - **Independent screen-off:** use the casting screen-off action, with simulated blackout fallback when hardware screen-off is unavailable. This is not the system lock action.
 - **AI automation preview:** an authorized local MCP endpoint provides state inspection, window control, screenshots and debugging via ADB forwarding; see the [MCP guide](docs/automation-mcp-plan.md).
 
-### New in the 1.0.39 preview
+### Desktop and interconnect enhancements
 
 - **Window management and desktop:** pinned per-app render resolution and DPI, window/instance layout memory, per-window performance HUD, stable Dock order, Pogo-Pin touchpad recognition and improved task group/helper recovery.
 - **Interconnect:** independent device workspaces, background USB connections, casting target switching, device-scoped operations and unified resumable file tasks. Windows adds bundled ADB and a portable ZIP.
 - **Connection reliability:** Moonlight discovery and latency improvements, negotiation error handling, and certificate-based native receiver trust that survives address changes. Pure Web sessions still require fresh consent.
 - **Activation and feedback:** UID-aware runtime storage checks, improved IME composition and restart handling, casting scenario selection, and linked Android receiver diagnostics.
 
-These are preview features, not a guarantee of hardware compatibility. See the [changelog](CHANGELOG.md).
+Some features may appear in preview releases first. Availability depends on the release, platform and hardware. See the [changelog](CHANGELOG.md).
 
 ## Get started
 

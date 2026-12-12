@@ -3,7 +3,7 @@
 插件源码与 OpalDesk 共用一个仓库，但正式模式下独立编译、下载、验证和加载。
 用户不需要安装第二个 APK，也不需要在手机上编译源码。
 
-用户可从主端插件中心安装官方扩展：[Moonlight 1.0.0](https://github.com/lengsukq/OpalDesk/releases/tag/plugins-moonlight) · [IPv6 1.0.0](https://github.com/lengsukq/OpalDesk/releases/tag/plugins-ipv6)。普通局域网投屏无需安装插件。请使用与主机兼容的签名包；安装和启用为独立操作。
+用户可从主端插件中心安装官方扩展：[Moonlight](https://github.com/lengsukq/OpalDesk/releases/tag/plugins-moonlight) · [IPv6](https://github.com/lengsukq/OpalDesk/releases/tag/plugins-ipv6)。普通局域网投屏无需安装插件。请使用与主机兼容的签名包；安装和启用为独立操作。
 
 开发者请先阅读 [官方插件注册与开发指南](REGISTRATION.md)，其中包含 SDK 契约、设置项声明、专用面板注册及新增插件 ID 的完整步骤。
 

@@ -1,6 +1,6 @@
 # Android 窗口引擎实现说明
 
-本文档描述 1.0.38 正式版与 1.0.39-r2 内测版的窗口引擎架构（2026-12-12）。内测新增能力单独标注；已发布二进制以对应 Release 为准。
+本文档描述当前仓库的窗口引擎架构。部分能力可能优先在内测渠道提供，已发布二进制及功能范围以对应 Release 为准。
 
 ## 1. 目标与边界
 
@@ -38,7 +38,7 @@ VirtualDisplayPool 将活动窗口的显示屏作为租约管理。设备或 ROM
 
 显示器拔插、Activity 生命周期、旋转、窗口分辨率提交和进程恢复都可能令状态发生变化。CompositorTaskReconciler 及显示器策略代码负责将系统观察到的任务/屏幕状态重新映射到应用场景。外屏的有线稳定兼容模式为可选设置，默认关闭。
 
-1.0.39 内测在现有 CompositorEngine、WindowSession、VirtualDisplayPool 与 WindowProfileStore 上加强会话保留、Helper 恢复和窗口实例布局记忆。按应用保存固定渲染分辨率，与 DPI 和窗口几何分离；锁定后由客户端按比例显示画面。窗口尺寸提交优先复用原显示屏，Android 14+ 的特定转场闪屏处理仍可能短暂解绑并恢复原 Surface，不等于重新创建显示屏。任务进程被系统终止时不能保证无损恢复。
+在现有 CompositorEngine、WindowSession、VirtualDisplayPool 与 WindowProfileStore 上加强会话保留、Helper 恢复和窗口实例布局记忆。按应用保存固定渲染分辨率，与 DPI 和窗口几何分离；锁定后由客户端按比例显示画面。窗口尺寸提交优先复用原显示屏，Android 14+ 的特定转场闪屏处理仍可能短暂解绑并恢复原 Surface，不等于重新创建显示屏。任务进程被系统终止时不能保证无损恢复。
 
 ## 5. 窗口合成与输入
 
@@ -48,7 +48,7 @@ VirtualDisplayPool 将活动窗口的显示屏作为租约管理。设备或 ROM
 - WindowSurfaceInputMapper 把工作区坐标转换为目标 VirtualDisplay 坐标。
 - daemon 的 PerDisplayInputRouter 首选按 displayId 注入系统输入。设备允许且初始化成功时，回退路径可使用 Linux /dev/uhid 虚拟输入设备。
 - ImeDisplayPolicyResolver、DexImeManager 与 helper 端 IME 通道协调软键盘和外接键盘焦点；具体行为取决于系统 IME 和 Android 实现。
-- 1.0.38 起优先保留原生 MotionEvent/KeyEvent 的事件语义，物理外设与远程协议输入分离，OpalCast 与 Moonlight 复用受保护的直接路由。不要默认将滚轮或鼠标事件改写为合成触控手势；必要的坐标映射、会话校验与取消处理仍保留。
+- 优先保留原生 MotionEvent/KeyEvent 的事件语义，物理外设与远程协议输入分离，OpalCast 与 Moonlight 复用受保护的直接路由。不要默认将滚轮或鼠标事件改写为合成触控手势；必要的坐标映射、会话校验与取消处理仍保留。
 - 跨屏输入受 ROM 和访问权限限制，UHID 并非所有设备都可用。具体输入边界见 [原生外设路由](native-peripheral-routing.md)。
 
 ## 6. Binder 安全边界
@@ -65,11 +65,11 @@ daemon 中的远程会话层负责授权、编码、输入和媒体/剪贴板消
 
 接收客户端包括 Android receiver/、原生 macOS、Windows WebView2 客户端和 site/cast/ 浏览器应用。各端复用消息协议，但功能能力并非完全相同：硬件解码、剪贴板、文件传输、通知、音频、摄像头和麦克风支持需要结合接收端实现与操作系统权限判断。WebCodecs 对某一浏览器/设备可用的编码格式也可能不同。
 
-1.0.39 内测将后台互联与投屏会话分离。原生接收端按经过 TLS 验证的证书指纹识别主机，文件、剪贴板和连接任务按设备及会话归属管理；纯浏览器连接不能自行读取证书，仍需要重新授权。见 [互联契约](INTERCONNECT_ARCHITECTURE.md)、[设备信任](device-trust.md) 与 [AV1 预览](av1-beta.md)。
+当前实现将后台互联与投屏会话分离。原生接收端按经过 TLS 验证的证书指纹识别主机，文件、剪贴板和连接任务按设备及会话归属管理；纯浏览器连接不能自行读取证书，仍需要重新授权。见 [互联契约](INTERCONNECT_ARCHITECTURE.md)、[设备信任](device-trust.md) 与 [AV1 预览](av1-beta.md)。
 
 ## 8. 兼容状态与维护
 
-1.0.38 加强原生输入、外屏恢复、窗口布局与串流协商；1.0.39 内测进一步加强窗口会话、互联归属和启动目录校验。历史改动见 [更新日志](../CHANGELOG.md)。
+持续维护原生输入、外屏恢复、窗口布局、串流协商、窗口会话、互联归属和启动目录校验。历史改动见 [更新日志](../CHANGELOG.md)。
 
 当前已知事项：
 
