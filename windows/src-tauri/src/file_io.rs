@@ -696,6 +696,25 @@ fn strip_win_verbatim_prefix(path: &Path) -> String {
 /// shell invocation, zero metacharacter parsing).
 #[cfg(target_os = "windows")]
 fn shell_execute_open_windows(path: &Path) -> Result<(), String> {
+    shell_execute_target_windows(&strip_win_verbatim_prefix(path))
+}
+
+pub fn open_shared_web_link(raw: &str) -> Result<(), String> {
+    if raw.len() > 2048 || raw.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
+        return Err("Invalid web link".into());
+    }
+    let url = reqwest::Url::parse(raw).map_err(|_| "Invalid web link".to_string())?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() {
+        return Err("Only HTTP(S) web links are allowed".into());
+    }
+    #[cfg(target_os = "windows")]
+    { shell_execute_target_windows(url.as_str()) }
+    #[cfg(not(target_os = "windows"))]
+    { Err("Windows native web link opening is unavailable".into()) }
+}
+
+#[cfg(target_os = "windows")]
+fn shell_execute_target_windows(display_path: &str) -> Result<(), String> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
 
@@ -716,8 +735,7 @@ fn shell_execute_open_windows(path: &Path) -> Result<(), String> {
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
-    let display_path = strip_win_verbatim_prefix(path);
-    let file_wide: Vec<u16> = OsStr::new(&display_path)
+    let file_wide: Vec<u16> = OsStr::new(display_path)
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();

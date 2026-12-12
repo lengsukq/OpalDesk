@@ -20,6 +20,7 @@ import {
   TYPE_CLIPBOARD_PUSH,
   TYPE_INPUT_TEXT,
   TEXT_MODE_SET_CLIPBOARD_ONLY,
+  TEXT_MODE_AUTO_CLIPBOARD_ONLY,
   FLAG_CLIPBOARD_IMAGE_PNG,
   TYPE_NOTIFICATION_EVENT,
   TYPE_MEDIA_STATE,
@@ -56,6 +57,8 @@ import {
 import { t } from './i18n.js';
 import { configureDeviceFiles, refreshDeviceFileAccess, verifiedLobbyFileRoutes } from './device_lobby.js';
 import { validClipboardPng, MAX_CLIPBOARD_PNG } from './clipboard_image.js';
+import { decodeHostFileInvitation, validatedWebLink } from './host_file_invitation.js';
+import { formatBytes } from './file_browser_client.js';
 import { renderBleNearbyCard, renderNotificationsList } from './companion_notifications_view.js';
 import {
   renderWebCallHud,
@@ -102,6 +105,133 @@ export class OpalCompanionController {
     this.bleDevices = [];
     this.bleNote = '';
     this.bleBusyAddress = '';
+  }
+
+  renderScopedDeviceTools() {
+    const body = $('companionBody');
+    if (!body) return;
+    let list = $('companionScopedDeviceTools');
+    if (!list) { list = document.createElement('div'); list.id = 'companionScopedDeviceTools'; body.prepend(list); }
+    const rows = [];
+    for (const entry of this.pool.list()) {
+      if (!this.isOnline(entry)) continue;
+      const generation = entry.generation;
+      const live = () => this.pool.contains(entry) && this.isOnline(entry) && entry.generation === generation;
+      const row = document.createElement('div'); row.className = 'companion-notif-item';
+      const title = document.createElement('div'); title.textContent = entry.target.deviceName || entry.target.host; row.append(title);
+      const status = entry.scopedStatus;
+      if (status && Number.isInteger(status.chargingState)) {
+        const text = document.createElement('div');
+        const parts = [Number.isInteger(status.batteryPct) && status.batteryPct >= 0 && status.batteryPct <= 100 ? `${status.batteryPct}%` : '—'];
+        if (status.chargingState === 1) parts.push(t('companion.deviceCharging'));
+        if (['wifi','ethernet','cellular','vpn','other'].includes(status.networkType)) parts.push(status.networkType);
+        if (Number.isSafeInteger(status.storageFreeBytes) && Number.isSafeInteger(status.storageTotalBytes) && status.storageFreeBytes >= 0 && status.storageTotalBytes >= status.storageFreeBytes)
+          parts.push(`${formatBytes(status.storageFreeBytes)} / ${formatBytes(status.storageTotalBytes)}`);
+        text.textContent = parts.join(' · '); row.append(text);
+      }
+      const button = (label, action) => {
+        const b = document.createElement('button'); b.type = 'button'; b.className = 'btn'; b.textContent = label;
+        b.onclick = () => { if (live()) action(); }; row.append(b);
+      };
+      button(t('companion.refreshDeviceStatus'), () => {
+        this.sendEntryFrame(entry, TYPE_NOTIFICATION_ACTION, 0, encodeNotificationAction({op:'device_status'}));
+        this.sendEntryFrame(entry, TYPE_NOTIFICATION_ACTION, 0, encodeNotificationAction({op:'sync'}));
+      });
+      const media = entry.scopedMedia;
+      if (media?.active) {
+        const name = document.createElement('div'); name.textContent = media.title || media.appLabel; row.append(name);
+        for (const [op,label] of [['previous','⏮'], [media.playing?'pause':'play',media.playing?'⏸':'▶'], ['next','⏭']]) {
+          button(label, () => { if (entry.scopedMedia?.active) this.sendEntryFrame(entry, TYPE_MEDIA_ACTION, 0, encodeMediaAction({op})); });
+        }
+      }
+      rows.push(row);
+    }
+    list.replaceChildren(...rows); list.hidden = !rows.length;
+  }
+
+  receiveHostOffer(entry, invitation) {
+    if (!this.pool.contains(entry) || !this.isOnline(entry) || !entry.hostOffers ||
+        entry.hostOffers.size >= 8 || entry.hostOffers.has(invitation.id)) return;
+    const generation = entry.generation;
+    const offer = { invitation, busy: false, timer: null, deadline: invitation.expiresAt, accepted: false };
+    offer.expire = () => {
+      if (entry.generation !== generation || entry.hostOffers?.get(invitation.id) !== offer) return;
+      if (Date.now() < offer.deadline) { offer.timer = setTimeout(offer.expire, offer.deadline - Date.now()); return; }
+      entry.hostOffers.delete(invitation.id); this.renderCompanionHub();
+    };
+    offer.timer = setTimeout(offer.expire, Math.max(0, offer.deadline - Date.now()));
+    entry.hostOffers.set(invitation.id, offer);
+    this.app.showToast(t('companion.shareIncoming', { name: invitation.name }));
+    if (this.desktop.enabled && this._consumeNativeNotifBudget()) void this.desktop.sendNativeNotification({
+      title: t('companion.shareIncoming', { name: invitation.name }), body: entry.target.deviceName || entry.target.host,
+      tag: JSON.stringify([entry.notificationRoute, invitation.id]), appLabel: 'OpalCast' });
+    this.renderCompanionHub();
+  }
+
+  findHostInvitation(row) {
+    if (!row?.path?.startsWith('/__opal_offer__/')) return null;
+    const id = row.path.slice('/__opal_offer__/'.length);
+    for (const entry of this.pool.list()) {
+      if (!this.isOnline(entry) || entry.target.certFingerprint?.toLowerCase() !== row.fingerprint) continue;
+      const offer = entry.hostOffers?.get(id);
+      if (offer && !offer.busy && !offer.invitation.url && offer.invitation.size === row.total && Date.now() < offer.deadline)
+        return { entry, offer };
+    }
+    return null;
+  }
+
+  async actOnHostOffer(entry, offer, accept) {
+    const generation = entry.generation, client = entry.fileClient, invitation = offer.invitation;
+    const live = () => this.pool.contains(entry) && this.isOnline(entry) && entry.generation === generation &&
+      entry.fileClient === client && entry.hostOffers?.get(invitation.id) === offer && Date.now() < offer.deadline;
+    if (!live() || offer.busy) return;
+    if (accept) {
+      if (!invitation.url && !offer.accepted) {
+        offer.accepted = true; offer.deadline = Date.now() + 30 * 60_000;
+        clearTimeout(offer.timer); offer.timer = setTimeout(offer.expire, 30 * 60_000);
+      }
+      offer.busy = true; this.renderCompanionHub();
+      try {
+        if (invitation.url) {
+          if (this.desktop.enabled) await this.desktop.invoke('open_shared_web_link', { url: invitation.url });
+          else { const link = document.createElement('a'); link.href = invitation.url; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.click(); }
+        } else await this.app.fileBrowser.receiveHostInvitation({ client, fingerprint: entry.target.certFingerprint,
+          name: entry.target.deviceName || entry.target.host, isOnline: live }, invitation);
+      } catch (error) {
+        this.app.showToast(error?.message || t('fm.downloadFail', { name: invitation.name }));
+        offer.busy = false; this.renderCompanionHub(); return;
+      }
+    }
+    if (live()) {
+      this.sendEntryFrame(entry, TYPE_NOTIFICATION_ACTION, 0, encodeNotificationAction({ op: accept ? 'share_done' : 'share_reject', key: invitation.id }));
+      clearTimeout(offer.timer); entry.hostOffers.delete(invitation.id);
+    }
+    this.renderCompanionHub();
+  }
+
+  renderHostOffers() {
+    const body = $('companionBody');
+    if (!body) return;
+    let list = $('companionHostOffers');
+    if (!list) { list = document.createElement('div'); list.id = 'companionHostOffers'; body.prepend(list); }
+    const rows = [];
+    for (const entry of this.pool.list()) {
+      if (!this.isOnline(entry)) continue;
+      for (const offer of entry.hostOffers?.values() || []) {
+        if (Date.now() >= offer.deadline) continue;
+        const row = document.createElement('div'); row.className = 'companion-notif-item';
+        const label = document.createElement('div');
+        label.textContent = `${entry.target.deviceName || entry.target.host} · ${offer.invitation.url || (offer.invitation.name + ' · ' + formatBytes(offer.invitation.size))}`;
+        row.append(label);
+        for (const accept of [true, false]) {
+          const button = document.createElement('button'); button.type = 'button'; button.className = 'btn';
+          button.textContent = t(accept ? (offer.invitation.url ? 'companion.openLink' : 'companion.shareAccept') : 'companion.shareReject'); button.disabled = offer.busy;
+          button.onclick = () => void this.actOnHostOffer(entry, offer, accept); row.append(button);
+        }
+        rows.push(row);
+      }
+    }
+    list.replaceChildren(...rows); list.hidden = rows.length === 0;
   }
 
   get selectedEntry() { return this.pool.selected; }
@@ -524,6 +654,9 @@ export class OpalCompanionController {
     entry.notifications?.clearAll();
     entry.scopedClipboard = null;
     entry.notificationRoute = null;
+    entry.scopedStatus = null; entry.scopedMedia = null;
+    for (const offer of entry.hostOffers?.values() || []) clearTimeout(offer.timer);
+    entry.hostOffers?.clear();
     entry.state = state;
     if (ws) {
       ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
@@ -586,6 +719,8 @@ export class OpalCompanionController {
       entry.notifications = createNotificationStore();
       entry.scopedClipboard = null;
       entry.notificationRoute = ++this.notificationRouteSequence;
+      entry.hostOffers = new Map();
+      entry.scopedStatus = null; entry.scopedMedia = null;
       entry.connecting = false;
       entry.state = 'online';
       entry.retryCount = 0;
@@ -608,6 +743,8 @@ export class OpalCompanionController {
         }
       }
       this.sendEntryFrame(entry, TYPE_NOTIFICATION_ACTION, 0, encodeNotificationAction({ op: 'sync' }));
+      this.sendEntryFrame(entry, TYPE_NOTIFICATION_ACTION, 0, encodeNotificationAction({ op: 'share_ready' }));
+      this.sendEntryFrame(entry, TYPE_NOTIFICATION_ACTION, 0, encodeNotificationAction({ op: 'device_status' }));
       clearInterval(entry.pingTimer);
       entry.pingTimer = setInterval(() => this.sendEntryFrame(entry, TYPE_PING, 0, encodePingPong(entry.pingSeq++)), 12_000);
       this.renderCompanionHub();
@@ -617,6 +754,18 @@ export class OpalCompanionController {
     if (!entry.authenticated) return;
     if (entry.fileClient?.handleFrame(frame)) return;
     if (frame.type === TYPE_NOTIFICATION_EVENT) {
+      // Control acknowledgements are never added to the notification timeline.
+      if (frame.payload.byteLength <= 4096) {
+        try {
+          const event = JSON.parse(new TextDecoder().decode(frame.payload));
+          if (event?.action === 'clipboard_subscription') {
+            if (event.key === entry.clipboardSubscriptionKey) entry.clipboardAutoGranted = event.active === true;
+            return;
+          }
+        } catch {}
+      }
+      const offer = decodeHostFileInvitation(frame.payload);
+      if (offer) { this.receiveHostOffer(entry, offer); return; }
       // Avoid duplicate copies from the currently casting device.
       const duplicate = this.app.authenticated && this.app.authenticatedDeviceFingerprint &&
         this.app.authenticatedDeviceFingerprint === entry.target.certFingerprint;
@@ -626,17 +775,32 @@ export class OpalCompanionController {
     if (frame.type === TYPE_CLIPBOARD_PUSH) {
       try {
         const clip = decodeClipboardPush(frame.payload, frame.flags);
+        const revision = (entry.clipboardRevision || 0) + 1;
+        entry.clipboardRevision = revision;
         // Retain only the latest bounded text value per connection; no
         // background socket can automatically write the system clipboard.
         if (!clip.isImage && typeof clip.text === 'string' && clip.text.length <= 256 * 1024) {
-          entry.scopedClipboard = { generation: entry.generation, text: clip.text };
+          entry.scopedClipboard = { generation: entry.generation, revision, text: clip.text };
         } else if (clip.isImage && validClipboardPng(clip.pngData)) {
-          entry.scopedClipboard = { generation: entry.generation, png: clip.pngData.slice() };
+          entry.scopedClipboard = { generation: entry.generation, revision, png: clip.pngData.slice() };
         }
       } catch {}
       return;
     }
-    // Media and calls retain one explicitly selected owner.
+    // Management snapshots belong to their own companion connection, not the cast owner.
+    if (frame.type === TYPE_DEVICE_STATE) {
+      try { entry.scopedStatus = decodeDeviceState(frame.payload); } catch { return; }
+      if (entry === this.selectedEntry && !this.app.authenticated) this.handleDeviceState(entry.scopedStatus);
+      else this.renderCompanionHub();
+      return;
+    }
+    if (frame.type === TYPE_MEDIA_STATE) {
+      try { entry.scopedMedia = decodeMediaState(frame.payload); } catch { return; }
+      if (entry === this.selectedEntry && !this.app.authenticated) this.handleMediaStateFrame(frame.payload);
+      else this.renderCompanionHub();
+      return;
+    }
+    // Calls retain one explicitly selected owner.
     if (entry !== this.selectedEntry || this.app.authenticated) return;
     switch (frame.type) {
       case TYPE_DEVICE_STATE: this.handleDeviceState(decodeDeviceState(frame.payload)); break;
@@ -651,18 +815,41 @@ export class OpalCompanionController {
     if (!entry || !this.isOnline(entry)) return null;
     const generation = entry.generation;
     const valid = () => this.pool.contains(entry) && this.isOnline(entry) && entry.generation === generation;
+    let subscriptionKey = null;
     return {
       name: entry.target.deviceName || entry.target.host,
       valid,
+      revision: () => valid() ? entry.clipboardRevision || 0 : -1,
+      subscribe: () => {
+        if (!valid()) return false;
+        entry.scopedClipboard = null;
+        subscriptionKey = crypto.randomUUID(); entry.clipboardSubscriptionKey = subscriptionKey; entry.clipboardAutoGranted = null;
+        return this.sendEntryFrame(entry, TYPE_NOTIFICATION_ACTION, 0, encodeNotificationAction({ op: 'clipboard_subscribe', key: subscriptionKey }));
+      },
+      granted: () => valid() && entry.clipboardSubscriptionKey === subscriptionKey ? entry.clipboardAutoGranted : false,
+      unsubscribe: () => {
+        if (!valid() || !subscriptionKey || entry.clipboardSubscriptionKey !== subscriptionKey) return false;
+        const key = subscriptionKey; subscriptionKey = null; entry.clipboardSubscriptionKey = null; entry.clipboardAutoGranted = false;
+        return this.sendEntryFrame(entry, TYPE_NOTIFICATION_ACTION, 0, encodeNotificationAction({ op: 'clipboard_unsubscribe', key }));
+      },
+      refresh: () => {
+        if (!valid()) return false;
+        entry.scopedClipboard = null;
+        return this.sendEntryFrame(entry, TYPE_NOTIFICATION_ACTION, 0, encodeNotificationAction({ op: 'clipboard_sync' }));
+      },
+      openLink: raw => {
+        const url = validatedWebLink(raw);
+        return !!url && valid() && this.sendEntryFrame(entry, TYPE_NOTIFICATION_ACTION, 0, encodeNotificationAction({ op: 'share_open_link', replyText: url }));
+      },
       read: () => valid() && entry.scopedClipboard?.generation === generation ? entry.scopedClipboard.text ?? null : null,
       readImage: () => valid() && entry.scopedClipboard?.generation === generation ? entry.scopedClipboard.png ?? null : null,
       sendImage: png => valid() && validClipboardPng(png) &&
         this.sendEntryFrame(entry, TYPE_INPUT_TEXT, FLAG_CLIPBOARD_IMAGE_PNG,
           encodeImageClipboardEvent(TEXT_MODE_SET_CLIPBOARD_ONLY, this.clipboardSequence++, png)),
-      send: text => valid() && typeof text === 'string' && !!text &&
+      send: (text, automatic = false) => valid() && (!automatic || entry.clipboardSubscriptionKey === subscriptionKey && entry.clipboardAutoGranted === true) && typeof text === 'string' && !!text &&
         new TextEncoder().encode(text).length <= 256 * 1024 &&
         this.sendEntryFrame(entry, TYPE_INPUT_TEXT, 0,
-          encodeTextEvent(TEXT_MODE_SET_CLIPBOARD_ONLY, this.clipboardSequence++, text)),
+          encodeTextEvent(automatic ? TEXT_MODE_AUTO_CLIPBOARD_ONLY : TEXT_MODE_SET_CLIPBOARD_ONLY, this.clipboardSequence++, text)),
     };
   }
 
@@ -671,8 +858,90 @@ export class OpalCompanionController {
     if (!route) { this.app.showToast(t('fm.notConnectedBanner')); return; }
     const dialog = $('companionClipboardDialog');
     if (!dialog) return;
+    this.stopScopedClipboardAuto?.();
     $('companionClipboardName').textContent = route.name;
     const text = $('companionClipboardText');
+    let auto = $('companionClipboardAuto');
+    if (!auto) {
+      auto = document.createElement('button'); auto.id = 'companionClipboardAuto'; auto.type = 'button'; auto.className = 'btn';
+      $('companionClipboardSend').after(auto);
+    }
+    let timer = null, active = false, starting = false, polling = false, localSeen = null, remoteRevision = -1, epoch = 0;
+    const canSync = () => active && dialog.open && route.valid() && !this.app.authenticated && document.hasFocus();
+    const stop = () => {
+      epoch++; starting = false;
+      if (active) route.unsubscribe();
+      active = false; clearInterval(timer); timer = null; auto.textContent = t('companion.autoClipboard');
+      window.removeEventListener('blur', stop);
+    };
+    this.stopScopedClipboardAuto = stop;
+    const readLocal = async () => {
+      if (this.desktop?.enabled) return await this.desktop.invoke('read_clipboard_text');
+      // Do not repeatedly show browser clipboard permission prompts.
+      if (!navigator.clipboard?.readText || !navigator.permissions?.query) throw new Error('Clipboard permission unavailable');
+      const permission = await navigator.permissions.query({name:'clipboard-read'});
+      if (permission.state !== 'granted') throw new Error('Clipboard read permission required');
+      return await navigator.clipboard.readText();
+    };
+    const poll = async () => {
+      if (!canSync()) { stop(); return; }
+      if (route.granted() === false) { stop(); return; }
+      if (route.granted() !== true) return;
+      if (polling) return; polling = true;
+      const generation = epoch;
+      try {
+        const local = await readLocal();
+        if (!canSync() || generation !== epoch || route.granted() !== true) return;
+        const remote = route.read();
+        const revision = route.revision();
+        if (local && local !== localSeen) {
+          if (route.send(local, true)) { localSeen = local; remoteRevision = revision; }
+          return;
+        }
+        localSeen = local;
+        if (revision !== remoteRevision) {
+          remoteRevision = revision;
+          if (!remote) return;
+          if (remote !== local) {
+            const written = this.desktop?.enabled ? await this.desktop.writeClipboardText(remote) : (await navigator.clipboard.writeText(remote), true);
+            if (written && canSync() && generation === epoch) localSeen = remote;
+          }
+        }
+      } catch { if (generation === epoch) { stop(); this.app.showToast(t('companion.autoClipboardUnavailable')); } }
+      finally { polling = false; }
+    };
+    stop();
+    auto.onclick = async () => {
+      if (active || starting) { stop(); return; }
+      if (this.app.authenticated || !route.valid() || !document.hasFocus()) return;
+      starting = true;
+      const generation = ++epoch;
+      let initial;
+      try { initial = await readLocal(); } catch {
+        if (generation === epoch) { stop(); this.app.showToast(t('companion.autoClipboardUnavailable')); }
+        return;
+      }
+      if (generation !== epoch) return;
+      starting = false;
+      if (!dialog.open || !route.valid() || this.app.authenticated || !document.hasFocus()) return;
+      localSeen = initial; remoteRevision = route.revision();
+      if (!route.subscribe()) return;
+      active = true; auto.textContent = t('companion.stopAutoClipboard');
+      window.addEventListener('blur', stop);
+      timer = setInterval(() => void poll(), 1000);
+    };
+    let openLink = $('companionClipboardOpenLink');
+    if (!openLink) {
+      openLink = document.createElement('button'); openLink.id = 'companionClipboardOpenLink'; openLink.type = 'button'; openLink.className = 'btn';
+      $('companionClipboardSend').after(openLink);
+    }
+    openLink.textContent = t('companion.openLinkOnHost');
+    openLink.onclick = () => {
+      const url = validatedWebLink(text.value.trim());
+      if (!url || !route.valid()) { this.app.showToast(t('companion.invalidLink')); return; }
+      if (window.confirm(`${route.name}\n${url}`) && route.openLink(url)) this.app.showToast(t('companion.clipboardSent'));
+    };
+    route.refresh();
     text.value = route.read() ?? '';
     $('companionClipboardReceive').onclick = () => {
       const value = route.read();
@@ -708,9 +977,12 @@ export class OpalCompanionController {
     };
     $('companionClipboardClose').onclick = () => dialog.close();
     dialog.onclose = () => {
+      stop(); auto.onclick = null;
+      if (this.stopScopedClipboardAuto === stop) this.stopScopedClipboardAuto = null;
       text.value = '';
       $('companionClipboardReceive').onclick = null;
       $('companionClipboardSend').onclick = null;
+      openLink.onclick = null;
       $('companionClipboardReceiveImage').onclick = null;
       $('companionClipboardSendImage').onclick = null;
       imageInput.onchange = null;
@@ -983,6 +1255,8 @@ export class OpalCompanionController {
 
   renderCompanionHub(overrideState = '') {
     refreshDeviceFileAccess();
+    this.renderHostOffers();
+    this.renderScopedDeviceTools();
     if (this.app.fileBrowser?.syncDeviceWindows) this.app.fileBrowser.syncDeviceWindows(this.fileRoutes());
     const card = $('companionHubCard');
     if (!card) return;

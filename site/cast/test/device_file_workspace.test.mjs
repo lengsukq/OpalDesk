@@ -38,6 +38,7 @@ test('native download task records success and disconnect without losing the ori
     options.onProgress(3, 6);
     if (suspended === false && online === false) throw new Error('Disconnected');
     if (client.interrupt) { online = false; throw new Error('Disconnected'); }
+    await options.onFinish?.({fileName:'report.txt'});
   }};
   const controller = new OpalFileBrowserController({app:{desktop,showToast(){}},client});
   controller.route = {name:'A',fingerprint:'a'.repeat(64),isOnline:()=>online};

@@ -28,6 +28,42 @@ import {
 const te = new TextEncoder();
 const td = new TextDecoder();
 
+test('all pull credits follow disk completion, not frame arrival', async () => {
+  const sent = [];
+  const client = new OpalFileBrowserClient({ sendFrame: (type, flags, payload) => {
+    sent.push(JSON.parse(td.decode(payload))); return true;
+  }, timeoutMs: 500 });
+  let release, publish;
+  const writing = new Promise(resolve => { release = resolve; });
+  const publishing = new Promise(resolve => { publish = resolve; });
+  const pull = client.pullFile('/sdcard/data.txt', { onChunk: () => writing, onFinish: () => publishing });
+  const request = sent[0];
+  assert.equal(request.op, 'pull');
+  client.handleFrame({ type: TYPE_FILE_OP_RESPONSE, payload: te.encode(JSON.stringify({
+    requestId: request.requestId, op: 'pull', ok: true, totalSize: 6
+  })) });
+  client.handleFrame({ type: TYPE_FILE_PULL_CHUNK, payload: encodeFilePullChunk({
+    transferId: request.transferId, chunkFlags: FILE_FLAG_START | FILE_FLAG_DATA,
+    totalSize: 6, data: te.encode('abc')
+  }) });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(sent.length, 1);
+  release();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(sent[1].op, 'pull_credit');
+  assert.equal(sent[1].transferId, request.transferId);
+  assert.equal(sent[1].newPath, '3');
+  client.handleFrame({ type: TYPE_FILE_PULL_CHUNK, payload: encodeFilePullChunk({
+    transferId: request.transferId, chunkFlags: FILE_FLAG_DATA | FILE_FLAG_END,
+    totalSize: 6, data: te.encode('def')
+  }) });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(sent.some(frame => frame.op === 'pull_complete'), false);
+  publish();
+  assert.equal((await pull).receivedBytes, 6);
+  assert.equal(sent.at(-1).op, 'pull_complete');
+});
+
 test('upload prepare honors an existing completion without transmitting file chunks', async () => {
   const sent = [];
   const client = new OpalFileBrowserClient({ sendFrame: (type, flags, payload) => {
@@ -200,8 +236,9 @@ test('OpalFileBrowserClient handles list, streaming 0x1C pull & 0x34/0x1D APK in
   const installPromise = client.installApk('/sdcard/Download/test.apk', {
     onStatus: (st) => stages.push(st.stage),
   });
-  const instReq = JSON.parse(td.decode(sent[2].payload));
-  assert.equal(sent[2].type, TYPE_APK_INSTALL_REQUEST);
+  const instFrame = sent.find(frame => frame.type === TYPE_APK_INSTALL_REQUEST);
+  const instReq = JSON.parse(td.decode(instFrame.payload));
+  assert.equal(instFrame.type, TYPE_APK_INSTALL_REQUEST);
   client.handleFrame({
     type: TYPE_APK_INSTALL_STATUS,
     payload: te.encode(JSON.stringify({ installId: instReq.installId, stage: 'installing', progress: 60 })),
@@ -274,7 +311,7 @@ test('OpalFileBrowserClient streams uploads via file.slice and handles send fail
     },
   };
 
-  const uploadPromise = client.uploadFile(streamingFile);
+  const uploadPromise = client.uploadFile(streamingFile, {remoteName:'@apk_stage/test.apk'});
   // Wait briefly for async slices to transmit, then emit FILE_TRANSFER_ACK
   await new Promise((r) => setTimeout(r, 20));
   assert.ok(sliceCalls >= 3, `expected >= 3 slice calls, got ${sliceCalls}`);
@@ -293,7 +330,7 @@ test('OpalFileBrowserClient streams uploads via file.slice and handles send fail
   // Mid-upload send failure rejects promptly (does not hang for 60s)
   sent.length = 0;
   failOnSecondFrame = true;
-  await assert.rejects(() => client.uploadFile(streamingFile), /连接已中断/);
+  await assert.rejects(() => client.uploadFile(streamingFile, {remoteName:'@apk_stage/test.apk'}), /连接已中断/);
   assert.equal(client.activeUploads.size, 0);
 
   // Pull failure (ok: false) cleans up activePulls cleanly without unhandled rejection

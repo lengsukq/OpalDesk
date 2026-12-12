@@ -3,6 +3,13 @@ import assert from 'node:assert/strict';
 import { TransferTaskStore, taskRoute } from '../js/transfer_task_store.js';
 const meta = { fingerprint: 'a'.repeat(64), device: 'A', direction: 'download',
   path: '/sdcard/Download/report.txt', name: 'report.txt', total: 100, version: 123 };
+test('invitation is never restored as an ordinary reconnectable file path', () => {
+  const store = new TransferTaskStore({storage:null});
+  const offer = store.begin({...meta, path:'/__opal_offer__/one', version:0});
+  store.finish(offer,'interrupted');
+  assert.equal(taskRoute(offer,[{fingerprint:meta.fingerprint,isOnline:()=>true}]),null);
+  assert.ok(taskRoute(meta,[{fingerprint:meta.fingerprint,isOnline:()=>true}]));
+});
 test('task records survive reload and do not conflate devices or active attempts', () => {
   let raw; let now = 1000;
   const storage = {getItem:()=>raw,setItem:(_,value)=>{raw=value;}};

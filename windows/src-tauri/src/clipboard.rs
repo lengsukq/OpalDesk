@@ -4,6 +4,13 @@ const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 const MAX_CLIPBOARD_TEXT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CLIPBOARD_PNG_BYTES: usize = 32 * 1024 * 1024;
 
+pub fn read_clipboard_text() -> Result<Option<String>, String> {
+    #[cfg(target_os = "windows")]
+    { win32_clipboard::read_text() }
+    #[cfg(not(target_os = "windows"))]
+    { Ok(None) }
+}
+
 pub fn is_valid_png_payload(bytes: &[u8]) -> bool {
     bytes.len() >= PNG_MAGIC.len()
         && bytes.len() <= MAX_CLIPBOARD_PNG_BYTES
@@ -14,6 +21,7 @@ pub fn write_clipboard_text(text: &str) -> Result<bool, String> {
     if text.is_empty() {
         return Ok(false);
     }
+
     if text.len() > MAX_CLIPBOARD_TEXT_BYTES {
         return Err("剪贴板文本超过大小限制".to_string());
     }
@@ -63,6 +71,8 @@ mod win32_clipboard {
         fn OpenClipboard(hwnd_new_owner: *mut c_void) -> i32;
         fn EmptyClipboard() -> i32;
         fn SetClipboardData(u_format: u32, h_mem: *mut c_void) -> *mut c_void;
+        fn GetClipboardData(u_format: u32) -> *mut c_void;
+        fn IsClipboardFormatAvailable(format: u32) -> i32;
         fn CloseClipboard() -> i32;
         fn RegisterClipboardFormatW(lpsz_format: *const u16) -> u32;
     }
@@ -73,6 +83,7 @@ mod win32_clipboard {
         fn GlobalLock(h_mem: *mut c_void) -> *mut c_void;
         fn GlobalUnlock(h_mem: *mut c_void) -> i32;
         fn GlobalFree(h_mem: *mut c_void) -> *mut c_void;
+        fn GlobalSize(h_mem: *mut c_void) -> usize;
     }
 
     struct ClipboardGuard;
@@ -97,6 +108,24 @@ mod win32_clipboard {
                 let _ = CloseClipboard();
             }
         }
+    }
+
+    pub fn read_text() -> Result<Option<String>, String> {
+        let _guard = ClipboardGuard::open()?;
+        // A file copy must be handled by the file manager, never as text.
+        if unsafe { IsClipboardFormatAvailable(15) } != 0 { return Ok(None); }
+        let handle = unsafe { GetClipboardData(CF_UNICODETEXT) };
+        if handle.is_null() { return Ok(None); }
+        let bytes = unsafe { GlobalSize(handle) };
+        if bytes < 2 || bytes > 512 * 1024 + 2 { return Ok(None); }
+        let ptr = unsafe { GlobalLock(handle) } as *const u16;
+        if ptr.is_null() { return Err("Unable to lock clipboard".into()); }
+        let result = unsafe {
+            let data = std::slice::from_raw_parts(ptr, bytes / 2);
+            data.iter().position(|&unit| unit == 0).and_then(|end| String::from_utf16(&data[..end]).ok())
+        };
+        unsafe { GlobalUnlock(handle); }
+        Ok(result.filter(|s| !s.is_empty() && s.len() <= 256 * 1024))
     }
 
     fn set_clipboard_raw(format_id: u32, bytes: &[u8]) -> Result<(), String> {

@@ -22,6 +22,11 @@ fn resolve_user_target_dir(app: &tauri::AppHandle, target_dir: &str) -> PathBuf 
     }
 }
 
+#[tauri::command]
+pub fn open_shared_web_link(url: String) -> Result<(), String> {
+    file_io::open_shared_web_link(&url)
+}
+
 fn allowed_open_roots(app: &tauri::AppHandle) -> Vec<PathBuf> {
     let mut roots = vec![file_io::preview_temp_dir()];
     if let Ok(dl) = app.path().download_dir() {

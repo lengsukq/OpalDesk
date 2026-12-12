@@ -21,6 +21,12 @@ fn valid_lower_hex(value: &str, length: usize) -> bool {
     value.len() == length && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+#[tauri::command]
+pub fn read_clipboard_text(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    if !window.is_focused().unwrap_or(false) { return Ok(None); }
+    clipboard::read_clipboard_text()
+}
+
 /// A native document window with no credentials or connection endpoint in
 /// its URL. The main webview owns the actual authenticated device route.
 #[tauri::command]

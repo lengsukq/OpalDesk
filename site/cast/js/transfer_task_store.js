@@ -73,5 +73,7 @@ export class TransferTaskStore {
 }
 
 export function taskRoute(row, routes) {
+  // An invitation is a session capability, not a reconnectable storage path.
+  if (row.path.startsWith('/__opal_offer__/')) return null;
   return routes.find(route => route.fingerprint?.toLowerCase() === row.fingerprint && route.isOnline()) || null;
 }

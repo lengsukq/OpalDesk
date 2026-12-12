@@ -126,6 +126,18 @@ export class OpalFileBrowserController {
     return await this.nativeFileHub?.open(route) === true;
   }
 
+  async receiveHostInvitation(route, invitation) {
+    if (!route?.isOnline()) throw new Error(t('fm.notConnectedBanner'));
+    await this.runNativeFileOperation('downloadEntry', route, {
+      path: invitation.path, name: invitation.name, size: invitation.size,
+      modifiedMs: 0, isDir: false, invitation: true,
+    }, DEFAULT_REMOTE_ROOT, () => {});
+    const task = this.transferTasks.list().find(row => row.fingerprint === route.fingerprint.toLowerCase()
+      && row.direction === 'download' && row.path === invitation.path && row.total === invitation.size);
+    if (task?.state !== 'completed') throw new Error(task?.error || 'File invitation download not completed');
+    return true;
+  }
+
   async runNativeFileOperation(method, route, value, directory, status, retryTask = null) {
     if (!route?.isOnline()) throw new Error(t('fm.notConnectedBanner'));
     // Transfer controllers have no visible DOM. They reuse the same task
@@ -373,7 +385,15 @@ export class OpalFileBrowserController {
         }
       });
       scope.addEventListener('keyup', event => event.stopPropagation());
-      scope.addEventListener('paste', event => event.stopPropagation());
+      scope.addEventListener('paste', event => {
+        event.stopPropagation();
+        if (event.target?.closest?.('input,textarea,[contenteditable="true"]')) return;
+        if (!workspace.route?.isOnline() || workspace.activeTab !== 'files') return;
+        const files = Array.from(event.clipboardData?.files || []);
+        if (!files.length) return;
+        event.preventDefault();
+        void workspace.uploadFiles(files);
+      });
       head.addEventListener('pointerdown', event => {
         if (event.button !== 0 || event.target.closest('button,input,select')) return;
         const rect = scope.getBoundingClientRect();
@@ -423,13 +443,17 @@ export class OpalFileBrowserController {
       bar.value = row.state === 'completed' ? bar.max : row.bytes;
       const actions = document.createElement('div');
       actions.className = 'standalone-history-actions';
-      if (row.state === 'interrupted' || row.state === 'failed') {
+      if ((row.state === 'interrupted' || row.state === 'failed') &&
+          (!row.path.startsWith('/__opal_offer__/') || this.app.companion.findHostInvitation(row))) {
         const retry = document.createElement('button');
         retry.type = 'button'; retry.className = 'mini-btn';
         retry.textContent = t('fm.taskRetry');
         retry.addEventListener('click', () => {
           const current = this.transferTasks.rows.get(row.id);
           if (!current || current.state === 'active' || current.state === 'completed') return;
+          if (current.path.startsWith('/__opal_offer__/')) {
+            void this.retryTransfer(current.id); return;
+          }
           if (!taskRoute(current, this.app.companion.fileRoutes())) {
             this.app.showToast(t('fm.notConnectedBanner')); return;
           }
@@ -464,6 +488,12 @@ export class OpalFileBrowserController {
   async retryTransfer(id, file = null) {
     const row = this.transferTasks.rows.get(id);
     if (!row || !['interrupted','failed'].includes(row.state)) return;
+    if (row.path.startsWith('/__opal_offer__/')) {
+      const found = this.app.companion.findHostInvitation(row);
+      if (!found) { this.app.showToast(t('fm.notConnectedBanner')); return; }
+      await this.app.companion.actOnHostOffer(found.entry, found.offer, true);
+      return;
+    }
     const route = taskRoute(row, this.app.companion.fileRoutes());
     if (!route) { this.app.showToast(t('fm.notConnectedBanner')); return; }
     try {
@@ -780,7 +810,9 @@ export class OpalFileBrowserController {
     try {
       const begun = await desktop.beginFileDownload({ fileName: entry.name, subdir: 'temp' });
       sessionId = begun.sessionId;
+      let done;
       await this.client.pullFile(entry.path, {
+        onFinish: async () => { done = await desktop.finishFileDownload({ sessionId }); sessionId = ''; },
         onChunk: async (chunkBytes) => {
           await desktop.writeFileDownloadChunk({ sessionId, bytes: chunkBytes });
         },
@@ -789,8 +821,6 @@ export class OpalFileBrowserController {
           this.setStatusBanner(t('fm.openingProgress', { name: entry.name, pct }));
         },
       });
-      const done = await desktop.finishFileDownload({ sessionId });
-      sessionId = '';
       this.tempOpenCache.set(cacheKey, done.savedPath);
       if (this.tempOpenCache.size > MAX_TEMP_OPEN_CACHE_ENTRIES) {
         const oldestKey = this.tempOpenCache.keys().next().value;
@@ -838,6 +868,15 @@ export class OpalFileBrowserController {
     const fp = String(this.route.fingerprint || '').toLowerCase();
     const total = Number(entry.size);
     const route = this.route;
+    const invitation = entry.invitation === true;
+    const canPreserve = error => !error?.resumeRejected &&
+      (invitation ? route.isOnline() && /timeout|超时/i.test(error?.message || '') : !route.isOnline());
+    if (!Number.isSafeInteger(total) || total < 0 || total > 4 * 1024 ** 3 ||
+        (!useNativeStream && !supportsBrowserDownloadStore() && total > 64 * 1024 ** 2)) {
+      finish('failed', t('companion.shareStorageRequired'));
+      this.setStatusBanner(t('companion.shareStorageRequired'), 'error');
+      return;
+    }
     if (useNativeStream && typeof desktop.suspendFileDownload === 'function' &&
         /^[a-f0-9]{64}$/.test(fp) && Number.isSafeInteger(total) && total >= 0 && total <= 4 * 1024 ** 3) {
       const key = JSON.stringify([fp, entry.path, total, Number(entry.modifiedMs || 0)]);
@@ -850,7 +889,10 @@ export class OpalFileBrowserController {
         sessionId = begun.sessionId;
         const checkpoint = await desktop.fileDownloadCheckpoint({ sessionId });
         if (!route.isOnline()) throw new Error('Disconnected');
+        let done;
         await client.pullFile(entry.path, {
+          onFinish: async () => { done = await desktop.finishFileDownload({ sessionId }); sessionId = ''; },
+          requiredTotal: total,
           resume: checkpoint.offset ? { ...checkpoint, total } : null,
           onStart: ({ totalSize }) => {
             if (totalSize !== total) throw new Error('Remote file size changed');
@@ -863,8 +905,6 @@ export class OpalFileBrowserController {
             }));
           },
         });
-        const done = await desktop.finishFileDownload({ sessionId });
-        sessionId = '';
         finish('completed');
         this.setStatusBanner(t('fm.downloadedTo', { path: done.savedPath }), 'ok');
         this.app.showToast(t('fm.downloadedToast', { name: entry.name }), {
@@ -872,7 +912,7 @@ export class OpalFileBrowserController {
           actionFn: () => void desktop.revealInExplorer(done.savedPath),
         });
       } catch (error) {
-        const preserve = !!sessionId && !error?.resumeRejected && !route.isOnline();
+        const preserve = !!sessionId && canPreserve(error);
         if (sessionId) {
           try {
             if (preserve) await desktop.suspendFileDownload({ sessionId });
@@ -896,7 +936,13 @@ export class OpalFileBrowserController {
         this.setStatusBanner(t('fm.downloading', { name: entry.name }));
         disk = await openBrowserDownload(key, total, () => route.isOnline());
         if (!route.isOnline()) throw new Error('Disconnected');
-        const result = await client.pullFile(entry.path, {
+        await client.pullFile(entry.path, {
+          onFinish: async result => {
+            const file = await disk.finish();
+            triggerBrowserBlobDownload(file, result.fileName || entry.name);
+            preserve = true;
+          },
+          requiredTotal: total,
           resume: disk.offset ? { offset: disk.offset, total, prefix: disk.prefix } : null,
           onStart: ({ totalSize }) => {
             if (totalSize !== total) throw new Error('Remote file size changed');
@@ -909,13 +955,10 @@ export class OpalFileBrowserController {
             }));
           },
         });
-        const file = await disk.finish();
-        preserve = true;
-        triggerBrowserBlobDownload(file, result.fileName || entry.name);
         finish('completed');
         this.setStatusBanner(t('fm.downloadedToast', { name: entry.name }), 'ok');
       } catch (error) {
-        preserve = !!disk && !error?.resumeRejected && !route.isOnline();
+        preserve = !!disk && canPreserve(error);
         finish(preserve ? 'interrupted' : 'failed', error?.message);
         this.setStatusBanner(preserve ? t('fm.resumeAvailable') : error?.message || t('fm.downloadFail', { name: entry.name }), preserve ? 'warn' : 'error');
       } finally {
@@ -967,7 +1010,17 @@ export class OpalFileBrowserController {
         const prefix = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
         resume = { offset: data.byteLength, total, prefix };
       }
-      const result = await client.pullFile(entry.path, {
+      let done;
+      await client.pullFile(entry.path, {
+        onFinish: async result => {
+          if (useNativeStream) {
+            done = await desktop.finishFileDownload({ sessionId: job.sessionId });
+            job.sessionId = '';
+          } else {
+            triggerBrowserBlobDownload(key ? new Blob(job.chunks) : result.bytes, result.fileName || entry.name);
+          }
+        },
+        requiredTotal: total,
         resume,
         onStart: key ? ({ totalSize }) => {
           if (totalSize !== total) throw new Error('Remote file size changed; refresh the directory');
@@ -986,21 +1039,18 @@ export class OpalFileBrowserController {
         },
       });
       if (useNativeStream) {
-        const done = await desktop.finishFileDownload({ sessionId: job.sessionId });
-        job.sessionId = '';
         this.setStatusBanner(t('fm.downloadedTo', { path: done.savedPath }), 'ok');
         this.app.showToast(t('fm.downloadedToast', { name: entry.name }), {
           actionText: t('cast.openLocationAction'),
           actionFn: () => void desktop.revealInExplorer(done.savedPath),
         });
       } else {
-        triggerBrowserBlobDownload(key ? new Blob(job.chunks) : result.bytes, result.fileName || entry.name);
         this.setStatusBanner(t('fm.downloadedToast', { name: entry.name }), 'ok');
       }
       if (key) this.downloadCheckpoints.delete(key);
       finish('completed');
     } catch (err) {
-      if (key && job.received > 0 && !err?.resumeRejected && !route.isOnline()) {
+      if (key && job.received > 0 && canPreserve(err)) {
         finish('interrupted', err?.message);
         this.setStatusBanner(t('fm.resumeAvailable'), 'warn');
       } else {
@@ -1076,7 +1126,8 @@ export class OpalFileBrowserController {
         }
         if (retryTask && !task) throw new Error(t('fm.taskFileChanged'));
         if (!route.isOnline()) throw new Error('Disconnected');
-        const resume = job ? { token: job.token, hash: job.hash, allowLegacy: !job.attempted } : null;
+        if (!job) throw new Error('Authenticated resumable upload unavailable');
+        const resume = { token: job.token, hash: job.hash };
         if (job) {
           job.attempted = true;
           job.updated = Date.now();
@@ -1245,6 +1296,7 @@ export class OpalFileBrowserController {
 
     try {
       const ack = await this.client.uploadFile(file, {
+        remoteName: '@apk_stage/' + file.name,
         onProgress: (sent, total) => {
           const pct = total > 0 ? Math.round((sent / total) * 45) : 45;
           this._renderApkProgress({

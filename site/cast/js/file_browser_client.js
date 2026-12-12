@@ -101,6 +101,7 @@ export function normalizeRemotePath(rawPath, fallback = DEFAULT_REMOTE_ROOT) {
     }
     stack.push(part);
   }
+
   const joined = '/' + stack.join('/');
   return joined || '/';
 }
@@ -300,7 +301,7 @@ export class OpalFileBrowserClient {
    * Callers can supply `onChunk(uint8Array, meta)` to stream straight to disk (Windows Tauri),
    * or omit `onChunk` to collect chunks in memory and receive `{ name, totalSize, bytes }`.
    */
-  async pullFile(remotePath, { onStart, onChunk, onProgress, resume = null } = {}) {
+  async pullFile(remotePath, { onStart, onChunk, onProgress, onFinish, resume = null, requiredTotal = null } = {}) {
     this._requireSender();
     const normPath = normalizeRemotePath(remotePath);
     const transferId = this.nextTransferId++;
@@ -318,6 +319,8 @@ export class OpalFileBrowserClient {
         totalSize: resume?.total || 0,
         receivedBytes: resume?.offset || 0,
         resume,
+        requiredTotal,
+        pendingSinkBytes: 0, sender: this.sendFrame,
         confirmed: false,
         timer: null,
         chunks: onChunk ? null : [],
@@ -325,6 +328,7 @@ export class OpalFileBrowserClient {
         onStart,
         onChunk,
         onProgress,
+        onFinish,
         resolve,
         reject,
         // Serialize async sink callbacks (e.g. Tauri IPC chunk writes)
@@ -364,8 +368,13 @@ export class OpalFileBrowserClient {
     if (this.activePulls.get(state.transferId) !== state) return;
     this.activePulls.delete(state.transferId);
     clearTimeout(state.timer);
+    this._pullControl(state, 'pull_cancel');
     // Do not let the retry race disk writes already enqueued by the old socket.
     state.sinkChain.then(() => state.reject(error), () => state.reject(error));
+  }
+
+  _pullControl(state, op, bytes = 0) {
+    return state.sender?.(TYPE_FILE_OP_REQUEST, 0, encodeFileOpRequest({requestId:0, op, path:'', transferId:state.transferId, newPath:String(bytes)}));
   }
 
   _observePullSink(state) {
@@ -390,6 +399,7 @@ export class OpalFileBrowserClient {
     this._requireSender();
     const transferId = this.nextTransferId++;
     const fileName = String(remoteName || file.name || `upload_${transferId}.bin`);
+    if (!resume && !fileName.startsWith('@apk_stage/')) throw new Error('Resumable upload preparation required');
     const canSlice = typeof file.slice === 'function' && Number.isFinite(Number(file.size));
     const fallbackBuf = canSlice ? null : new Uint8Array(await file.arrayBuffer());
     const totalSize = canSlice ? Math.max(0, Math.round(Number(file.size))) : fallbackBuf.byteLength;
@@ -414,11 +424,7 @@ export class OpalFileBrowserClient {
             response.totalSize < 0 || response.totalSize > totalSize) throw new Error('Invalid upload offset');
         offset = response.totalSize;
         prepared = true;
-      } catch (error) {
-        // Only an explicitly unsupported first request can use the legacy
-        // protocol. Never restart silently after a resumable job was created.
-        if (!resume.allowLegacy || !String(error?.message || '').includes('Unsupported file op: upload_prepare')) throw error;
-      }
+      } catch (error) { throw error; }
     }
     const touchUpload = () => {
       const entry = this.activeUploads.get(transferId);
@@ -578,6 +584,10 @@ export class OpalFileBrowserClient {
     this.pendingRpc.delete(resp.requestId);
     const pull = this.activePulls.get(pending.transferId);
     if (pull && (pending.op === 'pull' || pending.op === 'pull_resume')) {
+      if (pull.requiredTotal !== null && (resp.totalSize !== pull.requiredTotal || resp.op !== (pull.resume ? 'pull_resume' : 'pull'))) {
+        const error = new Error('File invitation size changed');
+        this._failPull(pull, error); pending.reject(error); return;
+      }
       if (!resp.ok || (pull.resume && (resp.op !== 'pull_resume' || resp.totalSize !== pull.resume.total))) {
         const error = new Error(resp.error || 'Resume not confirmed; restart download');
         error.resumeRejected = Boolean(pull.resume);
@@ -586,6 +596,11 @@ export class OpalFileBrowserClient {
         return;
       }
       pull.confirmed = true;
+      if (!Number.isSafeInteger(resp.totalSize) || resp.totalSize < 0 || resp.totalSize > 4 * 1024 ** 3 ||
+          (!pull.onChunk && resp.totalSize > 64 * 1024 ** 2)) {
+        const error = new Error('Download exceeds receiver storage budget');
+        this._failPull(pull, error); pending.reject(error); return;
+      }
       pull.totalSize = resp.totalSize;
       this._touchPull(pull);
     }
@@ -641,11 +656,19 @@ export class OpalFileBrowserClient {
       const receivedSnapshot = state.receivedBytes;
       const totalSnapshot = state.totalSize;
       if (state.onChunk) {
-        state.sinkChain = state.sinkChain.then(() =>
-          state.onChunk(dataCopy, { receivedBytes: receivedSnapshot, totalSize: totalSnapshot })
-        );
+        if (state.pendingSinkBytes + dataCopy.byteLength > 8 * 1024 ** 2) {
+          this._failPull(state, new Error('File sink backlog limit exceeded')); return;
+        }
+        state.pendingSinkBytes += dataCopy.byteLength;
+        state.sinkChain = state.sinkChain.then(async () => {
+          await state.onChunk(dataCopy, { receivedBytes: receivedSnapshot, totalSize: totalSnapshot });
+          state.pendingSinkBytes -= dataCopy.byteLength;
+          if (this.activePulls.get(state.transferId) === state)
+            this._pullControl(state, 'pull_credit', dataCopy.byteLength);
+        });
       } else if (state.chunks) {
         state.chunks.push(dataCopy);
+        if (!(flags & FILE_FLAG_END)) this._pullControl(state, 'pull_credit', dataCopy.byteLength);
       }
       if (state.onProgress) {
         state.sinkChain = state.sinkChain.then(() => state.onProgress(receivedSnapshot, totalSnapshot));
@@ -663,7 +686,7 @@ export class OpalFileBrowserClient {
       this.activePulls.delete(chunk.transferId);
       clearTimeout(state.timer);
       state.sinkChain
-        .then(() => {
+        .then(async () => {
           let bytes = null;
           if (state.chunks) {
             const total = state.chunks.reduce((acc, c) => acc + c.byteLength, 0);
@@ -674,16 +697,19 @@ export class OpalFileBrowserClient {
               off += c.byteLength;
             }
           }
-          state.resolve({
+          const result = {
             transferId: state.transferId,
             fileName: state.fileName,
             remotePath: state.remotePath,
             totalSize: state.totalSize || state.receivedBytes,
             receivedBytes: state.receivedBytes,
             bytes,
-          });
+          };
+          await state.onFinish?.(result);
+          this._pullControl(state, 'pull_complete');
+          state.resolve(result);
         })
-        .catch((err) => state.reject(err));
+        .catch((err) => { this._pullControl(state, 'pull_cancel'); state.reject(err); });
     }
   }
 
