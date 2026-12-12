@@ -8,7 +8,7 @@ All notable changes to **OpalDesk** will be documented in this file.
 
 ## [Unreleased]
 
-## [1.0.39-r2 preview] - 2026-12-12
+## [1.0.39] - 2026-12-12
 
 - **Desktop and windows:** add pinned per-app render resolutions, per-window performance HUD, instance layout persistence and safer session restoration; stabilize Dock ordering and recognize native Pogo-Pin touchpads.
 - **Interconnect:** consolidate companion sessions, device-scoped clipboard and file operations, persistent/resumable transfer tasks and background connections; improve cancellation and ownership across Android, macOS, Windows and Web.
@@ -19,7 +19,7 @@ All notable changes to **OpalDesk** will be documented in this file.
 - **Diagnostics:** capture casting usage scenarios, share diagnostics and link Android receiver feedback.
 - **Plugins:** pin the official trust anchor and verify packaged hosts.
 
-[Preview release and platform assets](https://github.com/Su163/OpalDesk/releases/tag/beta-v1.0.39-r2). These changes are not part of stable 1.0.38; hardware-specific behavior still requires device validation.
+See [v1.0.39 release notes](scripts/v1.0.39-notes.md). Platform artifacts are published independently; hardware-specific behavior still requires device validation.
 
 ## [1.0.38]
 

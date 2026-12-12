@@ -123,8 +123,8 @@ android {
         // 100% universal single APK across armeabi-v7a, arm64-v8a, x86, and x86_64.
         minSdk = 21
         targetSdk = 37
-        versionCode = 10038
-        versionName = "1.0.38"
+        versionCode = 10039
+        versionName = "1.0.39"
         buildConfigField("String", "RECEIVER_CERT_SHA256", "\"$receiverCertSha256\"")
         buildConfigField("String", "SENTRY_DSN", receiverConfigString(resolveReceiverFeedbackConfig("sentryDsn", "opaldesk.sentry.dsn", "OPALDESK_SENTRY_DSN", "SENTRY_DSN")))
         buildConfigField("String", "SENTRY_TUNNEL_URL", receiverConfigString(resolveReceiverFeedbackConfig("sentryTunnelUrl", "opaldesk.sentry.tunnelUrl", "OPALDESK_SENTRY_TUNNEL_URL", "SENTRY_TUNNEL_URL")))
