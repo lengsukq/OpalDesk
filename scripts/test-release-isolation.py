@@ -70,6 +70,17 @@ def main():
         assert run(COLLECT, APK_NAME="OpalDesk_v1.0.38-unsigned.apk").returncode == 0
         assert manifest.read_text().splitlines() == files[2:]
         print("PASS: unsigned APK excluded without blocking other platforms")
+        portable_name = "OpalCast_v1.0.38-windows-x64-portable.zip"
+        portable = root / "dist/windows" / portable_name
+        portable.write_text("test")
+        assert run(COLLECT, WIN_PORTABLE=portable_name).returncode == 0
+        assert manifest.read_text().splitlines() == files + [str(portable.relative_to(root))]
+        portable.unlink()
+        assert run(COLLECT, WIN_PORTABLE=portable_name).returncode == 0
+        assert manifest.read_text().splitlines() == files
+        assert run(COLLECT, WIN_PORTABLE="unexpected.zip").returncode == 0
+        assert manifest.read_text().splitlines() == files
+        print("PASS: portable archive included independently; missing or unexpected portable does not block installers")
         assert run(COLLECT).returncode == 0
         mock = root / "gh"
         mock.write_text('#!/bin/bash\nprintf "%s\\n" "$4" >> "$MOCK_LOG"\n[[ "$4" != "$MOCK_FAIL" ]]\n')

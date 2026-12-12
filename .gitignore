@@ -56,3 +56,7 @@ scripts/watch-ci.sh
 
 # Original user-uploaded diagnostic logs (kept locally)
 /user-uploaded-logs/
+
+# Verified ADB runtime staged from Google by the Windows build
+/windows/src-tauri/platform-tools/
+/windows/src-tauri/.adb-stage-*/

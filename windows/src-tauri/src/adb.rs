@@ -137,15 +137,24 @@ impl AdbManager {
         }
 
         if let Some(ref res_dir) = self.resource_dir {
+            if let Some(bundled) = bundled_adb(res_dir, bin_name) {
+                candidates.push(bundled);
+            }
             candidates.push(res_dir.join(bin_name));
-            candidates.push(res_dir.join("platform-tools").join(bin_name));
         }
 
         if let Ok(exe_path) = env::current_exe() {
             if let Some(exe_dir) = exe_path.parent() {
+                if let Some(bundled) = bundled_adb(exe_dir, bin_name) {
+                    candidates.push(bundled);
+                }
                 candidates.push(exe_dir.join(bin_name));
-                candidates.push(exe_dir.join("platform-tools").join(bin_name));
             }
+        }
+
+        #[cfg(all(windows, debug_assertions))]
+        if let Some(bundled) = bundled_adb(Path::new(env!("CARGO_MANIFEST_DIR")), bin_name) {
+            candidates.push(bundled);
         }
 
         for env_key in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
@@ -208,7 +217,7 @@ impl AdbManager {
 
     pub async fn list_devices(&self) -> Result<Vec<AdbDevice>, String> {
         let adb = self.locate_adb().ok_or_else(|| {
-            "未检测到 adb 工具：请安装 Android Platform-Tools 或在下方指定 adb.exe 路径".to_string()
+            "未检测到 ADB：请重新安装 OpalCast 恢复内置工具，或指定自定义 adb.exe 路径".to_string()
         })?;
         let out = run_adb_command(&adb, &["devices", "-l"], QUICK_TIMEOUT).await?;
         if out.exit_code != 0 {
@@ -286,7 +295,7 @@ impl AdbManager {
         preferred_port: Option<u16>,
     ) -> Result<AdbForwardResult, String> {
         let adb = self.locate_adb().ok_or_else(|| {
-            "未检测到 adb 工具：请先安装 Android Platform-Tools 或配置 adb.exe 路径".to_string()
+            "未检测到 ADB：请重新安装 OpalCast 或配置自定义 adb.exe 路径".to_string()
         })?;
         let clean_serial = serial.trim();
         if clean_serial.is_empty() {
@@ -407,6 +416,22 @@ impl AdbManager {
             );
         }
     }
+}
+
+fn bundled_adb(root: &Path, bin_name: &str) -> Option<PathBuf> {
+    let dir = root.join("platform-tools");
+    let binary = dir.join(bin_name);
+    if !binary.is_file() {
+        return None;
+    }
+    if bin_name == "adb.exe"
+        && !["AdbWinApi.dll", "AdbWinUsbApi.dll"]
+            .iter()
+            .all(|name| dir.join(name).is_file())
+    {
+        return None;
+    }
+    Some(binary)
 }
 
 fn run_sync_adb_with_timeout(adb: &Path, args: &[&str], timeout: Duration) {
@@ -892,6 +917,29 @@ mod tests {
         let fallback = build_remote_bootstrap_script(false);
         assert!(fallback.contains("exit 23"));
         assert!(!fallback.contains("opaldesk_healed_v2"));
+    }
+
+    #[test]
+    fn bundled_adb_requires_both_windows_dlls() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("opaldesk_adb_bundle_{nanos}"));
+        let dir = root.join("platform-tools");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("adb.exe"), b"test").unwrap();
+        assert!(bundled_adb(&root, "adb.exe").is_none());
+        std::fs::write(dir.join("AdbWinApi.dll"), b"test").unwrap();
+        assert!(bundled_adb(&root, "adb.exe").is_none());
+        std::fs::write(dir.join("AdbWinUsbApi.dll"), b"test").unwrap();
+        assert_eq!(bundled_adb(&root, "adb.exe"), Some(dir.join("adb.exe")));
+        #[cfg(windows)]
+        {
+            let mgr = AdbManager::new(Some(root.clone()));
+            assert_eq!(mgr.locate_adb(), Some(dir.join("adb.exe")));
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

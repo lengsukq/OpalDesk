@@ -1,0 +1,15 @@
+{
+  "build": {
+    "beforeDevCommand": "node ./scripts/prepare-adb.mjs && node ./scripts/sync-frontend.mjs",
+    "beforeBuildCommand": "node ./scripts/prepare-adb.mjs && node ./scripts/sync-frontend.mjs"
+  },
+  "bundle": {
+    "resources": {
+      "platform-tools/adb.exe": "platform-tools/adb.exe",
+      "platform-tools/AdbWinApi.dll": "platform-tools/AdbWinApi.dll",
+      "platform-tools/AdbWinUsbApi.dll": "platform-tools/AdbWinUsbApi.dll",
+      "platform-tools/NOTICE.txt": "platform-tools/NOTICE.txt",
+      "platform-tools/source.properties": "platform-tools/source.properties"
+    }
+  }
+}

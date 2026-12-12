@@ -460,6 +460,7 @@ jobs:
     outputs:
       windows_setup_name: ${{ steps.package_windows.outputs.windows_setup_name }}
       windows_msi_name: ${{ steps.package_windows.outputs.windows_msi_name }}
+      windows_portable_name: ${{ steps.package_windows.outputs.windows_portable_name }}
       app_version: ${{ steps.package_windows.outputs.app_version }}
 
     steps:
@@ -488,10 +489,12 @@ jobs:
           (
             cd windows
             npm install --no-audit --no-fund
+            node ./scripts/prepare-adb.mjs
             node ./scripts/sync-frontend.mjs
             npm test
             cargo test --manifest-path src-tauri/Cargo.toml
             npx @tauri-apps/cli build
+            ./src-tauri/platform-tools/adb.exe version
           )
 
           NSIS_EXE="$(find windows/src-tauri/target/release/bundle/nsis -maxdepth 1 -name '*-setup.exe' | head -n 1 || true)"
@@ -509,13 +512,17 @@ jobs:
           mkdir -p build/out
           SETUP_NAME="OpalCast_v${VER}-windows-x64-setup.exe"
           MSI_NAME="OpalCast_v${VER}-windows-x64.msi"
+          PORTABLE_NAME="OpalCast_v${VER}-windows-x64-portable.zip"
           cp -f "$NSIS_EXE" "build/out/$SETUP_NAME"
           cp -f "$MSI_PKG" "build/out/$MSI_NAME"
+          node windows/scripts/prepare-adb.mjs --portable "build/out/$PORTABLE_NAME"
 
           echo "WIN_SETUP_PATH=build/out/$SETUP_NAME" >> "$GITHUB_ENV"
           echo "WIN_MSI_PATH=build/out/$MSI_NAME" >> "$GITHUB_ENV"
+          echo "WIN_PORTABLE_PATH=build/out/$PORTABLE_NAME" >> "$GITHUB_ENV"
           echo "windows_setup_name=$SETUP_NAME" >> "$GITHUB_OUTPUT"
           echo "windows_msi_name=$MSI_NAME" >> "$GITHUB_OUTPUT"
+          echo "windows_portable_name=$PORTABLE_NAME" >> "$GITHUB_OUTPUT"
           echo "app_version=$VER" >> "$GITHUB_OUTPUT"
           ls -lh build/out
 
@@ -526,6 +533,7 @@ jobs:
           path: |
             ${{ env.WIN_SETUP_PATH }}
             ${{ env.WIN_MSI_PATH }}
+            ${{ env.WIN_PORTABLE_PATH }}
           if-no-files-found: error
           retention-days: 90
 
@@ -619,6 +627,7 @@ jobs:
           MACOS_ARCHIVE: ${{ needs.build-macos.outputs.macos_archive_name }}
           WIN_SETUP: ${{ needs.build-windows.outputs.windows_setup_name }}
           WIN_MSI: ${{ needs.build-windows.outputs.windows_msi_name }}
+          WIN_PORTABLE: ${{ needs.build-windows.outputs.windows_portable_name }}
           VERSION: ${{ steps.release_version.outputs.version }}
           HAS_ANDROID: ${{ steps.download_android.outcome == 'success' && '1' || '0' }}
           HAS_MACOS: ${{ steps.download_macos.outcome == 'success' && '1' || '0' }}
@@ -660,6 +669,12 @@ jobs:
           fi
           if [ "$HAS_WINDOWS" = 1 ] && [ "$WIN_SETUP" = "OpalCast_v${VERSION}-windows-x64-setup.exe" ] && [ "$WIN_MSI" = "OpalCast_v${VERSION}-windows-x64.msi" ]; then
             collect Windows "dist/windows/$WIN_SETUP" "dist/windows/$WIN_MSI"
+            if [ "${WIN_PORTABLE:-}" = "OpalCast_v${VERSION}-windows-x64-portable.zip" ]; then
+              collect Windows-portable "dist/windows/$WIN_PORTABLE"
+            elif [ -n "${WIN_PORTABLE:-}" ]; then
+              echo "::warning::Unexpected Windows portable name; skipping portable"
+              incomplete=1
+            fi
           elif [ "$HAS_WINDOWS" = 1 ]; then
             echo "::warning::Unexpected Windows installer name; skipping platform"
             incomplete=1

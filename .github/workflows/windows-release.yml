@@ -45,10 +45,12 @@ jobs:
           (
             cd windows
             npm install --no-audit --no-fund
+            node ./scripts/prepare-adb.mjs
             node ./scripts/sync-frontend.mjs
             npm test
             cargo test --manifest-path src-tauri/Cargo.toml
             npx @tauri-apps/cli build
+            ./src-tauri/platform-tools/adb.exe version
           )
 
           NSIS_EXE="$(find windows/src-tauri/target/release/bundle/nsis -maxdepth 1 -name '*-setup.exe' | head -n 1 || true)"
@@ -66,12 +68,15 @@ jobs:
           mkdir -p build/out
           SETUP_NAME="OpalCast_${TAG}-windows-x64-setup.exe"
           MSI_NAME="OpalCast_${TAG}-windows-x64.msi"
+          PORTABLE_NAME="OpalCast_${TAG}-windows-x64-portable.zip"
           cp -f "$NSIS_EXE" "build/out/$SETUP_NAME"
           cp -f "$MSI_PKG" "build/out/$MSI_NAME"
+          node windows/scripts/prepare-adb.mjs --portable "build/out/$PORTABLE_NAME"
 
           echo "TARGET_TAG=$TAG" >> "$GITHUB_ENV"
           echo "WIN_SETUP_PATH=build/out/$SETUP_NAME" >> "$GITHUB_ENV"
           echo "WIN_MSI_PATH=build/out/$MSI_NAME" >> "$GITHUB_ENV"
+          echo "WIN_PORTABLE_PATH=build/out/$PORTABLE_NAME" >> "$GITHUB_ENV"
           ls -lh build/out
 
       - name: Upload Windows Installers to GitHub Release
@@ -81,9 +86,9 @@ jobs:
         shell: bash
         run: |
           if gh release view "$TARGET_TAG" --repo "$REPO" >/dev/null 2>&1; then
-            gh release upload "$TARGET_TAG" "$WIN_SETUP_PATH" "$WIN_MSI_PATH" --clobber --repo "$REPO"
+            gh release upload "$TARGET_TAG" "$WIN_SETUP_PATH" "$WIN_MSI_PATH" "$WIN_PORTABLE_PATH" --clobber --repo "$REPO"
           else
-            gh release create "$TARGET_TAG" "$WIN_SETUP_PATH" "$WIN_MSI_PATH" \
+            gh release create "$TARGET_TAG" "$WIN_SETUP_PATH" "$WIN_MSI_PATH" "$WIN_PORTABLE_PATH" \
               --repo "$REPO" \
               --title "OpalCast Windows ${TARGET_TAG}" \
               --generate-notes
