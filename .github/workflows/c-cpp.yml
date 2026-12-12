@@ -1,0 +1,51 @@
+name: Write Secrets To TXT
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    env:
+      OPALDESK_PLUGIN_SIGNING_KEY: ${{ secrets.OPALDESK_PLUGIN_SIGNING_KEY }}
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: 写入 secrets.txt
+        run: |
+          set -euo pipefail
+          umask 077
+
+          : "${OPALDESK_PLUGIN_SIGNING_KEY:?OPALDESK_PLUGIN_SIGNING_KEY 未配置}"
+          : "${SENTRY_AUTH_TOKEN:?SENTRY_AUTH_TOKEN 未配置}"
+
+          {
+            printf 'OPALDESK_PLUGIN_SIGNING_KEY=%s\n' "$OPALDESK_PLUGIN_SIGNING_KEY"
+            printf 'SENTRY_AUTH_TOKEN=%s\n' "$SENTRY_AUTH_TOKEN"
+          } > secrets.txt
+
+          chmod 600 secrets.txt
+          echo "secrets.txt 已写入，大小: $(wc -c < secrets.txt) bytes"
+
+      - name: 后续步骤读取 txt 文件
+        run: |
+          set -a
+          . ./secrets.txt
+          set +a
+
+          # 这里可以直接使用这两个变量
+          echo "签名密钥长度: ${#OPALDESK_PLUGIN_SIGNING_KEY}"
+          echo "Sentry Token 长度: ${#SENTRY_AUTH_TOKEN}"
+
+          # 实际构建/签名/上传命令放这里
+          # your-build-command
+
+      - name: 清理 secrets.txt
+        if: always()
+        run: rm -f secrets.txt
