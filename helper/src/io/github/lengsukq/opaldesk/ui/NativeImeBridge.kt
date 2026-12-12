@@ -807,6 +807,8 @@ internal class NativeImeBridgeView(
     private var keepHardwareImeFocus = false
     private var claimedLocalImeFocus = false
     private var showAttemptGen = 0L
+    private var lastRestartGeneration = -1L
+    private var inputConnectionGeneration = 0L
     private var activeInputType = DEFAULT_INPUT_TYPE
 
     val isHardwareImeFocused: Boolean
@@ -857,10 +859,15 @@ internal class NativeImeBridgeView(
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or
             EditorInfo.IME_FLAG_NO_FULLSCREEN or
             EditorInfo.IME_ACTION_SEND
+        val generation = ++inputConnectionGeneration
+        val composition = ImeCompositionBuffer()
         return object : BaseInputConnection(this, false) {
+            private fun isCurrent() = generation == inputConnectionGeneration
+
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                if (!isCurrent()) return false
                 onComposingChanged("")
-                val str = text?.toString().orEmpty()
+                val str = composition.commit(text)
                 if (str.isNotEmpty()) {
                     dispatchCommittedString(str)
                 }
@@ -868,16 +875,31 @@ internal class NativeImeBridgeView(
             }
 
             override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
-                onComposingChanged(text?.toString().orEmpty())
+                if (!isCurrent()) return false
+                composition.update(text)
+                onComposingChanged(composition.pending)
                 return true
             }
 
             override fun finishComposingText(): Boolean {
+                if (!isCurrent()) return false
+                val pending = composition.finish()
                 onComposingChanged("")
+                if (pending.isNotEmpty()) dispatchCommittedString(pending)
                 return true
             }
 
+            override fun closeConnection() {
+                composition.discard()
+                if (isCurrent()) {
+                    inputConnectionGeneration++
+                    onComposingChanged("")
+                }
+                super.closeConnection()
+            }
+
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+                if (!isCurrent()) return false
                 repeat(beforeLength.coerceIn(0, 16)) {
                     sendTap(KeyEvent.KEYCODE_DEL)
                 }
@@ -888,6 +910,7 @@ internal class NativeImeBridgeView(
             }
 
             override fun sendKeyEvent(event: KeyEvent): Boolean {
+                if (!isCurrent()) return false
                 if (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP) {
                     onSendKey(event.action, event.keyCode, event.metaState)
                     return true
@@ -896,6 +919,8 @@ internal class NativeImeBridgeView(
             }
 
             override fun performEditorAction(editorAction: Int): Boolean {
+                if (!isCurrent()) return false
+                composition.discard()
                 onComposingChanged("")
                 sendTap(KeyEvent.KEYCODE_ENTER)
                 return true
@@ -963,7 +988,12 @@ internal class NativeImeBridgeView(
     private fun triggerShowNow() {
         requestFocus()
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        imm?.restartInput(this)
+        // The acknowledgement, focus callback and delayed retry can all reach this method.
+        // Restarting again while the keyboard is opening destroys the active composing buffer.
+        if (hasFocus() && lastRestartGeneration != showAttemptGen) {
+            lastRestartGeneration = showAttemptGen
+            imm?.restartInput(this)
+        }
         resolveOwnDisplayWindow()?.let { win ->
             WindowCompat.getInsetsController(win, this).show(WindowInsetsCompat.Type.ime())
         }
