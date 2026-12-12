@@ -30,6 +30,13 @@ val hasAndroid37Minor2 = resolvedSdkDir.isNotBlank() &&
     file("$resolvedSdkDir/platforms/android-37.2/android.jar").isFile
 
 val localProps = loadReceiverLocalProps(rootProject.projectDir)
+fun resolveReceiverFeedbackConfig(prop: String, key: String, vararg env: String): String =
+    project.findProperty(prop)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        ?: localProps.getProperty(key)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: env.firstNotNullOfOrNull { System.getenv(it)?.trim()?.takeIf(String::isNotEmpty) }
+        ?: ""
+fun receiverConfigString(value: String): String =
+    "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 val envReceiverKsPath = System.getenv("OPALCAST_KEYSTORE")?.takeIf { it.isNotBlank() }
 val envReceiverKsFile = envReceiverKsPath?.let { rootProject.file(it) }
 if (envReceiverKsFile != null && !envReceiverKsFile.exists()) {
@@ -119,6 +126,9 @@ android {
         versionCode = 10038
         versionName = "1.0.38"
         buildConfigField("String", "RECEIVER_CERT_SHA256", "\"$receiverCertSha256\"")
+        buildConfigField("String", "SENTRY_DSN", receiverConfigString(resolveReceiverFeedbackConfig("sentryDsn", "opaldesk.sentry.dsn", "OPALDESK_SENTRY_DSN", "SENTRY_DSN")))
+        buildConfigField("String", "SENTRY_TUNNEL_URL", receiverConfigString(resolveReceiverFeedbackConfig("sentryTunnelUrl", "opaldesk.sentry.tunnelUrl", "OPALDESK_SENTRY_TUNNEL_URL", "SENTRY_TUNNEL_URL")))
+        buildConfigField("String", "OPAL_BUILD_BATCH", receiverConfigString(providers.gradleProperty("opalBuildBatch").orNull.orEmpty()))
         buildConfigField("int", "OPALCAST_PROTOCOL_VERSION", (rootProject.extra["opalCastProtocolVersion"] as Int).toString())
     }
 
@@ -131,6 +141,7 @@ android {
             java.directories.add("../shared/network/src")
             kotlin.directories.clear()
             kotlin.directories.add("src")
+            kotlin.directories.add("../shared/feedback/src")
             res.directories.clear()
             res.directories.add("res")
             assets.directories.clear()

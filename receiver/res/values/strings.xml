@@ -291,4 +291,22 @@
     <string name="workspace_connection_category">Connection</string>
     <string name="workspace_security_category">Security</string>
     <string name="workspace_no_settings">No matching settings</string>
+    <string name="feedback_title">Diagnostics &amp; feedback</string>
+    <string name="feedback_name">Nickname</string>
+    <string name="feedback_description">Issue description and steps to reproduce</string>
+    <string name="feedback_host_code">Host feedback code (optional, 8 characters)</string>
+    <string name="feedback_include_logs">Include receiver diagnostic logs</string>
+    <string name="feedback_privacy">Only recent logs from this OpalCast process are included. No screenshots or recordings are uploaded. Submit only if you agree to send the report.</string>
+    <string name="feedback_quota">Remaining submissions today: %1$d/5</string>
+    <string name="feedback_previous">Last feedback code: %1$s (tap to copy)</string>
+    <string name="feedback_submit">Submit</string>
+    <string name="feedback_uploading">Uploading…</string>
+    <string name="feedback_unconfigured">Feedback upload is not configured in this build.</string>
+    <string name="feedback_required">Required</string>
+    <string name="feedback_bad_code">Enter an 8-character hexadecimal feedback code.</string>
+    <string name="feedback_failed">Upload failed. Please try again; failed uploads do not use your quota.</string>
+    <string name="feedback_success">Feedback submitted</string>
+    <string name="feedback_success_code">Receiver feedback code: %1$s</string>
+    <string name="feedback_copy">Copy code</string>
+    <string name="feedback_copied">Feedback code copied</string>
 </resources>

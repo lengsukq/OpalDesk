@@ -815,6 +815,12 @@ class CastHomeActivity : Activity() {
         // 4. About & Updates Card
         val aboutSectionTitle = OpalCastTheme.buildSectionTitle(this, pal, getString(R.string.home_about_title))
         val aboutCard = buildCastProjectAboutCard(this, pal)
+        aboutCard.addView(
+            OpalCastTheme.buildPillButton(this, getString(R.string.feedback_title), pal.chipBg, pal.inkSecondary, pal.border) {
+                showReceiverFeedback(this)
+            },
+            tightCardMargins(),
+        )
 
         settingsColumn.addView(videoSectionTitle, tightCardMargins())
         settingsColumn.addView(videoCard, tightCardMargins())

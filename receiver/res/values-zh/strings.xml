@@ -291,4 +291,22 @@
     <string name="workspace_connection_category">连接</string>
     <string name="workspace_security_category">安全</string>
     <string name="workspace_no_settings">未找到匹配设置</string>
+    <string name="feedback_title">诊断日志与反馈</string>
+    <string name="feedback_name">昵称</string>
+    <string name="feedback_description">问题描述及复现步骤</string>
+    <string name="feedback_host_code">主机端反馈码（选填，8 位）</string>
+    <string name="feedback_include_logs">附带接收端诊断日志</string>
+    <string name="feedback_privacy">仅附带本 OpalCast 进程的近期诊断日志，不上传截图或录屏。确认同意后再提交。</string>
+    <string name="feedback_quota">今日剩余 %1$d/5 次</string>
+    <string name="feedback_previous">上次反馈码：%1$s（点击复制）</string>
+    <string name="feedback_submit">提交</string>
+    <string name="feedback_uploading">上传中…</string>
+    <string name="feedback_unconfigured">当前构建未配置反馈上传服务。</string>
+    <string name="feedback_required">必填</string>
+    <string name="feedback_bad_code">请输入 8 位十六进制反馈码。</string>
+    <string name="feedback_failed">上传失败，请重试；失败不消耗次数。</string>
+    <string name="feedback_success">反馈已提交</string>
+    <string name="feedback_success_code">接收端反馈码：%1$s</string>
+    <string name="feedback_copy">复制反馈码</string>
+    <string name="feedback_copied">已复制反馈码</string>
 </resources>
