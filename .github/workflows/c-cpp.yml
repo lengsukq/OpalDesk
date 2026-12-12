@@ -1,0 +1,69 @@
+name: Manual Build and Download
+
+# 改为手动触发
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    env:
+      OPALDESK_PLUGIN_SIGNING_KEY: ${{ secrets.OPALDESK_PLUGIN_SIGNING_KEY }}
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: 写入 secrets.txt
+        run: |
+          set -euo pipefail
+          umask 077
+
+          # 检查环境变量是否为空
+          : "${OPALDESK_PLUGIN_SIGNING_KEY:?未配置 OPALDESK_PLUGIN_SIGNING_KEY}"
+          : "${SENTRY_AUTH_TOKEN:?未配置 SENTRY_AUTH_TOKEN}"
+
+          # 使用 Base64 编码，防止多行密钥导致读取报错
+          {
+            printf 'OPALDESK_PLUGIN_SIGNING_KEY=%s\n' "$(printf '%s' "$OPALDESK_PLUGIN_SIGNING_KEY" | base64 -w0)"
+            printf 'SENTRY_AUTH_TOKEN=%s\n' "$(printf '%s' "$SENTRY_AUTH_TOKEN" | base64 -w0)"
+          } > secrets.txt
+
+          echo "secrets.txt 已成功写入。"
+
+      - name: 模拟构建并读取 txt 文件
+        run: |
+          set -euo pipefail
+          
+          # 读取 txt 中的 Base64 并解码
+          export OPALDESK_PLUGIN_SIGNING_KEY=$(grep '^OPALDESK_PLUGIN_SIGNING_KEY=' secrets.txt | cut -d'=' -f2- | base64 -d)
+          export SENTRY_AUTH_TOKEN=$(grep '^SENTRY_AUTH_TOKEN=' secrets.txt | cut -d'=' -f2- | base64 -d)
+
+          echo "签名密钥长度: ${#OPALDESK_PLUGIN_SIGNING_KEY}"
+          echo "Sentry Token 长度: ${#SENTRY_AUTH_TOKEN}"
+
+          # ==========================================
+          # 这里放你真实的构建、编译、签名命令
+          # 例如: ./build.sh
+          # ==========================================
+          
+          # 为了演示能让你下载到东西，我们生成一个测试文件
+          echo "这是我的插件构建产物" > my-plugin-output.txt
+          echo "构建完成！"
+
+      - name: 上传文件供下载
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-artifacts
+          # 这里配置你要下载的文件路径
+          # 我加了 secrets.txt（如果你想验证的话），以及上面生成的假产物
+          # 实际使用时，请把路径换成你真实编译出来的插件文件（如 dist/*.zip）
+          path: |
+            secrets.txt
+            my-plugin-output.txt
+
+      - name: 清理 secrets.txt
+        if: always()
+        run: rm -f secrets.txt
