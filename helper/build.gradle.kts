@@ -49,8 +49,8 @@ val resolvedFeedbackStatusUrl = resolveBuildSecret(
     "FEEDBACK_STATUS_URL",
 )
 
-val officialPluginBuild = providers.gradleProperty("officialPluginMode").orNull == "official"
-val officialPluginKey = providers.gradleProperty("officialPluginPublicKey").orElse("").get().trim()
+val officialPluginBuild = rootProject.extra["opalDeskPluginMode"] == "official"
+val officialPluginKey = rootProject.extra["opalDeskPluginPublicKey"] as String
 require(officialPluginBuild == officialPluginKey.isNotEmpty()) { "Plugin trust key and build mode must agree" }
 val generatedSentryMetadata = layout.buildDirectory.dir("generated/sentryReleaseAssets")
 

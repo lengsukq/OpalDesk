@@ -3,7 +3,12 @@
 # No credentials are sent to the asset servers; this never publishes anything.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-: "${ORG_GRADLE_PROJECT_officialPluginPublicKey:?Missing official plugin public key}"
+PINNED_KEY="$(cat plugins/official-public-key.txt)"
+export ORG_GRADLE_PROJECT_officialPluginPublicKey="${ORG_GRADLE_PROJECT_officialPluginPublicKey:-$PINNED_KEY}"
+if [[ "$ORG_GRADLE_PROJECT_officialPluginPublicKey" != "$PINNED_KEY" ]]; then
+  echo "Official plugin public key differs from the repository trust anchor" >&2
+  exit 1
+fi
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 umask 077
@@ -25,6 +30,6 @@ for id in moonlight ipv6; do
   download "$url" "$TMP/$name" "$limit"
   download "$url.manifest" "$TMP/$name.manifest" 2048
 done
-python3 scripts/verify-official-plugin-artifacts.py --core bridge/build/libs/opaldesk.jar \
+python3 scripts/verify-official-plugin-artifacts.py --verify-trust-key --core bridge/build/libs/opaldesk.jar \
   --moonlight "$TMP/opaldesk-moonlight.oplugin" --ipv6 "$TMP/opaldesk-ipv6.oplugin" \
-  --key "$TMP/public.pem"
+  --key "$TMP/public.pem" "$@"

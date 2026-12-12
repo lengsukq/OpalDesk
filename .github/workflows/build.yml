@@ -173,19 +173,11 @@ jobs:
               exit 1
             fi
             GRADLE_ARGS+=(-PofficialPluginMode=official)
-          else
-            unset ORG_GRADLE_PROJECT_officialPluginPublicKey
-            GRADLE_ARGS+=(-PgameStreamNative=true)
           fi
           if [ "${OPALDESK_ALLOW_UNSIGNED_RELEASE:-0}" = "1" ]; then
             GRADLE_ARGS+=(-PallowUnsignedRelease=true)
           fi
           ./gradlew "${GRADLE_ARGS[@]}"
-
-          # Verify the same public package and manifest URLs the app uses.
-          if [ "${OPALDESK_REQUIRE_RELEASE_KEY:-0}" = "1" ]; then
-            bash scripts/verify-published-plugins.sh
-          fi
 
           VER="$(sed -nE 's/.*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' helper/build.gradle.kts | head -n 1)"
           VER="${VER:-0.0.1}"
@@ -199,6 +191,9 @@ jobs:
           UNSIGNED_APK="$(find helper/build/outputs/apk/release -maxdepth 1 -name '*-unsigned.apk' | head -n 1 || true)"
 
           if [ -n "$SIGNED_APK" ] && [ -f "$SIGNED_APK" ]; then
+            if [ "${OPALDESK_REQUIRE_RELEASE_KEY:-0}" = "1" ]; then
+              bash scripts/verify-published-plugins.sh --helper "$SIGNED_APK"
+            fi
             APK_NAME="OpalDesk_v${VER}.apk"
             cp -f "$SIGNED_APK" "build/out/$APK_NAME"
             echo "APK_PATH=build/out/$APK_NAME" >> "$GITHUB_ENV"

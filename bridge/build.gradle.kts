@@ -493,12 +493,12 @@ val generateBridgeBuildConfig = tasks.register<GenerateBridgeBuildConfigTask>("g
     helperPackage.set("io.github.lengsukq.opaldesk")
     opalCastProtocolVersion.set(2)
     signingSource.set(rootProject.extra["opalDeskSigningSource"] as String)
-    pluginPublicKey.set(providers.gradleProperty("officialPluginPublicKey").orElse(""))
-    pluginMode.set(providers.gradleProperty("officialPluginMode").orElse("preview"))
+    pluginPublicKey.set(rootProject.extra["opalDeskPluginPublicKey"] as String)
+    pluginMode.set(rootProject.extra["opalDeskPluginMode"] as String)
     outputDir.set(layout.buildDirectory.dir("generated/bridgeConfig"))
 }
 
-val officialPluginBuild = providers.gradleProperty("officialPluginMode").orNull == "official"
+val officialPluginBuild = rootProject.extra["opalDeskPluginMode"] == "official"
 val moonlightPluginSources = rootProject.file("plugins/moonlight/src")
 val ipv6PluginSources = rootProject.file("plugins/ipv6/src")
 
@@ -629,7 +629,7 @@ val dexBridgeJar = tasks.register<DexBridgeJarTask>("dexBridgeJar") {
     // Opt-in only until device interoperability has been verified; legacy builds
     // must not acquire an NDK dependency merely to use the original cast protocol.
     if (providers.gradleProperty("gameStreamNative").orNull == "true") {
-        if (providers.gradleProperty("officialPluginMode").orNull == "official") {
+        if (officialPluginBuild) {
             throw GradleException("Official plugin distributions must not bundle Moonlight native libraries")
         }
         dependsOn(compileGameStreamEnetAndroid)

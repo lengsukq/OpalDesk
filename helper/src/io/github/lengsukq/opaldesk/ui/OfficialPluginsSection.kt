@@ -32,7 +32,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Visible only on builds with a configured official trust key. */
+/** Shows official plugins and explicit preview build capabilities. */
 @Composable
 internal fun OfficialPluginsSection(connected: Boolean, isZh: Boolean, navController: ConsoleNavigationController? = null) {
     val ctx = LocalContext.current
@@ -216,6 +216,10 @@ internal fun OfficialPluginsSection(connected: Boolean, isZh: Boolean, navContro
                         if (isZh) "原生库已加载，更新或卸载前请重启引擎。" else "Restart the engine before updating or removing the loaded library."
                     plugin.id == "ipv6" && remote.isPublicIpv6Enabled ->
                         if (isZh) "更新前请关闭公网访问；卸载只断开公网连接。" else "Disable public access before updating; uninstall disconnects public peers only."
+                    !supported && !bundled && connected && state.ipv6Bundled ->
+                        if (isZh) "当前为预览构建，未配置官方插件通道。请安装正式构建。" else "Preview build without the official plugin channel. Install an official build."
+                    !supported && !bundled && connected && plugin.id == "moonlight" && state.ipv6Supported ->
+                        if (isZh) "Moonlight 插件仅支持 arm64-v8a 设备。" else "Moonlight requires an arm64-v8a device."
                     !supported && !bundled && connected ->
                         if (isZh) "当前构建或设备暂不支持此插件。" else "This build or device does not support this plugin."
                     else -> ""

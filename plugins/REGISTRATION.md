@@ -122,6 +122,6 @@ bash scripts/verify-official-plugin-build.sh
 bash scripts/verify-published-plugins.sh
 ```
 
-第二条命令要求 `ORG_GRADLE_PROJECT_officialPluginPublicKey` 已设置，并使用正式模式构建出的 `bridge/build/libs/opaldesk.jar`。临时密钥不能用于生产发布。
+第二条命令默认读取仓库中的 `plugins/official-public-key.txt`，并使用正式模式构建出的 `bridge/build/libs/opaldesk.jar`；可追加 `--helper <APK路径>` 验证 APK 内嵌的引擎与公钥。临时密钥不能用于生产发布。
 
 验收重点：合法签名、错误签名/摘要/ID/API/ABI、降级、重复 ID、非法默认值、越权面板、未安装状态、配置读写与恢复默认、安装中断、更新/卸载和重启保护、无主线投屏性能回退。临时密钥的构建测试不等同于真机动态加载与生产发布验收。

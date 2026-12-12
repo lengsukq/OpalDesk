@@ -11,6 +11,34 @@ plugins {
 // Ephemeral plugin verification must never overwrite the normal release outputs
 // or use the production signing certificate, even on a developer's signed machine.
 val pluginVerification = providers.gradleProperty("opalPluginVerification").orNull == "true"
+// All distributable hosts use the same public trust anchor, including local R builds.
+// The signing private key remains exclusively in the plugin publishing workflow.
+val pluginMode = providers.gradleProperty("officialPluginMode").orElse("official").get()
+val pinnedPluginKey = rootProject.file("plugins/official-public-key.txt").readText().trim()
+val suppliedPluginKey = providers.gradleProperty("officialPluginPublicKey").orNull.orEmpty().trim()
+require(pluginMode in setOf("official", "preview")) { "Unknown officialPluginMode: $pluginMode" }
+val resolvedPluginKey = if (pluginMode == "official") {
+    require(pinnedPluginKey.isNotEmpty()) { "Missing checked-in official plugin public key" }
+    if (pluginVerification) {
+        require(suppliedPluginKey.isNotEmpty()) { "Plugin verification requires an explicit temporary public key" }
+        suppliedPluginKey
+    } else {
+        require(suppliedPluginKey.isEmpty() || suppliedPluginKey == pinnedPluginKey) {
+            "Official plugin public key differs from plugins/official-public-key.txt"
+        }
+        pinnedPluginKey
+    }
+} else {
+    require(suppliedPluginKey.isEmpty()) { "Preview mode must not specify an official plugin public key" }
+    require(System.getenv("OPALDESK_REQUIRE_RELEASE_KEY") != "1" &&
+        providers.gradleProperty("requireReleaseKey").orNull != "true" &&
+        System.getenv("GITHUB_REF")?.startsWith("refs/tags/v") != true) {
+        "Production releases require official plugin mode"
+    }
+    ""
+}
+extra["opalDeskPluginMode"] = pluginMode
+extra["opalDeskPluginPublicKey"] = resolvedPluginKey
 if (pluginVerification) {
     require(providers.gradleProperty("officialPluginMode").orNull == "official")
     require(System.getenv("OPALDESK_REQUIRE_RELEASE_KEY") != "1" &&

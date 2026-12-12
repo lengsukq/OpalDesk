@@ -117,8 +117,11 @@ Host API 1 与插件业务版本独立。不同内容不能复用同一版本号
 使用 GitHub Actions `plugins-release.yml` 选择插件及版本后独立构建。
 设置 Repository Variable `OPALDESK_PLUGIN_PUBLIC_KEY`（Base64 DER EC 公钥）
 和 Secret `OPALDESK_PLUGIN_SIGNING_KEY`（对应 PEM 私钥）。
-正式构建要求 `officialPluginMode=official` 和有效公钥，
-不允许同时内置 Moonlight 原生库。预览构建使用 preview 模式。
+默认构建（含本地 R 版）使用 `official` 模式和仓库内的公开验证公钥
+`plugins/official-public-key.txt`；CI 公钥变量必须与其一致，私钥不得提交。
+正式构建不允许同时内置 Moonlight 原生库。仅用于开发的预览构建需显式指定
+`-PofficialPluginMode=preview -PgameStreamNative=true`（并且不传官方公钥）。
+轮换公钥时必须同步更新仓库公钥、CI 变量及已签名插件资产。
 
 | 插件 | 固定 Release tag | 资产 |
 | --- | --- | --- |
