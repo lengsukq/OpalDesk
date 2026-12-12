@@ -55,6 +55,7 @@ final class OpalCastStandaloneSessionHandler {
     private final ExternalMouseRouter mouseRouter;
     private final RemoteStreamServer server;
     private final RemoteMediaDevicesCoordinator mediaDevices;
+    private final RemoteFileManager fileManager;
     private final Map<Integer, OpalCastCompositorBridge.ActiveRemoteSession> sessions;
     private final IntSupplier desktopSessionIdSupplier;
     private final BooleanSupplier localHostTextFieldFocusedSupplier;
@@ -70,6 +71,7 @@ final class OpalCastStandaloneSessionHandler {
             ExternalMouseRouter mouseRouter,
             RemoteStreamServer server,
             RemoteMediaDevicesCoordinator mediaDevices,
+            RemoteFileManager fileManager,
             Map<Integer, OpalCastCompositorBridge.ActiveRemoteSession> sessions,
             IntSupplier desktopSessionIdSupplier,
             BooleanSupplier localHostTextFieldFocusedSupplier,
@@ -83,6 +85,7 @@ final class OpalCastStandaloneSessionHandler {
         this.mouseRouter = mouseRouter;
         this.server = server;
         this.mediaDevices = mediaDevices;
+        this.fileManager = fileManager;
         this.sessions = sessions;
         this.desktopSessionIdSupplier = desktopSessionIdSupplier;
         this.localHostTextFieldFocusedSupplier = localHostTextFieldFocusedSupplier;
@@ -306,10 +309,9 @@ final class OpalCastStandaloneSessionHandler {
             closeSessionResources(s);
             return;
         }
-        s.clipboard = createSessionClipboard(sessionId, s, standalone);
         s.fileReceiver = new FileTransferReceiver((transferId, status, pathOrError) ->
                 server.sendFileTransferAck(sessionId, transferId, status, pathOrError));
-        s.fileReceiver.setResumeOwner(hello.clientId);
+        s.fileReceiver.bindSessionBudget(fileManager, sessionId, server.authenticatedFileOwner(sessionId));
         s.audioRequested = hello.audioEnabled;
 
         if (!callbacks.commitSessionIfAlive(sessionId, s)) {
@@ -381,10 +383,6 @@ final class OpalCastStandaloneSessionHandler {
         mediaDevices.reconcileAudioOwner();
         if (s.closed) return;
 
-        ClipboardSyncService clip = s.clipboard;
-        if (clip != null) {
-            clip.onSessionStarted();
-        }
         if (!standalone) {
             callbacks.onRefreshHostTopApp();
         }
@@ -415,26 +413,12 @@ final class OpalCastStandaloneSessionHandler {
         comp.fps = 0f;
         comp.bitrateKbps = 0;
         comp.audioRequested = false;
-        comp.clipboard = new ClipboardSyncService(new ClipboardSyncService.ClipboardHost() {
-            @Override public void sendClipboardPush(long seq, String text) {
-                server.sendClipboardPush(sessionId, seq, text);
-            }
-            @Override public void sendClipboardImagePush(long seq, byte[] pngData) {
-                server.sendClipboardImagePush(sessionId, seq, pngData);
-            }
-            @Override public void triggerPasteKey() {
-            }
-        }, null, true);
         comp.fileReceiver = new FileTransferReceiver((transferId, status, pathOrError) ->
                 server.sendFileTransferAck(sessionId, transferId, status, pathOrError));
-        comp.fileReceiver.setResumeOwner(hello.clientId);
+        comp.fileReceiver.bindSessionBudget(fileManager, sessionId, server.authenticatedFileOwner(sessionId));
         if (!callbacks.commitSessionIfAlive(sessionId, comp)) {
             closeSessionResources(comp);
             return;
-        }
-        ClipboardSyncService clip = comp.clipboard;
-        if (clip != null && !comp.closed) {
-            clip.onSessionStarted();
         }
         if (comp.closed) return;
         callbacks.onRefreshHostTopApp();
@@ -602,16 +586,8 @@ final class OpalCastStandaloneSessionHandler {
         return vd;
     }
 
-    private ClipboardSyncService createSessionClipboard(
-            int sessionId, OpalCastCompositorBridge.ActiveRemoteSession s, boolean standalone) {
-        return new ClipboardSyncService(new ClipboardSyncService.ClipboardHost() {
-            @Override public void sendClipboardPush(long seq, String text) {
-                server.sendClipboardPush(sessionId, seq, text);
-            }
-            @Override public void sendClipboardImagePush(long seq, byte[] pngData) {
-                server.sendClipboardImagePush(sessionId, seq, pngData);
-            }
-            @Override public void triggerPasteKey() {
+    void triggerPasteKey(OpalCastCompositorBridge.ActiveRemoteSession s) {
+        if (s == null || s.closed || s.companion) return;
                 int ctrl = KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON;
                 if (!s.standalone && !s.isMirror() && !localHostTextFieldFocusedSupplier.getAsBoolean()) {
                     WindowSession focused = compositor.getFocusedLiveWindow();
@@ -629,14 +605,11 @@ final class OpalCastStandaloneSessionHandler {
                 inputRouter.injectRawKeyToDisplay(
                         targetDisplayId, s.inputTargetUniqueId(), s.inputTargetWidth(), s.inputTargetHeight(),
                         KeyEvent.ACTION_UP, KeyEvent.KEYCODE_V, ctrl);
-            }
-        }, null, !standalone);
     }
 
     void closeSessionResources(OpalCastCompositorBridge.ActiveRemoteSession s) {
         if (s == null) return;
         s.mediaQueue.close();
-        ClipboardSyncService clip;
         FileTransferReceiver fr;
         VirtualDisplay oldVd;
         int oldDisplayId;
@@ -644,8 +617,6 @@ final class OpalCastStandaloneSessionHandler {
         boolean wasMirror;
         synchronized (s.lock) {
             if (!s.claimResourceCleanup()) return;
-            clip = s.clipboard;
-            s.clipboard = null;
             fr = s.fileReceiver;
             s.fileReceiver = null;
             oldVd = s.vd;
@@ -660,9 +631,6 @@ final class OpalCastStandaloneSessionHandler {
         int deskSid = desktopSessionIdSupplier.getAsInt();
         if (!s.standalone && !s.companion && (deskSid == s.sessionId || deskSid < 0)) {
             callbacks.onUnregisterMirrorListener();
-        }
-        if (clip != null) {
-            try { clip.onSessionEnded(); } catch (RuntimeException ignored) {}
         }
         if (fr != null) {
             try { fr.onSessionEnded(); } catch (RuntimeException ignored) {}

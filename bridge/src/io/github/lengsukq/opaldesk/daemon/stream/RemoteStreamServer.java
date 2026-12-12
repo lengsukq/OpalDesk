@@ -59,6 +59,29 @@ public final class RemoteStreamServer {
         void onVideoQueueHealthy(int sessionId);
     }
 
+    // Use the identity accepted by the auth handshake, never the unverified
+    // HELLO string. Temporary approvals may not reopen retained jobs.
+    private final String fileOwnerEpoch = java.util.UUID.randomUUID().toString();
+    String authenticatedFileOwner(int sessionId) {
+        ClientSession s = sessions.getSession(sessionId);
+        if (s == null || s.isClosed()) return null;
+        return s.permanentTrust && s.clientId != null && !s.clientId.isEmpty()
+                ? "trusted:" + s.clientId : "session:" + fileOwnerEpoch + ":" + sessionId;
+    }
+
+    String companionPeerName(int sessionId) {
+        ClientSession s = sessions.getSession(sessionId);
+        return s != null && !s.isClosed() && OpalCastProtocol.SESSION_ROLE_COMPANION.equals(s.sessionRole)
+                ? s.clientName : null;
+    }
+
+    boolean sendCompanionControlEvent(int sessionId, byte[] jsonUtf8) {
+        ClientSession s = sessions.getSession(sessionId);
+        if (s == null || s.isClosed() || !OpalCastProtocol.SESSION_ROLE_COMPANION.equals(s.sessionRole)) return false;
+        s.enqueue(OpalCastProtocol.TYPE_NOTIFICATION_EVENT, 0, nowTimestampUs(), jsonUtf8);
+        return !s.isClosed();
+    }
+
     public static final class UsbReverseConfig {
         public final int port;
         public final String fingerprint, secret;
@@ -250,9 +273,13 @@ public final class RemoteStreamServer {
     }
 
     public void sendDeviceState(int sessionId, OpalCastProtocol.DeviceState state) {
+        sendDeviceState(sessionId, state, null);
+    }
+
+    void sendDeviceState(int sessionId, OpalCastProtocol.DeviceState state, CompanionDeviceStatus status) {
         ClientSession s = sessions.getSession(sessionId);
         if (s != null && !s.isClosed() && state != null) {
-            s.enqueue(OpalCastProtocol.TYPE_DEVICE_STATE, 0, nowTimestampUs(), OpalCastProtocol.encodeDeviceState(state));
+            s.enqueue(OpalCastProtocol.TYPE_DEVICE_STATE, 0, nowTimestampUs(), OpalCastSessionPayloads.encodeDeviceState(state, status));
         }
     }
 
@@ -408,8 +435,8 @@ public final class RemoteStreamServer {
         try {
             current.startSenderThread();
             if (listener != null) {
-                listener.onSessionConnected(sessionId, sinkType, clientId, clientName, hello);
                 notifiedConnect = true;
+                listener.onSessionConnected(sessionId, sinkType, clientId, clientName, hello);
             }
             while (!tlsAcceptor.isStopped() && !current.isClosed()) {
                 OpalCastProtocol.Frame frame = frameTransport.readFrame();

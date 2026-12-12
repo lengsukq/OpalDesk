@@ -154,6 +154,7 @@ public final class OpalCastProtocol {
     // Text input modes
     public static final int TEXT_MODE_COMMIT_PASTE = 0;
     public static final int TEXT_MODE_SET_CLIPBOARD_ONLY = 1;
+    public static final int TEXT_MODE_AUTO_CLIPBOARD_ONLY = 2;
 
     // System actions
     public static final int SYS_HOME = 1;

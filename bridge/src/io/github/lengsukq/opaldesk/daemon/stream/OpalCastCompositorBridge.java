@@ -58,6 +58,14 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
         return DisplayGeometryUtil.resolveMaxBitrateKbpsForSink(sinkType);
     }
 
+    private boolean canWriteClipboard(int sessionId, ActiveRemoteSession session, int mode) {
+        return sessions.get(sessionId) == session && !session.closed
+                && (mode == OpalCastProtocol.TEXT_MODE_SET_CLIPBOARD_ONLY
+                    || (mode == OpalCastProtocol.TEXT_MODE_AUTO_CLIPBOARD_ONLY
+                        && session.companion && clipboardPollOwner() == sessionId)
+                    || (mode == OpalCastProtocol.TEXT_MODE_COMMIT_PASTE && !session.companion));
+    }
+
     public boolean isGameStreamEnabled() { return gameStreamHost.isEnabled(); }
     public boolean isGameStreamActive() { return gameStreamHost.active(); }
 
@@ -133,6 +141,66 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
         }
     }
 
+    private int clipboardPollOwner() {
+        int desktop = desktopSessionId;
+        ActiveRemoteSession main = sessions.get(desktop);
+        if (main != null && !main.closed && !main.companion) return desktop;
+        // A pop-out cast owns input even when there is no primary desktop.
+        for (ActiveRemoteSession session : sessions.values()) if (!session.closed && !session.companion) return -1;
+        int selected = companionClipboardSubscriber;
+        ActiveRemoteSession session = sessions.get(selected);
+        return session != null && !session.closed && session.companion ? selected : -1;
+    }
+
+    private ClipboardSyncService.ClipboardHost clipboardTarget(int sessionId) {
+        return new ClipboardSyncService.ClipboardHost() {
+            public void sendClipboardPush(long seq, String text) { server.sendClipboardPush(sessionId, seq, text); }
+            public void sendClipboardImagePush(long seq, byte[] png) { server.sendClipboardImagePush(sessionId, seq, png); }
+        };
+    }
+
+    private void pollOwnedClipboard() {
+        try {
+            int owner = clipboardPollOwner();
+            ActiveRemoteSession session = sessions.get(owner);
+            if (session == null || session.closed) { lastClipboardPollOwner = -1; return; }
+            if (lastClipboardPollOwner != owner) {
+                clipboard.primeClipboard(); lastClipboardPollOwner = owner; return;
+            }
+            clipboard.pollAndroidClipboardOnce(clipboardTarget(owner), () -> clipboardPollOwner() == owner && sessions.get(owner) == session, sessionLifecycleLock);
+        } catch (RuntimeException e) { System.err.println("OPALDESK_CLIPBOARD_POLL_ERR: " + e.getClass().getSimpleName()); }
+    }
+
+    private void sendClipboardSubscription(int sessionId, boolean active, String key) {
+        server.sendCompanionControlEvent(sessionId, new SimpleJson.ObjectBuilder()
+                .put("action", "clipboard_subscription").put("active", active).put("key", key).build()
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private void updateClipboardSubscription(int sessionId, boolean enable, String key) {
+        ActiveRemoteSession session;
+        boolean subscribed = false;
+        synchronized (sessionLifecycleLock) {
+            session = sessions.get(sessionId);
+            if (session == null || session.closed || !session.companion) return;
+            int previous = companionClipboardSubscriber;
+            String previousKey = companionClipboardKey;
+            if (!enable) {
+                if (previous == sessionId && (key.isEmpty() || key.equals(previousKey))) {
+                    companionClipboardSubscriber = -1; companionClipboardKey = "";
+                }
+            } else if (sessions.values().stream().noneMatch(v -> !v.closed && !v.companion)) {
+                companionClipboardSubscriber = sessionId;
+                companionClipboardKey = key;
+                subscribed = true;
+                if (previous >= 0 && previous != sessionId) sendClipboardSubscription(previous, false, previousKey);
+            }
+            sendClipboardSubscription(sessionId, subscribed, key);
+        }
+        if (subscribed && clipboardPollOwner() == sessionId)
+            clipboard.pushCurrentClipboard(clipboardTarget(sessionId), () -> clipboardPollOwner() == sessionId, sessionLifecycleLock);
+    }
+
     static final class HeldKeyTarget {
         final int keyCode;
         final int windowId;
@@ -199,7 +267,6 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
         volatile boolean vdTrusted = false;
         volatile VirtualDisplay vd;
         volatile RemoteStreamSink sink;
-        volatile ClipboardSyncService clipboard;
         volatile FileTransferReceiver fileReceiver;
         volatile long mouseDownTimeMs = 0L;
         volatile long touchDownTimeMs = 0L;
@@ -339,7 +406,32 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
         t.setDaemon(true);
         return t;
     });
-    private final ExecutorService fileIoWorker = Executors.newCachedThreadPool(r -> {
+    private final java.util.concurrent.atomic.AtomicBoolean uploadSweepPending = new java.util.concurrent.atomic.AtomicBoolean();
+    private void scheduleUploadSweep() {
+        if (!uploadSweepPending.compareAndSet(false, true)) return;
+        try {
+            fileIoWorker.execute(() -> {
+                try {
+                    for (ActiveRemoteSession session : sessions.values()) {
+                        FileTransferReceiver receiver = session.fileReceiver;
+                        if (receiver != null) receiver.expireIdleUploads();
+                    }
+                } finally { uploadSweepPending.set(false); }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException ignored) { uploadSweepPending.set(false); }
+    }
+    private final java.util.concurrent.ScheduledExecutorService clipboardPollWorker =
+            Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "OpalCastClipboardPoll"); t.setDaemon(true); return t;
+            });
+    private volatile int companionClipboardSubscriber = -1;
+    // Guarded by sessionLifecycleLock, used for acknowledgements and stale unsubscriptions.
+    private String companionClipboardKey = "";
+    // Only the poll worker reads/writes this; route changes are checked again before sending.
+    private int lastClipboardPollOwner = -1;
+    private final ExecutorService fileIoWorker = new java.util.concurrent.ThreadPoolExecutor(
+            4, 4, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+            new java.util.concurrent.ArrayBlockingQueue<>(32), r -> {
         Thread t = new Thread(r, "OpalCastFileIo");
         t.setDaemon(true);
         return t;
@@ -349,13 +441,18 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
         t.setDaemon(true);
         return t;
     });
+    private final ExecutorService imeWorker = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "OpalCastIme"); t.setDaemon(true); return t;
+    });
     private final ExecutorService textAndClipboardWorker = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "OpalCastTextClip");
         t.setDaemon(true);
         return t;
     });
 
+    private final ClipboardSyncService clipboard = new ClipboardSyncService();
     private final RemoteFileManager fileManager = new RemoteFileManager();
+    private final HostShareOffers hostShareOffers = new HostShareOffers();
     private final RemoteApkInstaller apkInstaller = new RemoteApkInstaller();
     private final CompanionNotificationRelay notificationRelay;
     private final CompanionCallRelay callRelay;
@@ -428,7 +525,7 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
                 this::getActiveStandalonePackagesCsv, this::notifyRemoteStateChanged);
         this.sessionHandler = new OpalCastStandaloneSessionHandler(
                 services, config, compositor, displayDriver, inputRouter, mouseRouter,
-                server, mediaDevices, sessions, () -> desktopSessionId,
+                server, mediaDevices, fileManager, sessions, () -> desktopSessionId,
                 () -> localHostTextFieldFocused, this::isBridgeImeActive,
                 new OpalCastStandaloneSessionHandler.SessionCallbacks() {
                     @Override public boolean isSessionStillAlive(int sid) {
@@ -443,6 +540,13 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
                                 return false;
                             }
                             sessions.put(sid, session);
+                            if (!session.companion) {
+                                int previous = companionClipboardSubscriber;
+                                String previousKey = companionClipboardKey;
+                                companionClipboardSubscriber = -1;
+                                companionClipboardKey = "";
+                                if (previous >= 0) sendClipboardSubscription(previous, false, previousKey);
+                            }
                             if (!session.standalone && !session.companion) {
                                 desktopSessionId = sid;
                             }
@@ -499,6 +603,10 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
                 notifyRemoteStateChanged();
             }));
         }
+        clipboardPollWorker.scheduleWithFixedDelay(this::pollOwnedClipboard, 750L, 1000L,
+                java.util.concurrent.TimeUnit.MILLISECONDS);
+        clipboardPollWorker.scheduleWithFixedDelay(this::scheduleUploadSweep, 15L, 15L,
+                java.util.concurrent.TimeUnit.SECONDS);
     }
 
     public void setLocalHostTextFieldFocused(boolean focused) { this.localHostTextFieldFocused = focused; }
@@ -694,11 +802,19 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
     }
 
     public void shutdown() {
+        fileManager.cancelAllPulls();
+        hostShareOffers.close();
+        companionClipboardSubscriber = -1;
+        clipboardPollWorker.shutdownNow();
         gameStreamHost.close();
         displayModeCoordinator.unregisterMirrorDisplayListener();
         inputAdapter.shutdown();
         wifiCoordinator.shutdown();
+        imeWorker.shutdownNow();
         textAndClipboardWorker.shutdownNow();
+        // Queued file tasks must run their finally blocks to release admitted leases.
+        fileIoWorker.shutdown();
+        apkInstallWorker.shutdown();
         mediaDevices.shutdown();
         if (mouseRouter != null) mouseRouter.releaseToLocal();
         List<ActiveRemoteSession> openSessions;
@@ -959,7 +1075,9 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
         if (hello == null || !hello.isCompanion()) {
             wifiCoordinator.onSessionConnected();
         }
-        worker.execute(() -> {
+        // The transport reader must not dispatch business frames before setup commits.
+        // Run on its own transport thread (not the shared compositor/input worker).
+        Runnable setup = () -> {
             try {
                 if (!server.beginOpalCastSetup(sessionId)) return;
                 try {
@@ -974,11 +1092,14 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
             } finally {
                 if (desktopAdmission) ownership.finishRemoteSetup(sessionId);
             }
-        });
+        };
+        setup.run();
     }
 
     @Override
     public void onSessionDisconnected(int sessionId, int sinkType, String sessionRole, String reason) {
+        fileManager.disconnectPulls(sessionId);
+        hostShareOffers.disconnect(sessionId);
         ActiveRemoteSession s;
         boolean wasDesktop;
         boolean noSessionsRemain;
@@ -986,6 +1107,7 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
             // A transport rejected before admission must not run desktop/global cleanup.
             if (!activeTransportSessionIds.remove(sessionId) && !sessions.containsKey(sessionId)) return;
             s = sessions.remove(sessionId);
+            if (companionClipboardSubscriber == sessionId) { companionClipboardSubscriber = -1; companionClipboardKey = ""; }
             wasDesktop = (sessionId == desktopSessionId);
             if (wasDesktop) {
                 desktopSessionId = -1;
@@ -1069,15 +1191,23 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
     @Override
     public void onTextEvent(int sessionId, OpalCastProtocol.TextEventMsg msg) {
         if (msg == null) return;
-        textAndClipboardWorker.execute(() -> {
+        ExecutorService target = msg.mode == OpalCastProtocol.TEXT_MODE_COMMIT_PASTE ? imeWorker : textAndClipboardWorker;
+        target.execute(() -> {
             ActiveRemoteSession s = sessions.get(sessionId);
-            if (s == null || s.closed || s.clipboard == null) return;
+            if (s == null || s.closed) return;
+            if (msg.mode == OpalCastProtocol.TEXT_MODE_AUTO_CLIPBOARD_ONLY && (!s.companion || clipboardPollOwner() != sessionId)) return;
+            if (s.companion && msg.mode != OpalCastProtocol.TEXT_MODE_SET_CLIPBOARD_ONLY && msg.mode != OpalCastProtocol.TEXT_MODE_AUTO_CLIPBOARD_ONLY) return;
             if (!s.companion && msg.mode == OpalCastProtocol.TEXT_MODE_COMMIT_PASTE
                     && msg.text != null && !msg.text.isEmpty()
                     && tryDirectImeCommitForSession(s, msg.text)) {
                 return;
             }
-            s.clipboard.handleText(msg);
+            if (msg.mode == OpalCastProtocol.TEXT_MODE_COMMIT_PASTE) {
+                clipboard.pasteText(msg.text, () -> { if (canWriteClipboard(sessionId, s, msg.mode)) sessionHandler.triggerPasteKey(s); },
+                        () -> canWriteClipboard(sessionId, s, msg.mode), sessionLifecycleLock);
+            } else if (msg.mode == OpalCastProtocol.TEXT_MODE_SET_CLIPBOARD_ONLY || msg.mode == OpalCastProtocol.TEXT_MODE_AUTO_CLIPBOARD_ONLY) {
+                clipboard.writeText(msg.text, () -> canWriteClipboard(sessionId, s, msg.mode), sessionLifecycleLock);
+            }
         });
     }
 
@@ -1104,10 +1234,18 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
     @Override
     public void onImageClipboardEvent(int sessionId, OpalCastProtocol.ImageClipboardEventMsg msg) {
         if (msg == null) return;
-        textAndClipboardWorker.execute(() -> {
+        ExecutorService target = msg.mode == OpalCastProtocol.TEXT_MODE_COMMIT_PASTE ? imeWorker : textAndClipboardWorker;
+        target.execute(() -> {
             ActiveRemoteSession s = sessions.get(sessionId);
-            if (s != null && !s.closed && s.clipboard != null) {
-                s.clipboard.handleImageClipboard(msg);
+            if (s != null && !s.closed) {
+                if (msg.mode == OpalCastProtocol.TEXT_MODE_AUTO_CLIPBOARD_ONLY && (!s.companion || clipboardPollOwner() != sessionId)) return;
+                if (s.companion && msg.mode != OpalCastProtocol.TEXT_MODE_SET_CLIPBOARD_ONLY && msg.mode != OpalCastProtocol.TEXT_MODE_AUTO_CLIPBOARD_ONLY) return;
+                if (msg.mode != OpalCastProtocol.TEXT_MODE_COMMIT_PASTE && msg.mode != OpalCastProtocol.TEXT_MODE_SET_CLIPBOARD_ONLY && msg.mode != OpalCastProtocol.TEXT_MODE_AUTO_CLIPBOARD_ONLY) return;
+                if (clipboard.writeImage(msg.pngData, () -> canWriteClipboard(sessionId, s, msg.mode), sessionLifecycleLock)
+                        && msg.mode == OpalCastProtocol.TEXT_MODE_COMMIT_PASTE) {
+                    android.os.SystemClock.sleep(40L);
+                    sessionHandler.triggerPasteKey(s);
+                }
             }
         });
     }
@@ -1159,8 +1297,54 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
     @Override
     public void onNotificationAction(int sessionId, OpalCastProtocol.NotificationActionMsg msg) {
         if (msg == null || msg.op.isEmpty()) return;
-        server.markSessionCompanionEventsSubscribed(sessionId);
         String op = msg.op.toLowerCase(Locale.ROOT);
+        if ("clipboard_subscribe".equals(op) || "clipboard_unsubscribe".equals(op)) {
+            if (msg.key.length() <= 64) textAndClipboardWorker.execute(() -> updateClipboardSubscription(sessionId, "clipboard_subscribe".equals(op), msg.key));
+            return;
+        }
+        if ("share_ready".equals(op)) {
+            ActiveRemoteSession s = sessions.get(sessionId);
+            String name = server.companionPeerName(sessionId);
+            if (s != null && !s.closed && s.companion && name != null) {
+                hostShareOffers.register(sessionId, name);
+                if (s.closed || server.companionPeerName(sessionId) == null) hostShareOffers.disconnect(sessionId);
+            }
+            return;
+        }
+        if ("share_done".equals(op) || "share_reject".equals(op)) {
+            hostShareOffers.remove(sessionId, msg.key);
+            return;
+        }
+        if ("share_open_link".equals(op)) {
+            String url = SharedWebLink.validated(msg.replyText);
+            ActiveRemoteSession s = sessions.get(sessionId);
+            if (url != null && s != null && !s.closed && s.companion && hostShareOffers.allowRemoteLink(sessionId)) {
+                worker.execute(() -> {
+                    if (sessions.get(sessionId) != s || s.closed || !hostShareOffers.remoteLinksAllowed(sessionId)) { sendLinkResult(sessionId, msg.key, false); return; }
+                    android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                            .addCategory(android.content.Intent.CATEGORY_BROWSABLE).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                    boolean opened = false;
+                    try { opened = services.startActivityAsShell(intent, null); } catch (RuntimeException ignored) { }
+                    sendLinkResult(sessionId, msg.key, opened);
+                });
+            } else sendLinkResult(sessionId, msg.key, false);
+            return;
+        }
+        if ("clipboard_sync".equals(op)) {
+            textAndClipboardWorker.execute(() -> {
+                ActiveRemoteSession s = sessions.get(sessionId);
+                if (s != null && !s.closed) clipboard.pushCurrentClipboard(clipboardTarget(sessionId), () -> sessions.get(sessionId) == s && !s.closed, sessionLifecycleLock);
+            });
+            return;
+        }
+        if ("device_status".equals(op)) {
+            worker.execute(() -> {
+                ActiveRemoteSession s = sessions.get(sessionId);
+                if (s != null && !s.closed && s.companion) pushDeviceState(s);
+            });
+            return;
+        }
+        server.markSessionCompanionEventsSubscribed(sessionId);
         worker.execute(() -> {
             notificationRelay.handleRemoteAction(sessionId, msg);
             if ("sync".equals(op)) {
@@ -1191,18 +1375,135 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
     public void onFileOpRequest(int sessionId, OpalCastProtocol.FileOpRequestMsg msg) {
         ActiveRemoteSession s = sessions.get(sessionId);
         if (s == null || s.closed || msg == null) return;
-        if ("upload_prepare".equals(msg.op)) {
-            FileTransferReceiver receiver = s.fileReceiver;
-            if (receiver != null) fileIoWorker.execute(() -> {
-                if (!s.closed) server.sendFileOpResponse(sessionId, receiver.prepareResumableUpload(msg));
-            });
+        if ("pull_credit".equals(msg.op) || "pull_cancel".equals(msg.op) || "pull_complete".equals(msg.op)) {
+            if ("pull_credit".equals(msg.op)) {
+                try { fileManager.creditPull(sessionId, msg.transferId, Integer.parseInt(msg.newPath)); }
+                catch (NumberFormatException ignored) { }
+            } else if ("pull_complete".equals(msg.op)) fileManager.completePull(sessionId, msg.transferId);
+            else fileManager.cancelPull(sessionId, msg.transferId);
             return;
         }
-        fileIoWorker.execute(() -> fileManager.executeRequest(
-                msg,
-                resp -> server.sendFileOpResponse(sessionId, resp),
-                chunk -> !s.closed && server.sendFilePullChunk(sessionId, chunk),
-                () -> s.closed));
+        if ("pull".equals(msg.op) || "pull_resume".equals(msg.op)) {
+            int transferId = msg.transferId != 0 ? msg.transferId : msg.requestId;
+            RemoteFileManager.PullLease lease = fileManager.acquirePull(sessionId, transferId, server.authenticatedFileOwner(sessionId));
+            if (lease == null) { rejectFileRequest(sessionId, msg, "File transfer limit reached"); return; }
+            HostShareOffers.Offer offer = msg.path.startsWith(HostShareOffers.PREFIX) && s.companion
+                    ? hostShareOffers.acquire(sessionId, msg.path) : null;
+            if (msg.path.startsWith(HostShareOffers.PREFIX) && offer == null) {
+                fileManager.releasePull(lease);
+                rejectFileRequest(sessionId, msg, "File invitation unavailable"); return;
+            }
+            try {
+                fileIoWorker.execute(() -> {
+                    try {
+                        if (offer == null) fileManager.pullPath(msg,
+                                resp -> server.sendFileOpResponse(sessionId, resp),
+                                chunk -> !s.closed && server.sendFilePullChunk(sessionId, chunk),
+                                () -> s.closed, lease);
+                        else fileManager.pullSource(msg, msg.path, offer.name, offer.size, offer.source::open,
+                                () -> !offer.cancelled, resp -> server.sendFileOpResponse(sessionId, resp),
+                                chunk -> !s.closed && server.sendFilePullChunk(sessionId, chunk),
+                                () -> s.closed || offer.cancelled, lease);
+                    } finally {
+                        if (offer != null) hostShareOffers.release(offer);
+                        fileManager.releasePull(lease);
+                    }
+                });
+            } catch (java.util.concurrent.RejectedExecutionException e) {
+                if (offer != null) hostShareOffers.release(offer);
+                fileManager.releasePull(lease);
+                rejectFileRequest(sessionId, msg, "File service unavailable");
+            }
+            return;
+        }
+        if (msg.path.startsWith(HostShareOffers.PREFIX)) {
+            rejectFileRequest(sessionId, msg, "File invitation is read-only"); return;
+        }
+        try {
+            if ("upload_prepare".equals(msg.op)) {
+                FileTransferReceiver receiver = s.fileReceiver;
+                if (receiver == null) { rejectFileRequest(sessionId, msg, "File service unavailable"); return; }
+                if (!receiver.registerPreparation(msg)) { rejectFileRequest(sessionId, msg, "Upload preparation busy"); return; }
+                try {
+                    fileIoWorker.execute(() -> {
+                        try {
+                            if (!s.closed) server.sendFileOpResponse(sessionId, receiver.prepareRegisteredUpload(msg));
+                        } finally { receiver.abandonPreparation(msg); }
+                    });
+                } catch (java.util.concurrent.RejectedExecutionException rejected) {
+                    receiver.abandonPreparation(msg);
+                    throw rejected;
+                }
+                return;
+            }
+            fileIoWorker.execute(() -> fileManager.executeRequest(
+                    msg,
+                    resp -> server.sendFileOpResponse(sessionId, resp),
+                    chunk -> !s.closed && server.sendFilePullChunk(sessionId, chunk),
+                    () -> s.closed));
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            rejectFileRequest(sessionId, msg, "File service busy");
+        }
+    }
+
+    public String hostShareTargetsJson() { return hostShareOffers.targetsJson(); }
+    public boolean setHostRemoteLinksAllowed(String target, boolean allowed) { return hostShareOffers.setRemoteLinksAllowed(target, allowed); }
+    private void sendLinkResult(int sessionId, String key, boolean opened) {
+        if (key == null || key.length() > 64) return;
+        server.sendCompanionControlEvent(sessionId, new SimpleJson.ObjectBuilder().put("action", "link_result")
+                .put("key", key).put("opened", opened).build().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    public boolean offerHostLink(String target, String url) {
+        HostShareOffers.Offer offer = hostShareOffers.createLink(target, url);
+        if (offer == null) return false;
+        boolean sent = false;
+        try {
+            sent = server.sendCompanionControlEvent(offer.session, offer.json().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return sent;
+        } finally { if (!sent) hostShareOffers.remove(offer.session, offer.id); }
+    }
+
+    /** Only called by the authenticated helper Binder. Keep a read-only regular-file descriptor. */
+    public boolean offerHostFile(String target, String name, android.os.ParcelFileDescriptor descriptor) {
+        if (descriptor == null || !HostShareOffers.validName(name)) return false;
+        android.os.ParcelFileDescriptor retained = null;
+        HostShareOffers.Offer published = null;
+        try {
+            java.io.FileDescriptor fd = descriptor.getFileDescriptor();
+            android.system.StructStat stat = android.system.Os.fstat(fd);
+            int mode = android.system.Os.fcntlInt(fd, android.system.OsConstants.F_GETFL, 0);
+            if (!android.system.OsConstants.S_ISREG(stat.st_mode)
+                    || (mode & android.system.OsConstants.O_ACCMODE) != android.system.OsConstants.O_RDONLY
+                    || stat.st_size < 0 || stat.st_size > HostShareOffers.MAX_FILE) return false;
+            retained = android.os.ParcelFileDescriptor.dup(fd);
+            final android.os.ParcelFileDescriptor owned = retained;
+            HostShareOffers.Offer offer = hostShareOffers.create(target, name, stat.st_size, new HostShareOffers.Source() {
+                @Override public java.io.InputStream open() throws java.io.IOException {
+                    android.os.ParcelFileDescriptor copy = android.os.ParcelFileDescriptor.dup(owned.getFileDescriptor());
+                    android.os.ParcelFileDescriptor.AutoCloseInputStream input = new android.os.ParcelFileDescriptor.AutoCloseInputStream(copy);
+                    try { input.getChannel().position(0); return input; }
+                    catch (java.io.IOException | RuntimeException e) { input.close(); throw e; }
+                }
+                @Override public void close() throws java.io.IOException { owned.close(); }
+            });
+            if (offer == null) return false;
+            published = offer;
+            retained = null; // Registry now owns the descriptor.
+            if (server.sendCompanionControlEvent(offer.session, offer.json().getBytes(java.nio.charset.StandardCharsets.UTF_8))) return true;
+            hostShareOffers.remove(offer.session, offer.id);
+        } catch (Exception e) {
+            if (published != null) hostShareOffers.remove(published.session, published.id);
+            System.err.println("OPALDESK_HOST_SHARE_REJECTED " + e.getClass().getSimpleName());
+        } finally {
+            if (retained != null) try { retained.close(); } catch (java.io.IOException ignored) { }
+        }
+        return false;
+    }
+
+    private void rejectFileRequest(int sessionId, OpalCastProtocol.FileOpRequestMsg msg, String reason) {
+        server.sendFileOpResponse(sessionId, new OpalCastProtocol.FileOpResponseMsg(msg.requestId,
+                msg.op, false, reason, msg.path, Collections.emptyList(), null, 0L, ""));
     }
 
     @Override
@@ -1275,13 +1576,15 @@ public final class OpalCastCompositorBridge implements RemoteStreamServer.Sessio
         s.lastPushedFullscreenTitle = fsTitle;
         boolean sessionAudioActive = !s.companion && s.audioRequested
                 && mediaDevices.isAudioActiveForSession(s.sessionId);
+        CompanionDeviceStatus status = s.companion ? CompanionDeviceStatus.cached(services.context) : null;
         OpalCastProtocol.DeviceState state = new OpalCastProtocol.DeviceState(
                 server.getDeviceName(), s.sinkType, s.displayMode, s.width, s.height, s.dpi, s.fps,
-                mirror ? s.mirrorRotation : 0, s.bitrateKbps, 100, services.isHostScreenOff(),
+                mirror ? s.mirrorRotation : 0, s.bitrateKbps, status == null ? -1 : status.batteryPct, services.isHostScreenOff(),
                 sessionAudioActive, inputRouter.getLastInjectStatus(), false, 0,
                 s.companion ? "COMPANION" : (mirror ? "MIRROR" : "DEX"),
                 "", "", Collections.emptyList(), Collections.emptyList(), fsTitle,
                 appCatalog.getHostTopAppPackage(), appCatalog.getHostTopAppLabel());
-        server.sendDeviceState(s.sessionId, state);
+        if (status != null) server.sendDeviceState(s.sessionId, state, status);
+        else server.sendDeviceState(s.sessionId, state);
     }
 }

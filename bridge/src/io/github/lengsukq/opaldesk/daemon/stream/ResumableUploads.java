@@ -17,6 +17,7 @@ import java.util.concurrent.*;
  */
 final class ResumableUploads {
     private static final int MAX_JOBS = 8;
+    private static final long MAX_RETAINED_BYTES = 8L * 1024 * 1024 * 1024;
     private static final long TTL_MS = 30 * 60_000L;
     private static final Map<String, Job> JOBS = new HashMap<>();
     private static File journalDir;
@@ -40,7 +41,8 @@ final class ResumableUploads {
                 try {
                     Job job = loadRecord(record);
                     if (job == null) { Files.deleteIfExists(record.toPath()); continue; }
-                    if (System.currentTimeMillis() - job.touched > TTL_MS || JOBS.size() >= MAX_JOBS) {
+                    if (System.currentTimeMillis() - job.touched > TTL_MS || JOBS.size() >= MAX_JOBS
+                            || (job.completedPath == null && job.total > MAX_RETAINED_BYTES - retainedBytes())) {
                         if (job.completedPath == null) deletePart(job);
                         Files.deleteIfExists(record.toPath());
                         continue;
@@ -175,6 +177,7 @@ final class ResumableUploads {
         final FileOutputStream out;
         final MessageDigest digest;
         long bytes;
+        long lastActivity = System.nanoTime();
         Lease(String token, Job job, FileOutputStream out, MessageDigest digest, long bytes) {
             this.token = token; this.job = job; this.out = out; this.digest = digest; this.bytes = bytes;
         }
@@ -192,8 +195,16 @@ final class ResumableUploads {
     synchronized void setOwner(String id) { owner = id == null ? "" : id; }
 
     // Called with JOBS locked. Do not expose the checkpoint until its receipt is durable.
+    // Called only while holding JOBS. Reserve declared size, not just bytes received.
+    private static long retainedBytes() {
+        long total = 0;
+        for (Job job : JOBS.values()) if (job.completedPath == null) total += job.total;
+        return total;
+    }
+
     private static Job newCheckpoint(String token, String owner, String name, String hash,
             File directory, long total, boolean scan) throws IOException {
+        if (total > MAX_RETAINED_BYTES - retainedBytes()) throw new IOException("Retained upload byte budget exceeded");
         File part = File.createTempFile(".opalcast-resume-", ".part", directory);
         Job job = new Job(owner, name, hash, directory, part, total, scan);
         try { persist(token, job); }
@@ -289,6 +300,7 @@ final class ResumableUploads {
                 lease.out.write(msg.data);
                 lease.digest.update(msg.data);
                 lease.bytes += msg.data.length;
+                lease.lastActivity = System.nanoTime();
             }
             if ((flags & OpalCastProtocol.FILE_FLAG_END) != 0) {
                 if (lease.bytes != job.total || !job.hash.equals(hex(lease.digest.digest())))
@@ -339,6 +351,20 @@ final class ResumableUploads {
             retire(lease.token, lease.job, !ok);
         }
         leases.clear();
+    }
+    synchronized void expireIdle(long now, long idleNanos) {
+        Iterator<Map.Entry<Integer, Lease>> it = leases.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<Integer, Lease> entry = it.next();
+            Lease lease = entry.getValue();
+            if (now - lease.lastActivity < idleNanos) continue;
+            it.remove();
+            boolean preserve = true;
+            try { lease.out.getFD().sync(); } catch (IOException e) { preserve = false; }
+            try { lease.out.close(); } catch (IOException e) { preserve = false; }
+            retire(lease.token, lease.job, !preserve);
+            sendAck(entry.getKey(), OpalCastProtocol.FILE_ACK_ERR, "Upload idle timeout");
+        }
     }
     synchronized int activeCount() { return leases.size(); }
     private void sendAck(int id, int status, String value) { if (ack != null) ack.sendFileTransferAck(id, status, value); }

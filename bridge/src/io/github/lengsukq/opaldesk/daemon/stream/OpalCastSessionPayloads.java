@@ -93,6 +93,10 @@ public final class OpalCastSessionPayloads {
     }
 
     public static byte[] encodeDeviceState(OpalCastProtocol.DeviceState s) {
+        return encodeDeviceState(s, null);
+    }
+
+    static byte[] encodeDeviceState(OpalCastProtocol.DeviceState s, CompanionDeviceStatus status) {
         SimpleJson.ArrayBuilder slotsArr = new SimpleJson.ArrayBuilder();
         for (String slot : s.tilingSlots) {
             slotsArr.add(slot != null ? slot : "");
@@ -101,7 +105,7 @@ public final class OpalCastSessionPayloads {
         for (Integer ratio : s.tilingRatios) {
             ratiosArr.add(ratio != null ? ratio : 0);
         }
-        String json = new SimpleJson.ObjectBuilder()
+        SimpleJson.ObjectBuilder json = new SimpleJson.ObjectBuilder()
                 .put("deviceName", s.deviceName)
                 .put("sinkType", s.sinkType)
                 .put("displayMode", s.displayMode)
@@ -124,9 +128,14 @@ public final class OpalCastSessionPayloads {
                 .put("hostTopAppPackage", s.hostTopAppPackage)
                 .put("hostTopAppLabel", s.hostTopAppLabel)
                 .putRaw("tilingSlots", slotsArr.build())
-                .putRaw("tilingRatios", ratiosArr.build())
-                .build();
-        return json.getBytes(StandardCharsets.UTF_8);
+                .putRaw("tilingRatios", ratiosArr.build());
+        if (status != null) {
+            json.put("chargingState", status.charging)
+                .put("networkType", status.networkType)
+                .put("storageFreeBytes", status.storageFreeBytes)
+                .put("storageTotalBytes", status.storageTotalBytes);
+        }
+        return json.build().getBytes(StandardCharsets.UTF_8);
     }
 
     public static class AuthResultMsgBase {

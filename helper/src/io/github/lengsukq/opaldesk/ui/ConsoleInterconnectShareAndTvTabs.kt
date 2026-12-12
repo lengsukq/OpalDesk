@@ -50,6 +50,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.lengsukq.opaldesk.BridgeClient
+import io.github.lengsukq.opaldesk.HostShareTarget
+import io.github.lengsukq.opaldesk.hostShareTargets
+import io.github.lengsukq.opaldesk.setHostRemoteLinksAllowed
 import io.github.lengsukq.opaldesk.BridgeService
 import io.github.lengsukq.opaldesk.R
 import io.github.lengsukq.opaldesk.cast.OpalPeerCastMutex
@@ -547,6 +550,7 @@ private fun TrustedPeersCollapsible(
                         lineHeight = 16.sp,
                     )
                     else -> {
+                        HostRemoteLinkPermissionRow(ctx)
                         if (trustedPeers.size >= 2) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -604,6 +608,31 @@ private fun TrustedPeersCollapsible(
             }
         }
     }
+}
+
+@Composable
+private fun HostRemoteLinkPermissionRow(ctx: Context) {
+    val scope = rememberCoroutineScope()
+    OpalButton(label = stringResource(R.string.host_link_permissions), filled = false, compact = true, onClick = {
+        scope.launch {
+            val targets = withContext(Dispatchers.IO) { BridgeClient.hostShareTargets() }
+            if (targets.isEmpty()) {
+                Toast.makeText(ctx, R.string.host_share_no_device, Toast.LENGTH_SHORT).show(); return@launch
+            }
+            android.app.AlertDialog.Builder(ctx).setTitle(R.string.host_link_permissions)
+                .setMessage(R.string.host_link_permissions_hint)
+                .setPositiveButton(android.R.string.ok) { _, _ ->
+                    android.app.AlertDialog.Builder(ctx).setTitle(R.string.host_link_permissions)
+                        .setMultiChoiceItems(targets.map { "${it.name} · ${it.id.takeLast(8)}" }.toTypedArray(),
+                            targets.map { it.remoteLinksAllowed }.toBooleanArray()) { _, index, allowed ->
+                            scope.launch {
+                                val success = withContext(Dispatchers.IO) { BridgeClient.setHostRemoteLinksAllowed(targets[index], allowed) }
+                                if (!success) Toast.makeText(ctx, R.string.host_share_no_device, Toast.LENGTH_SHORT).show()
+                            }
+                        }.setPositiveButton(android.R.string.ok, null).show()
+                }.setNegativeButton(android.R.string.cancel, null).show()
+        }
+    })
 }
 
 @Composable

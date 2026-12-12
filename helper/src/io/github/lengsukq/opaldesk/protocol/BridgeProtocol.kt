@@ -140,6 +140,10 @@ object BridgeProtocol {
         const val GET_APP_RENDER_RESOLUTION = 110
         const val SET_APP_RENDER_RESOLUTION = 111
         const val RESTORE_WINDOW_INSTANCE = 112
+        const val HOST_SHARE_TARGETS = 113
+        const val HOST_SHARE_FILE = 114
+        const val HOST_SHARE_LINK = 115
+        const val HOST_LINK_PERMISSION = 116
         // Transaction 60 retired: old independent-window parcel layout.
         const val OPEN_INDEPENDENT_WINDOW = 69
         const val HOLD_RESOURCE_RECLAIM = 61

@@ -12,6 +12,27 @@ import java.util.function.LongSupplier;
 final class RemoteUplinkFrameDispatcher {
     private RemoteUplinkFrameDispatcher() {}
 
+    static boolean permits(String role, int type) {
+        if (OpalCastProtocol.SESSION_ROLE_DESKTOP.equals(role)
+                || OpalCastProtocol.SESSION_ROLE_STANDALONE_APP.equals(role)) return true;
+        if (type == OpalCastProtocol.TYPE_PING) return true;
+        if (OpalCastProtocol.SESSION_ROLE_APP_CATALOG.equals(role))
+            return type == OpalCastProtocol.TYPE_LIST_APPS;
+        if (!OpalCastProtocol.SESSION_ROLE_COMPANION.equals(role)) return false;
+        switch (type) {
+            case OpalCastProtocol.TYPE_INPUT_TEXT:
+            case OpalCastProtocol.TYPE_FILE_TRANSFER_CHUNK:
+            case OpalCastProtocol.TYPE_FILE_OP_REQUEST:
+            case OpalCastProtocol.TYPE_NOTIFICATION_ACTION:
+            case OpalCastProtocol.TYPE_MEDIA_ACTION:
+            case OpalCastProtocol.TYPE_CALL_ACTION:
+            case OpalCastProtocol.TYPE_APK_INSTALL_REQUEST:
+            case OpalCastProtocol.TYPE_LIST_APPS:
+                return true;
+            default: return false;
+        }
+    }
+
     static void dispatch(
             ClientSession session,
             OpalCastProtocol.Frame f,
@@ -19,6 +40,7 @@ final class RemoteUplinkFrameDispatcher {
             Consumer<ClientSession> onWifiUpgradeRequest,
             LongSupplier timestampUsSupplier) throws IOException {
         int sid = session.sessionId;
+        if (!permits(session.sessionRole, f.type)) return;
         switch (f.type) {
             case OpalCastProtocol.TYPE_PING: {
                 long pingId = OpalCastProtocol.decodePingPong(f.payload);
@@ -63,9 +85,13 @@ final class RemoteUplinkFrameDispatcher {
                 if ((f.flags & OpalCastProtocol.FLAG_CLIPBOARD_IMAGE_PNG) != 0) {
                     OpalCastProtocol.ImageClipboardEventMsg imgMsg =
                             OpalCastProtocol.decodeImageClipboardEvent(f.payload);
+                    if (OpalCastProtocol.SESSION_ROLE_COMPANION.equals(session.sessionRole)
+                            && imgMsg.mode == OpalCastProtocol.TEXT_MODE_COMMIT_PASTE) return;
                     if (listener != null) listener.onImageClipboardEvent(sid, imgMsg);
                 } else {
                     OpalCastProtocol.TextEventMsg msg = OpalCastProtocol.decodeTextEvent(f.payload);
+                    if (OpalCastProtocol.SESSION_ROLE_COMPANION.equals(session.sessionRole)
+                            && msg.mode == OpalCastProtocol.TEXT_MODE_COMMIT_PASTE) return;
                     if (listener != null) listener.onTextEvent(sid, msg);
                 }
                 break;
@@ -118,8 +144,8 @@ final class RemoteUplinkFrameDispatcher {
                 break;
             }
             case OpalCastProtocol.TYPE_NOTIFICATION_ACTION: {
-                session.setCompanionEventsSubscribed(true);
                 OpalCastProtocol.NotificationActionMsg msg = OpalCastProtocol.decodeNotificationAction(f.payload);
+                if (!msg.op.startsWith("share_") && !msg.op.startsWith("clipboard_")) session.setCompanionEventsSubscribed(true);
                 if (listener != null) listener.onNotificationAction(sid, msg);
                 break;
             }

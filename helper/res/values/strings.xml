@@ -1,5 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="host_share_title">Send to OpalCast</string>
+    <string name="host_link_permissions">Remote link permissions</string>
+    <string name="host_link_permissions_hint">Allow selected connected devices to open HTTP(S) links on this host. Permission resets when disconnected.</string>
+    <string name="host_share_no_device">No compatible OpalCast companion connected</string>
+    <string name="host_share_invalid">Select up to 8 files</string>
+    <string name="host_share_confirm">Invite the selected device to receive %1$d file(s)? Each file must be at most 512 MiB.</string>
+    <string name="host_share_preparing">Preparing %1$d/%2$d…</string>
+    <string name="host_share_result">Invitations sent: %1$d/%2$d. The receiver must accept.</string>
     <string name="peer_av1_beta">Receive with AV1 (Beta)</string>
     <string name="peer_av1_beta_desc">Requires hardware support on both devices. Applies to the next connection.</string>
     <string name="usb_adb_forward_title">Connect USB ADB device</string>

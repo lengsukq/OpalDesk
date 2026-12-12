@@ -7,11 +7,13 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
@@ -65,6 +67,101 @@ public final class RemoteFileManager {
 
     public interface AppStorageStatsProvider {
         List<OpalCastProtocol.AppStorageEntry> collectAppStorage();
+    }
+
+    // One admission table for all outbound file sources. A cancelled lease is
+    // retained until its worker exits, so cancellation cannot bypass the budget.
+    static final int MAX_ACTIVE_TRANSFERS = 2;
+    static final int CREDIT_WINDOW = 4 * 1024 * 1024;
+    private final Map<Integer, PullLease> activePulls = new HashMap<>();
+    private final Map<Integer, UploadLease> activeUploads = new HashMap<>();
+    static final class UploadLease {
+        final int session, transferId;
+        final String owner;
+        UploadLease(int session, int transferId, String owner) {
+            this.session = session; this.transferId = transferId; this.owner = owner;
+        }
+    }
+    static final class PullLease {
+        final int session, transferId;
+        final String owner;
+        private int outstanding;
+        private boolean endQueued, completed;
+        volatile boolean cancelled;
+        PullLease(int session, int transferId, String owner) { this.session = session; this.transferId = transferId; this.owner = owner; }
+        synchronized boolean reserve(int count, BooleanSupplier ended) {
+            if (count < 0 || count > CREDIT_WINDOW) return false;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (!cancelled && !ended.getAsBoolean() && count > CREDIT_WINDOW - outstanding) {
+                long left = deadline - System.nanoTime();
+                if (left <= 0) return false;
+                try { wait(Math.max(1L, Math.min(250L, TimeUnit.NANOSECONDS.toMillis(left)))); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
+            }
+            if (cancelled || ended.getAsBoolean()) return false;
+            outstanding += count;
+            return true;
+        }
+        synchronized boolean acknowledge(int count) {
+            if (cancelled || count <= 0 || count > outstanding) return false;
+            outstanding -= count; notifyAll(); return true;
+        }
+        synchronized void markEnd() { endQueued = true; }
+        synchronized boolean complete() {
+            if (!endQueued || cancelled) return false;
+            completed = true; notifyAll(); return true;
+        }
+        synchronized boolean awaitCompletion(BooleanSupplier ended) {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            while (!completed && !cancelled && !ended.getAsBoolean()) {
+                long left = deadline - System.nanoTime();
+                if (left <= 0) return false;
+                try { wait(Math.max(1L, Math.min(250L, TimeUnit.NANOSECONDS.toMillis(left)))); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
+            }
+            return completed && !cancelled;
+        }
+        synchronized void cancel() { cancelled = true; notifyAll(); }
+    }
+    private boolean canAcquire(int session, String owner) {
+        return owner != null && !owner.isEmpty() &&
+                activePulls.size() + activeUploads.size() < MAX_ACTIVE_TRANSFERS
+                && !activePulls.containsKey(session) && !activeUploads.containsKey(session)
+                && activePulls.values().stream().noneMatch(p -> owner.equals(p.owner))
+                && activeUploads.values().stream().noneMatch(p -> owner.equals(p.owner));
+    }
+    synchronized PullLease acquirePull(int session, int transferId, String owner) {
+        if (!canAcquire(session, owner)) return null;
+        PullLease lease = new PullLease(session, transferId, owner);
+        activePulls.put(session, lease);
+        return lease;
+    }
+    synchronized UploadLease acquireUpload(int session, int transferId, String owner) {
+        if (!canAcquire(session, owner)) return null;
+        UploadLease lease = new UploadLease(session, transferId, owner);
+        activeUploads.put(session, lease);
+        return lease;
+    }
+    synchronized void releaseUpload(UploadLease lease) { activeUploads.remove(lease.session, lease); }
+    synchronized void releasePull(PullLease lease) { activePulls.remove(lease.session, lease); }
+    synchronized void creditPull(int session, int transferId, int bytes) {
+        PullLease lease = activePulls.get(session);
+        if (lease != null && lease.transferId == transferId) lease.acknowledge(bytes);
+    }
+    synchronized void completePull(int session, int transferId) {
+        PullLease lease = activePulls.get(session);
+        if (lease != null && lease.transferId == transferId && lease.complete()) activePulls.remove(session, lease);
+    }
+    synchronized void cancelPull(int session, int transferId) {
+        PullLease lease = activePulls.get(session);
+        if (lease != null && lease.transferId == transferId) lease.cancel();
+    }
+    synchronized void disconnectPulls(int session) {
+        PullLease lease = activePulls.get(session);
+        if (lease != null) lease.cancel();
+    }
+    synchronized void cancelAllPulls() {
+        for (PullLease lease : activePulls.values()) lease.cancel();
     }
 
     private final File storageRoot;
@@ -463,149 +560,79 @@ public final class RemoteFileManager {
             Consumer<OpalCastProtocol.FileOpResponseMsg> responseSender,
             PullChunkSender pullSender,
             BooleanSupplier isCancelled) {
-        File file;
-        String displayPath;
-        long totalSize;
-        long startOffset = 0L;
-        long modifiedMs;
-        boolean resume = "pull_resume".equals(req.op);
+        return pullPath(req, responseSender, pullSender, isCancelled, null);
+    }
+
+    OpalCastProtocol.FileOpResponseMsg pullPath(
+            OpalCastProtocol.FileOpRequestMsg req,
+            Consumer<OpalCastProtocol.FileOpResponseMsg> responseSender,
+            PullChunkSender pullSender, BooleanSupplier isCancelled, PullLease lease) {
         try {
-            file = resolveSafePath(req.path);
-            if (!file.exists()) {
-                OpalCastProtocol.FileOpResponseMsg err = errorResponse(req.requestId, "pull", req.path, "File not found");
-                if (responseSender != null) responseSender.accept(err);
-                return err;
-            }
-            if (!file.isFile() || !file.canRead()) {
-                OpalCastProtocol.FileOpResponseMsg err = errorResponse(req.requestId, "pull", toDisplayPath(file), "Path is not a readable file");
-                if (responseSender != null) responseSender.accept(err);
-                return err;
-            }
-            displayPath = toDisplayPath(file);
-            totalSize = Math.max(0L, file.length());
-            modifiedMs = file.lastModified();
-            if (resume) {
-                // Separate operation verb: legacy daemons must reject it rather
-                // than silently sending the whole file into an existing partial.
-                String[] descriptor = req.newPath.split(":", -1);
-                if (descriptor.length != 3 || !descriptor[2].matches("[0-9a-f]{64}")) {
-                    throw new IOException("Invalid resume descriptor");
-                }
-                try {
-                    startOffset = Long.parseLong(descriptor[0]);
-                    long expectedSize = Long.parseLong(descriptor[1]);
-                    if (startOffset <= 0 || startOffset > totalSize || expectedSize != totalSize
-                            || startOffset > 4L * 1024 * 1024 * 1024) {
-                        throw new IOException("Remote file size or resume offset changed");
-                    }
-                } catch (NumberFormatException e) {
-                    throw new IOException("Invalid resume offset", e);
-                }
-                verifyPullPrefix(file, startOffset, descriptor[2], isCancelled);
-                if (file.length() != totalSize || file.lastModified() != modifiedMs) {
-                    throw new IOException("Remote file changed during resume validation");
-                }
-            }
+            File file = resolveSafePath(req.path);
+            if (!file.isFile() || !file.canRead()) throw new IOException("Path is not a readable file");
+            long size = file.length(), modified = file.lastModified();
+            return pullSource(req, toDisplayPath(file), file.getName(), size,
+                    () -> new FileInputStream(file),
+                    () -> file.length() == size && file.lastModified() == modified,
+                    responseSender, pullSender, isCancelled, lease);
         } catch (IOException | SecurityException e) {
-            OpalCastProtocol.FileOpResponseMsg err = errorResponse(req.requestId, "pull", req.path, safeErrorMessage(e));
+            OpalCastProtocol.FileOpResponseMsg err = errorResponse(req.requestId, req.op, req.path, safeErrorMessage(e));
             if (responseSender != null) responseSender.accept(err);
             return err;
         }
-
-        // First confirm pull start via 0x1B FILE_OP_RESPONSE
-        OpalCastProtocol.FileOpResponseMsg okResp = new OpalCastProtocol.FileOpResponseMsg(
-                req.requestId, resume ? "pull_resume" : "pull", true, "", displayPath, Collections.emptyList(), null, totalSize, "");
-        if (responseSender != null) {
-            responseSender.accept(okResp);
-        }
-        if (pullSender == null) {
-            return okResp;
-        }
-
-        int transferId = (req.transferId != 0) ? req.transferId : req.requestId;
-        streamPullChunks(transferId, file, totalSize, startOffset, modifiedMs, pullSender, isCancelled);
-        return okResp;
     }
 
-    private static void verifyPullPrefix(File file, long count, String expected, BooleanSupplier cancelled)
-            throws IOException {
-        try (FileInputStream input = new FileInputStream(file)) {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+    interface PullSource { InputStream open() throws IOException; }
+
+    /** Normal paths and accepted invitations use exactly the same checkpoint,
+     * framing, byte accounting, cancellation and credit-controlled stream. */
+    OpalCastProtocol.FileOpResponseMsg pullSource(
+            OpalCastProtocol.FileOpRequestMsg req, String displayPath, String name, long total,
+            PullSource source, BooleanSupplier unchanged,
+            Consumer<OpalCastProtocol.FileOpResponseMsg> responseSender,
+            PullChunkSender sender, BooleanSupplier isCancelled, PullLease lease) {
+        BooleanSupplier cancelled = () -> (isCancelled != null && isCancelled.getAsBoolean())
+                || (lease != null && lease.cancelled);
+        int transferId = req.transferId != 0 ? req.transferId : req.requestId;
+        OpalCastProtocol.FileOpResponseMsg confirmed = null;
+        try (InputStream input = source.open()) {
+            if (total < 0 || total > FileTransferReceiver.MAX_TRANSFER_FILE_BYTES || cancelled.getAsBoolean() || !unchanged.getAsBoolean())
+                throw new IOException("File unavailable or changed");
+            long offset = "pull_resume".equals(req.op)
+                    ? HostShareResume.verify(input, req.newPath, total, cancelled) : 0;
+            if (!unchanged.getAsBoolean() || cancelled.getAsBoolean()) throw new IOException("File changed during checkpoint validation");
+            confirmed = new OpalCastProtocol.FileOpResponseMsg(req.requestId, req.op, true, "", displayPath,
+                    Collections.emptyList(), null, total, "");
+            if (responseSender != null) responseSender.accept(confirmed);
+            if (sender == null) return confirmed;
+            long remaining = total - offset;
             byte[] buffer = new byte[PULL_CHUNK_SIZE];
-            long remaining = count;
-            while (remaining > 0) {
-                if (cancelled != null && cancelled.getAsBoolean()) throw new IOException("Transfer cancelled");
-                int read = input.read(buffer, 0, (int) Math.min(buffer.length, remaining));
-                if (read <= 0) throw new IOException("Remote file changed during prefix verification");
-                digest.update(buffer, 0, read);
-                remaining -= read;
-            }
-            StringBuilder hex = new StringBuilder(64);
-            for (byte value : digest.digest()) hex.append(String.format(Locale.ROOT, "%02x", value & 0xff));
-            if (!expected.equals(hex.toString())) throw new IOException("Remote file prefix changed; restart download");
-        } catch (NoSuchAlgorithmException e) {
-            throw new IOException("SHA-256 unavailable", e);
-        }
-    }
-
-    private void streamPullChunks(
-            int transferId,
-            File file,
-            long totalSize,
-            long startOffset,
-            long modifiedMs,
-            PullChunkSender pullSender,
-            BooleanSupplier isCancelled) {
-        String name = file.getName();
-        try (FileInputStream fis = new FileInputStream(file)) {
-            if (file.length() != totalSize || file.lastModified() != modifiedMs) {
-                sendPullAbort(transferId, "Remote file changed", pullSender);
-                return;
-            }
-            fis.getChannel().position(startOffset);
-            if (totalSize == startOffset) {
-                byte[] emptyFrame = OpalCastProtocol.encodeFilePullChunk(
-                        transferId,
-                        OpalCastProtocol.FILE_FLAG_START | OpalCastProtocol.FILE_FLAG_END,
-                        totalSize, name, OpalCastProtocol.EMPTY_BYTES, 0, 0);
-                pullSender.sendChunk(emptyFrame);
-                return;
-            }
-
-            byte[] buf = new byte[PULL_CHUNK_SIZE];
-            boolean isFirst = true;
-            long remaining = totalSize - startOffset;
-            while (remaining > 0L) {
-                if (isCancelled != null && isCancelled.getAsBoolean()) {
-                    sendPullAbort(transferId, "Transfer cancelled", pullSender);
-                    return;
-                }
-                int toRead = (int) Math.min(buf.length, remaining);
-                int read = fis.read(buf, 0, toRead);
-                if (read < 0) {
-                    sendPullAbort(transferId, "Remote file shrank", pullSender);
-                    return;
-                }
-                remaining -= read;
-                int flags = OpalCastProtocol.FILE_FLAG_DATA;
-                if (isFirst) flags |= OpalCastProtocol.FILE_FLAG_START;
-                if (remaining == 0L) {
-                    if (file.length() != totalSize || file.lastModified() != modifiedMs) {
-                        sendPullAbort(transferId, "Remote file changed", pullSender);
-                        return;
-                    }
-                    flags |= OpalCastProtocol.FILE_FLAG_END;
-                }
-
-                byte[] chunkPayload = OpalCastProtocol.encodeFilePullChunk(
-                        transferId, flags, totalSize, isFirst ? name : "", buf, 0, read);
-                if (!pullSender.sendChunk(chunkPayload)) {
-                    return;
-                }
-                isFirst = false;
-            }
+            boolean first = true;
+            do {
+                if (cancelled.getAsBoolean()) throw new IOException("Transfer cancelled");
+                int count = remaining == 0 ? 0 : input.read(buffer, 0, (int) Math.min(remaining, buffer.length));
+                if (count <= 0 && remaining > 0) throw new IOException("Remote file shrank");
+                if (lease != null && !lease.reserve(count, cancelled)) throw new IOException("Receiver stalled or transfer cancelled");
+                remaining -= count;
+                if (remaining == 0 && !unchanged.getAsBoolean()) throw new IOException("Remote file changed");
+                int flags = (first ? OpalCastProtocol.FILE_FLAG_START : 0)
+                        | (count > 0 ? OpalCastProtocol.FILE_FLAG_DATA : 0)
+                        | (remaining == 0 ? OpalCastProtocol.FILE_FLAG_END : 0);
+                if (lease != null && remaining == 0) lease.markEnd();
+                if (!sender.sendChunk(OpalCastProtocol.encodeFilePullChunk(transferId, flags, total, first ? name : "", buffer, 0, count)))
+                    throw new IOException("File sender unavailable");
+                first = false;
+            } while (remaining > 0);
+            if (lease != null && !lease.awaitCompletion(cancelled)) throw new IOException("Receiver completion not confirmed");
+            return confirmed;
         } catch (IOException | RuntimeException e) {
-            sendPullAbort(transferId, "Read error: " + safeErrorMessage(e), pullSender);
+            if (confirmed != null) {
+                if (sender != null) sendPullAbort(transferId, safeErrorMessage(e), sender);
+                return confirmed;
+            }
+            OpalCastProtocol.FileOpResponseMsg err = errorResponse(req.requestId, req.op, req.path, safeErrorMessage(e));
+            if (responseSender != null) responseSender.accept(err);
+            return err;
         }
     }
 

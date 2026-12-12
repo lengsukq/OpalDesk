@@ -145,7 +145,7 @@ public final class BridgeBinderService extends Binder {
             System.err.println("OPALDESK_BINDER_REJECTED uid=" + callerUid + " code=" + code);
             throw new SecurityException("Untrusted OpalDesk caller uid=" + callerUid);
         }
-        if (code >= 10 && code <= BridgeProtocol.TX_RESTORE_WINDOW_INSTANCE) {
+        if (code >= 10 && code <= BridgeProtocol.TX_HOST_LINK_PERMISSION) {
             if (data == null) return false;
             data.enforceInterface(BridgeProtocol.BINDER_DESC);
         }
@@ -169,6 +169,31 @@ public final class BridgeBinderService extends Binder {
         }
         try {
         switch (code) {
+            case BridgeProtocol.TX_HOST_LINK_PERMISSION: {
+                String target = data.readString(); boolean allowed = data.readInt() != 0;
+                if (reply != null) reply.writeInt(remoteBridge != null && remoteBridge.setHostRemoteLinksAllowed(target, allowed) ? 1 : 0);
+                return true;
+            }
+            case BridgeProtocol.TX_HOST_SHARE_LINK: {
+                String target = data.readString(), url = data.readString();
+                boolean sent = remoteBridge != null && remoteBridge.offerHostLink(target, url);
+                if (reply != null) reply.writeInt(sent ? 1 : 0);
+                return true;
+            }
+            case BridgeProtocol.TX_HOST_SHARE_TARGETS: {
+                if (reply != null) reply.writeString(remoteBridge == null ? "[]" : remoteBridge.hostShareTargetsJson());
+                return true;
+            }
+            case BridgeProtocol.TX_HOST_SHARE_FILE: {
+                String target = data.readString();
+                String name = data.readString();
+                boolean accepted = false;
+                try (android.os.ParcelFileDescriptor fd = data.readFileDescriptor()) {
+                    if (remoteBridge != null) accepted = remoteBridge.offerHostFile(target, name, fd);
+                } catch (Exception ignored) { }
+                if (reply != null) reply.writeInt(accepted ? 1 : 0);
+                return true;
+            }
             case BridgeProtocol.TX_REMOTE_INPUT_HIT_MAP: {
                 int source = data.readInt();
                 boolean enabled = data.readInt() != 0;

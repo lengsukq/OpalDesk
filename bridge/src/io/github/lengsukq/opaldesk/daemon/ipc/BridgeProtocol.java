@@ -150,6 +150,10 @@ public final class BridgeProtocol {
     public static final int TX_GET_APP_RENDER_RESOLUTION = 110;
     public static final int TX_SET_APP_RENDER_RESOLUTION = 111;
     public static final int TX_RESTORE_WINDOW_INSTANCE = 112;
+    public static final int TX_HOST_SHARE_TARGETS = 113;
+    public static final int TX_HOST_SHARE_FILE = 114;
+    public static final int TX_HOST_SHARE_LINK = 115;
+    public static final int TX_HOST_LINK_PERMISSION = 116;
     // Transaction 60 retired: old independent-window parcel layout.
     public static final int TX_OPEN_INDEPENDENT_WINDOW = 69;
     public static final int TX_HOLD_RESOURCE_RECLAIM = 61;

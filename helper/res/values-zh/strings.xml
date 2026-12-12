@@ -1,5 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="host_share_title">发送到 OpalCast</string>
+    <string name="host_link_permissions">远程打开链接权限</string>
+    <string name="host_link_permissions_hint">允许选定的已连接设备在主机打开 HTTP(S) 网页，断开连接后自动撤销授权。</string>
+    <string name="host_share_no_device">没有已连接且支持文件邀请的 OpalCast 设备</string>
+    <string name="host_share_invalid">请选择最多 8 个文件</string>
+    <string name="host_share_confirm">向所选设备发送 %1$d 个文件的接收邀请？单文件最大 512 MiB。</string>
+    <string name="host_share_preparing">正在准备 %1$d/%2$d…</string>
+    <string name="host_share_result">已发出 %1$d/%2$d 个邀请，等待接收端确认。</string>
     <string name="peer_av1_beta">优先 AV1 接收（内测）</string>
     <string name="peer_av1_beta_desc">需要两端支持硬件编解码，下次连接生效。</string>
     <string name="usb_adb_forward_title">连接 USB ADB 设备</string>

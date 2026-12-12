@@ -9,7 +9,6 @@ import android.os.SystemClock;
 
 import io.github.lengsukq.opaldesk.daemon.platform.AndroidServices;
 import io.github.lengsukq.opaldesk.daemon.util.AtomicFiles;
-import io.github.lengsukq.opaldesk.daemon.util.CryptoHex;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -19,6 +18,8 @@ import java.io.InputStream;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Locale;
+import java.util.Objects;
+import java.util.function.BooleanSupplier;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -29,7 +30,6 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class ClipboardSyncService {
     public static final String DEFAULT_CLIPBOARD_IMAGE_DIR = "/sdcard/Pictures/OpalDesk";
     static final String TEMP_PASTE_LABEL = "OpalDeskPasteTmp";
-    private static final long CLIPBOARD_POLL_INTERVAL_MS = 750L;
     private static final long PASTE_SETTLE_BEFORE_KEY_MS = 30L;
     private static final long PASTE_SETTLE_AFTER_KEY_MS = 65L;
     private static final int MAX_CACHED_CLIP_IMAGES = 20;
@@ -37,7 +37,6 @@ public final class ClipboardSyncService {
     public interface ClipboardHost {
         void sendClipboardPush(long seq, String text);
         void sendClipboardImagePush(long seq, byte[] pngData);
-        void triggerPasteKey();
     }
 
     static final class ClipboardSnapshot {
@@ -45,12 +44,18 @@ public final class ClipboardSyncService {
         final String plainText;
         final String imageUri;
         final boolean isTempPasteClip;
+        final long version;
 
         ClipboardSnapshot(Object rawClip, String plainText, String imageUri, boolean isTempPasteClip) {
+            this(rawClip, plainText, imageUri, isTempPasteClip, 0L);
+        }
+
+        ClipboardSnapshot(Object rawClip, String plainText, String imageUri, boolean isTempPasteClip, long version) {
             this.rawClip = rawClip;
             this.plainText = plainText;
             this.imageUri = imageUri;
             this.isTempPasteClip = isTempPasteClip;
+            this.version = version;
         }
     }
 
@@ -58,6 +63,7 @@ public final class ClipboardSyncService {
         ClipboardSnapshot capturePrimaryClip();
         void setPlainText(String label, String text);
         void restorePrimaryClip(ClipboardSnapshot snapshot);
+        default void clearPrimaryClip() { setPlainText("OpalDesk", ""); }
         void sleepMs(long millis);
     }
 
@@ -72,7 +78,7 @@ public final class ClipboardSyncService {
             ClipData.Item item = clip.getItemAt(0);
             String text = (item != null && item.getText() != null) ? item.getText().toString() : null;
             String uri = (item != null && item.getUri() != null) ? item.getUri().toString() : null;
-            return new ClipboardSnapshot(clip, text, uri, isTemp);
+            return new ClipboardSnapshot(clip, text, uri, isTemp, desc != null && android.os.Build.VERSION.SDK_INT >= 26 ? desc.getTimestamp() : 0L);
         }
 
         @Override
@@ -95,135 +101,169 @@ public final class ClipboardSyncService {
         }
     };
 
-    private final ClipboardHost host;
     private final File clipboardImageDir;
-    private final boolean enablePolling;
     private final ClipboardBackend backend;
     private final Object clipboardLock = new Object();
+    private final AtomicLong sequence = new AtomicLong(1L);
+    private ClipboardSnapshot baseline;
+    private boolean initialized;
+    private boolean pasteInProgress;
 
-    private volatile boolean polling = false;
-    private volatile boolean pasteInProgress = false;
-    private Thread pollThread;
-    private String lastKnownText = "";
-    private String lastKnownImageHash = "";
-    private String lastKnownImageUri = "";
-    private final AtomicLong clipboardSeq = new AtomicLong(1L);
-
-    public ClipboardSyncService(ClipboardHost host) {
-        this(host, new File(DEFAULT_CLIPBOARD_IMAGE_DIR), true, DEFAULT_BACKEND);
+    public ClipboardSyncService() {
+        this(null, DEFAULT_BACKEND);
     }
 
-    public ClipboardSyncService(ClipboardHost host, File clipboardImageDir, boolean enablePolling) {
-        this(host, clipboardImageDir, enablePolling, DEFAULT_BACKEND);
+    ClipboardSyncService(File clipboardImageDir, ClipboardBackend backend) {
+        this.clipboardImageDir = clipboardImageDir != null ? clipboardImageDir : new File(DEFAULT_CLIPBOARD_IMAGE_DIR);
+        this.backend = backend != null ? backend : DEFAULT_BACKEND;
     }
 
-    ClipboardSyncService(
-            ClipboardHost host, File clipboardImageDir, boolean enablePolling, ClipboardBackend backend) {
-        this.host = host;
-        this.clipboardImageDir = (clipboardImageDir != null)
-                ? clipboardImageDir : new File(DEFAULT_CLIPBOARD_IMAGE_DIR);
-        this.enablePolling = enablePolling;
-        this.backend = (backend != null) ? backend : DEFAULT_BACKEND;
-    }
-
-    public void onSessionStarted() {
-        if (enablePolling) {
-            startPoller();
-        }
-    }
-
-    public void onSessionEnded() {
-        stopPoller();
-    }
-
-    public void handleText(OpalCastProtocol.TextEventMsg msg) {
-        if (msg == null) return;
-        String text = (msg.text != null) ? msg.text : "";
-        boolean commitPaste = (msg.mode == OpalCastProtocol.TEXT_MODE_COMMIT_PASTE && !text.isEmpty() && host != null);
-        if (!commitPaste) {
-            synchronized (clipboardLock) {
-                lastKnownText = text;
-                if (msg.seq > clipboardSeq.get()) {
-                    clipboardSeq.set(msg.seq);
-                }
-                backend.setPlainText("OpalDesk", text);
-            }
-            return;
-        }
-
-        ClipboardSnapshot prior;
+    /** Explicit refresh for one authenticated session. Never modifies the shared poll baseline. */
+    void pushCurrentClipboard(ClipboardHost host, BooleanSupplier stillOwner, Object deliveryLock) {
+        ClipboardSnapshot snapshot;
         synchronized (clipboardLock) {
-            pasteInProgress = true;
-            prior = backend.capturePrimaryClip();
-            lastKnownText = text;
-            if (msg.seq > clipboardSeq.get()) {
-                clipboardSeq.set(msg.seq);
-            }
-            backend.setPlainText(TEMP_PASTE_LABEL, text);
+            if (host == null || pasteInProgress) return;
+            snapshot = backend.capturePrimaryClip();
         }
+        if (snapshot != null && snapshot.isTempPasteClip) return;
+        sendSnapshot(host, snapshot, stillOwner, deliveryLock);
+    }
+
+    private boolean sameSnapshot(ClipboardSnapshot a, ClipboardSnapshot b) {
+        if (a == null || b == null) return a == b;
+        return a.version == b.version && Objects.equals(a.plainText, b.plainText)
+                && Objects.equals(a.imageUri, b.imageUri) && a.isTempPasteClip == b.isTempPasteClip;
+    }
+
+    /** Called on owner change before the first periodic poll; do not disclose old content implicitly. */
+    void primeClipboard() {
+        synchronized (clipboardLock) {
+            if (pasteInProgress) return;
+            ClipboardSnapshot current = backend.capturePrimaryClip();
+            if (current != null && current.isTempPasteClip) return;
+            baseline = current;
+            initialized = true;
+        }
+    }
+
+    private void markRemoteWrite(String expectedText, String expectedUri) {
+        ClipboardSnapshot actual = backend.capturePrimaryClip();
+        if (actual != null && !actual.isTempPasteClip && Objects.equals(expectedText, actual.plainText)
+                && Objects.equals(expectedUri, actual.imageUri)) {
+            baseline = actual;
+            initialized = true;
+        }
+    }
+
+    private boolean sendSnapshot(ClipboardHost host, ClipboardSnapshot snapshot, BooleanSupplier stillOwner, Object deliveryLock) {
+        ClipData clip = snapshot != null && snapshot.rawClip instanceof ClipData ? (ClipData) snapshot.rawClip : null;
+        Uri uri = snapshot != null && snapshot.imageUri != null ? Uri.parse(snapshot.imageUri) : null;
+        byte[] png = uri != null && clip != null && isImageClip(clip, uri) ? readClipboardImageAsPng(uri) : null;
+        String text = snapshot != null && snapshot.plainText != null ? snapshot.plainText : "";
+        if (text.length() > 256 * 1024 || text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 256 * 1024) text = "";
+        synchronized (clipboardLock) {
+            // A local copy or another session's write during image conversion invalidates this snapshot.
+            if (!stillOwner.getAsBoolean() || pasteInProgress || !sameSnapshot(snapshot, backend.capturePrimaryClip())) return false;
+            synchronized (deliveryLock) {
+                if (!stillOwner.getAsBoolean()) return false;
+                long seq = sequence.incrementAndGet();
+                if (png != null && png.length <= OpalCastProtocol.MAX_CLIPBOARD_IMAGE_BYTES && OpalCastProtocol.isValidPngHeader(png)) {
+                    host.sendClipboardImagePush(seq, png);
+                } else {
+                    host.sendClipboardPush(seq, text);
+                }
+                return true;
+            }
+        }
+    }
+
+    void writeText(String text) { writeText(text, () -> true, clipboardLock); }
+
+    void writeText(String text, BooleanSupplier authorized, Object deliveryLock) {
+        if (text == null) text = "";
+        if (text.length() > 256 * 1024 || text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 256 * 1024) return;
+        synchronized (clipboardLock) {
+            synchronized (deliveryLock) {
+                if (!authorized.getAsBoolean()) return;
+                backend.setPlainText("OpalDesk", text);
+                markRemoteWrite(text, null);
+            }
+        }
+    }
+
+    /** Only the IME fallback uses a temporary clipboard transaction. */
+    void pasteText(String text, Runnable pasteKey) { pasteText(text, pasteKey, () -> true, clipboardLock); }
+
+    void pasteText(String text, Runnable pasteKey, BooleanSupplier authorized, Object deliveryLock) {
+        if (text == null || text.isEmpty() || pasteKey == null) return;
+        synchronized (clipboardLock) {
+            ClipboardSnapshot prior;
+            synchronized (deliveryLock) {
+                if (!authorized.getAsBoolean()) return;
+                prior = backend.capturePrimaryClip();
+                backend.setPlainText(TEMP_PASTE_LABEL, text);
+                pasteInProgress = true;
+            }
         try {
             backend.sleepMs(PASTE_SETTLE_BEFORE_KEY_MS);
-            host.triggerPasteKey();
+            pasteKey.run();
             backend.sleepMs(PASTE_SETTLE_AFTER_KEY_MS);
         } finally {
             synchronized (clipboardLock) {
-                if (prior != null && !prior.isTempPasteClip) {
-                    backend.restorePrimaryClip(prior);
-                    if (prior.plainText != null) {
-                        lastKnownText = prior.plainText;
+                try {
+                    ClipboardSnapshot current = backend.capturePrimaryClip();
+                    // Never overwrite a real copy performed by the user during the fallback paste.
+                    if (current != null && current.isTempPasteClip && Objects.equals(text, current.plainText)) {
+                        if (prior != null && !prior.isTempPasteClip) backend.restorePrimaryClip(prior);
+                        else backend.clearPrimaryClip();
+                        ClipboardSnapshot restored = backend.capturePrimaryClip();
+                        if (prior == null || sameContent(prior, restored)) {
+                            baseline = restored;
+                            initialized = true;
+                        }
                     }
-                    if (prior.imageUri != null) {
-                        lastKnownImageUri = prior.imageUri;
-                    }
-                }
-                pasteInProgress = false;
+                } finally { pasteInProgress = false; }
             }
+        }
         }
     }
 
-    public void handleImageClipboard(OpalCastProtocol.ImageClipboardEventMsg msg) {
-        if (msg == null || msg.pngData == null) return;
-        byte[] png = msg.pngData;
-        if (png.length < OpalCastProtocol.PNG_MAGIC.length
-                || png.length > OpalCastProtocol.MAX_CLIPBOARD_IMAGE_BYTES) {
-            System.err.println("OPALDESK_CLIP_IMG_REJECT size=" + png.length);
-            return;
-        }
-        if (!OpalCastProtocol.isValidPngHeader(png)) {
-            System.err.println("OPALDESK_CLIP_IMG_REJECT invalid PNG header");
-            return;
-        }
-        String hash = CryptoHex.sha256Hex(png);
-        long safeSeq = (msg.seq > 0) ? msg.seq : clipboardSeq.incrementAndGet();
-        Uri imageUri = saveClipboardPngAndResolveUri(safeSeq, png);
-        if (imageUri == null) {
-            System.err.println("OPALDESK_CLIP_IMG_SAVE_FAILED seq=" + safeSeq);
-            return;
-        }
+    private static boolean sameContent(ClipboardSnapshot a, ClipboardSnapshot b) {
+        return a != null && b != null && Objects.equals(a.plainText, b.plainText)
+                && Objects.equals(a.imageUri, b.imageUri);
+    }
 
+    boolean writeImage(byte[] png, BooleanSupplier authorized, Object deliveryLock) {
+        if (png == null) return false;
+        if (png.length < OpalCastProtocol.PNG_MAGIC.length || png.length > OpalCastProtocol.MAX_CLIPBOARD_IMAGE_BYTES
+                || !boundedPng(png) || !authorized.getAsBoolean()) return false;
+        Uri imageUri = saveClipboardPngAndResolveUri(sequence.incrementAndGet(), png);
+        if (imageUri == null) return false;
         synchronized (clipboardLock) {
-            lastKnownImageHash = hash;
-            lastKnownImageUri = imageUri.toString();
-            if (safeSeq > clipboardSeq.get()) {
-                clipboardSeq.set(safeSeq);
+            synchronized (deliveryLock) {
+                if (!authorized.getAsBoolean()) {
+                    new File(imageUri.getPath()).delete();
+                    return false;
+                }
+                ClipData clip = new ClipData("OpalDesk Image", new String[]{"image/png"}, new ClipData.Item(imageUri));
+                AndroidServices.setPrimaryClip(clip);
+                markRemoteWrite(null, imageUri.toString());
             }
-            // app_process (uid=2000) is not a registered AMS application; never call
-            // ClipData.newUri(ContentResolver, ...) which acquires the 'media' content provider.
-            ClipData clip = new ClipData(
-                    "OpalDesk Image",
-                    new String[]{"image/png"},
-                    new ClipData.Item(imageUri));
-            AndroidServices.setPrimaryClip(clip);
         }
+        FileTransferReceiver.triggerMediaScanAsync(new File(imageUri.getPath()));
+        return true;
+    }
 
-        if (msg.mode == OpalCastProtocol.TEXT_MODE_COMMIT_PASTE && host != null) {
-            SystemClock.sleep(40L);
-            host.triggerPasteKey();
-        }
+    static boolean boundedPng(byte[] png) {
+        if (png == null || png.length < 33 || !OpalCastProtocol.isValidPngHeader(png)) return false;
+        java.nio.ByteBuffer header = java.nio.ByteBuffer.wrap(png);
+        int width = header.getInt(16), height = header.getInt(20);
+        return header.getInt(8) == 13 && header.getInt(12) == 0x49484452
+                && width > 0 && height > 0 && (long) width * height <= 16_000_000L;
     }
 
     private Uri saveClipboardPngAndResolveUri(long seq, byte[] png) {
-        String fileName = "clip_" + Long.toUnsignedString(seq) + ".png";
+        String fileName = "clip_" + Long.toUnsignedString(seq) + "_" + java.util.UUID.randomUUID() + ".png";
         // Always write atomically into /sdcard/Pictures/OpalDesk and trigger timeout-guarded
         // media scan via `am broadcast` instead of MediaStore / MediaScannerConnection.
         try {
@@ -239,7 +279,6 @@ public final class ClipboardSyncService {
 
             AtomicFiles.writeAtomic(target, png, AtomicFiles.MODE_DEFAULT);
             pruneOldClipboardImages(canonicalBase);
-            FileTransferReceiver.triggerMediaScanAsync(target);
             return Uri.fromFile(target);
         } catch (IOException | RuntimeException t) {
             System.err.println("OPALDESK_CLIP_IMG_DISK_ERR: " + t.getMessage());
@@ -263,118 +302,23 @@ public final class ClipboardSyncService {
         }
     }
 
-    private void startPoller() {
-        stopPoller();
+    /** Invoked only by the bridge's one clipboard poll loop. */
+    boolean pollAndroidClipboardOnce(ClipboardHost host, BooleanSupplier stillOwner, Object deliveryLock) {
+        ClipboardSnapshot snapshot;
         synchronized (clipboardLock) {
-            ClipData initialClip = AndroidServices.getPrimaryClip();
-            if (initialClip != null && initialClip.getItemCount() > 0) {
-                ClipData.Item item = initialClip.getItemAt(0);
-                if (item != null) {
-                    if (item.getText() != null) {
-                        lastKnownText = item.getText().toString();
-                    }
-                    if (item.getUri() != null) {
-                        lastKnownImageUri = item.getUri().toString();
-                    }
-                }
+            if (!stillOwner.getAsBoolean() || pasteInProgress || host == null) return false;
+            snapshot = backend.capturePrimaryClip();
+            if (snapshot != null && snapshot.isTempPasteClip) return false;
+            if (!initialized) {
+                baseline = snapshot; initialized = true; return false;
             }
+            if (sameSnapshot(snapshot, baseline)) return false;
         }
-        polling = true;
-        Thread t = new Thread(() -> {
-            long currentIntervalMs = CLIPBOARD_POLL_INTERVAL_MS;
-            while (polling) {
-                SystemClock.sleep(currentIntervalMs);
-                if (!polling) break;
-                try {
-                    boolean changed = pollAndroidClipboardOnce();
-                    // Exponential idle backoff (750ms -> 1500ms -> 3000ms -> 4000ms) cuts idle
-                    // Binder IPC wakeups by >75% while staying responsive on active copy/paste.
-                    currentIntervalMs = changed
-                            ? CLIPBOARD_POLL_INTERVAL_MS
-                            : Math.min(4_000L, currentIntervalMs * 2L);
-                } catch (Throwable err) {
-                    System.err.println("OPALDESK_CLIPBOARD_POLL_ERR: " + err.getMessage());
-                    currentIntervalMs = Math.min(4_000L, currentIntervalMs * 2L);
-                }
-            }
-        }, "ExtClipboardSync");
-        t.setDaemon(true);
-        pollThread = t;
-        t.start();
-    }
-
-    private void stopPoller() {
-        polling = false;
-        Thread t = pollThread;
-        pollThread = null;
-        if (t != null && t != Thread.currentThread()) {
-            t.interrupt();
-        }
-    }
-
-    private boolean pollAndroidClipboardOnce() {
-        if (pasteInProgress) return false;
-        ClipData clip = AndroidServices.getPrimaryClip();
-        if (clip == null || clip.getItemCount() <= 0) return false;
-        ClipDescription clipDesc = clip.getDescription();
-        if (clipDesc != null && clipDesc.getLabel() != null
-                && TEMP_PASTE_LABEL.contentEquals(clipDesc.getLabel())) {
-            return false;
-        }
-        ClipData.Item item = clip.getItemAt(0);
-        if (item == null) return false;
-
-        // 1. Check image URI clipboard first
-        Uri uri = item.getUri();
-        if (uri != null && isImageClip(clip, uri)) {
-            String uriStr = uri.toString();
-            boolean alreadySeenUri;
-            synchronized (clipboardLock) {
-                alreadySeenUri = uriStr.equals(lastKnownImageUri);
-            }
-            if (!alreadySeenUri) {
-                byte[] pngBytes = readClipboardImageAsPng(uri);
-                if (pngBytes != null && pngBytes.length >= OpalCastProtocol.PNG_MAGIC.length
-                        && pngBytes.length <= OpalCastProtocol.MAX_CLIPBOARD_IMAGE_BYTES) {
-                    String hash = CryptoHex.sha256Hex(pngBytes);
-                    boolean changed = false;
-                    synchronized (clipboardLock) {
-                        lastKnownImageUri = uriStr;
-                        if (!hash.equals(lastKnownImageHash)) {
-                            lastKnownImageHash = hash;
-                            changed = true;
-                        }
-                    }
-                    if (changed && host != null) {
-                        long seq = clipboardSeq.incrementAndGet();
-                        host.sendClipboardImagePush(seq, pngBytes);
-                    }
-                    return changed;
-                }
-                synchronized (clipboardLock) {
-                    lastKnownImageUri = uriStr;
-                }
-            }
-            return false;
-        }
-
-        // 2. Plain text clipboard (100% compatible with v1.0)
-        CharSequence cs = item.getText();
-        if (cs == null) return false;
-        String current = cs.toString();
-        if (current.isEmpty()) return false;
-        boolean changed = false;
+        if (!sendSnapshot(host, snapshot, stillOwner, deliveryLock)) return false;
         synchronized (clipboardLock) {
-            if (!current.equals(lastKnownText)) {
-                lastKnownText = current;
-                changed = true;
-            }
+            if (sameSnapshot(snapshot, backend.capturePrimaryClip())) baseline = snapshot;
         }
-        if (changed && host != null) {
-            long seq = clipboardSeq.incrementAndGet();
-            host.sendClipboardPush(seq, current);
-        }
-        return changed;
+        return true;
     }
 
     private static boolean isImageClip(ClipData clip, Uri uri) {
@@ -427,13 +371,16 @@ public final class ClipboardSyncService {
         }
 
         if (raw.length < OpalCastProtocol.PNG_MAGIC.length) return null;
-        if (OpalCastProtocol.isValidPngHeader(raw)) {
-            return raw;
-        }
+        if (OpalCastProtocol.isValidPngHeader(raw)) return boundedPng(raw) ? raw : null;
 
         // Convert non-PNG image (JPEG/WebP) to PNG within 8 MiB cap
         Bitmap bmp = null;
         try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(raw, 0, raw.length, bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0
+                    || (long) bounds.outWidth * bounds.outHeight > 16_000_000L) return null;
             bmp = BitmapFactory.decodeByteArray(raw, 0, raw.length);
             if (bmp == null) return null;
             ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(raw.length * 2, 262144));
