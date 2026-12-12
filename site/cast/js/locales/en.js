@@ -158,6 +158,7 @@ export default Object.freeze({
   'cast.errUsbHandshakeDesktop': 'USB handshake failed (127.0.0.1:{port}): verify USB debugging is authorized, OpalDesk daemon is active, and the phone app is up to date.',
   'cast.errUsbHandshakeWeb': 'USB forward handshake failed (ws://127.0.0.1:{port}/ws): run adb forward tcp:{port} localabstract:opaldesk_stream and ensure OpalDesk is active.',
   'cast.errWsHandshake': 'WebSocket handshake failed: verify the device certificate is trusted and Wireless Share is active.',
+  'cast.errHelloFailed': 'Session initialization failed: {detail}',
   'cast.errUsbSessionFail': 'Failed to start USB Cast session (127.0.0.1:{port}): check adb forward and phone daemon status.',
   'cast.errSessionFail': 'Failed to start Cast session',
   'cast.errDisconnected': 'Cast connection closed',

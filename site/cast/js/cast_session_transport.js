@@ -168,7 +168,7 @@ async function startCastConnectionInternal(app, audioOverride, codecOverride) {
           app.activeHost = '127.0.0.1';
           app.activePort = port;
           app.activeUsbLocalPort = port;
-          await openCastWebSocket(app, `ws://127.0.0.1:${port}/ws`, '127.0.0.1', port, true, audioOverride);
+          await openCastWebSocket(app, `ws://127.0.0.1:${port}/ws`, '127.0.0.1', port, true, audioOverride, codecOverride);
           return;
         }
         await flushPendingCustomAdbPath(app);
@@ -185,12 +185,12 @@ async function startCastConnectionInternal(app, audioOverride, codecOverride) {
           app.activeHost = '127.0.0.1';
           app.activePort = fwd.localPort;
           app.activeUsbLocalPort = fwd.localPort;
-          await openCastWebSocket(app, fwd.localWsUrl, '127.0.0.1', fwd.localPort, true, audioOverride);
+          await openCastWebSocket(app, fwd.localWsUrl, '127.0.0.1', fwd.localPort, true, audioOverride, codecOverride);
           return;
         }
         app.activeHost = '127.0.0.1';
         app.activePort = port;
-        await openCastWebSocket(app, `ws://127.0.0.1:${port}/ws`, '127.0.0.1', port, true, audioOverride);
+        await openCastWebSocket(app, `ws://127.0.0.1:${port}/ws`, '127.0.0.1', port, true, audioOverride, codecOverride);
         return;
       }
 
@@ -203,7 +203,7 @@ async function startCastConnectionInternal(app, audioOverride, codecOverride) {
       app.activeHost = host;
       app.activePort = port;
       app.activeVerifiedFingerprint = tunnel.verifiedFingerprint;
-      await openCastWebSocket(app, tunnel.localWsUrl, host, port, false, audioOverride);
+      await openCastWebSocket(app, tunnel.localWsUrl, host, port, false, audioOverride, codecOverride);
     } catch (err) {
       $('connectCastBtn').disabled = false;
       $('connectCastBtn').textContent = defaultBtnLabel;
@@ -230,10 +230,10 @@ async function startCastConnectionInternal(app, audioOverride, codecOverride) {
   app.activeHost = host;
   app.activePort = port;
   const wsUrl = `${isUsb ? 'ws' : 'wss'}://${formatEndpointAuthority(host, port)}/ws`;
-  await openCastWebSocket(app, wsUrl, host, port, isUsb, audioOverride);
+  await openCastWebSocket(app, wsUrl, host, port, isUsb, audioOverride, codecOverride);
 }
 
-export async function openCastWebSocket(app, wsUrl, host, port, isUsb, audioOverride = null) {
+export async function openCastWebSocket(app, wsUrl, host, port, isUsb, audioOverride = null, codecOverride = null) {
   teardownCastSocket(app);
   if (app.sessionRole === SESSION_ROLE_DESKTOP) app.companion?.onCastOwnerChanged?.();
   // Keep the same endpoint key in parent and child windows. On USB the
@@ -295,7 +295,7 @@ export async function openCastWebSocket(app, wsUrl, host, port, isUsb, audioOver
   const qrRequested = !isUsb && !savedToken && app.sessionRole === SESSION_ROLE_DESKTOP
     && Boolean($('reversePairingCheck')?.checked) && qrCanvas && qrCard;
 
-  ws.onopen = async () => {
+  const sendHello = async () => {
     let commitment = '';
     if (qrRequested) {
       try {
@@ -315,7 +315,6 @@ export async function openCastWebSocket(app, wsUrl, host, port, isUsb, audioOver
       $('approvalDesc').hidden = false;
     }
     if (app.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
-    app.connected = true;
     const chosenCodec = codecOverride || $('castCodecSelect')?.value || 'h264';
     let reqCodec = chosenCodec;
     if (chosenCodec === 'av1') {
@@ -359,8 +358,18 @@ export async function openCastWebSocket(app, wsUrl, host, port, isUsb, audioOver
       appActivity: app.standaloneAppCls,
       appUserId: app.standaloneAppUserId,
     });
-    app.sendOpalFrame(TYPE_HELLO, 0, helloPayload);
+    if (!app.sendOpalFrame(TYPE_HELLO, 0, helloPayload)) {
+      throw new Error('HELLO was not sent');
+    }
+    app.connected = true;
   };
+
+  ws.onopen = () => sendHello().catch((err) => {
+    if (app.ws !== ws) return;
+    const detail = String(err?.message || err || 'HELLO failed');
+    app.diagnostics?.log('E', 'Transport', `HELLO failed: ${detail}`);
+    disconnectCast(app, t('cast.errHelloFailed', { detail }));
+  });
 
   ws.onmessage = (ev) => {
     if (app.ws !== ws || !(ev.data instanceof ArrayBuffer)) return;
