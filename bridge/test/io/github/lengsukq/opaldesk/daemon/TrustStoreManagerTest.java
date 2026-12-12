@@ -22,6 +22,14 @@ public class TrustStoreManagerTest {
     public TemporaryFolder tmpDir = new TemporaryFolder();
 
     @Test
+    public void testFailedPersistenceNeverIssuesPermanentToken() throws Exception {
+        File blocker = tmpDir.newFile("not-a-directory");
+        TrustStoreManager mgr = new TrustStoreManager(new File(blocker, "trust.conf"));
+        assertEquals("", mgr.grantPermanentTrust("client-1", "Pad", "192.168.1.2"));
+        assertEquals(0, mgr.getTrustedCount());
+    }
+
+    @Test
     public void testGrantPermanentTrustPersistsHashedAndAuthenticatesAcrossReload() throws Exception {
         File storeFile = new File(tmpDir.newFolder(), "opaldesk_trusted_peers.conf");
         AtomicLong now = new AtomicLong(1_000_000L);

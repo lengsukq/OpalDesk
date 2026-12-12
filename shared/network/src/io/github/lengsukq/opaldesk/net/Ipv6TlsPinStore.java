@@ -15,6 +15,12 @@ public final class Ipv6TlsPinStore {
     private Ipv6TlsPinStore() {}
     private static Ipv6PairingLink staged;
     private static long expiresAt;
+    private static final java.util.Map<String, Handover> handovers = new java.util.HashMap<>();
+    private static final class Handover {
+        final String token;
+        final long expiresAt;
+        Handover(String token, long expiresAt) { this.token = token; this.expiresAt = expiresAt; }
+    }
 
     public static synchronized void stageInvite(Ipv6PairingLink link) {
         staged = link;
@@ -92,28 +98,88 @@ public final class Ipv6TlsPinStore {
         return fingerprint == null ? "" : fingerprint.replace(":", "").trim().toLowerCase(Locale.ROOT);
     }
 
+    /** A single permanent credential per verified certificate, independent of route. */
+    public static synchronized String permanentToken(Context context, String fingerprint) {
+        String fp = normalize(fingerprint);
+        SharedPreferences store = prefs(context);
+        if (store == null || !fp.matches("[0-9a-f]{64}")) return "";
+        String key = "device-token:" + fp;
+        if (store.contains(key)) return store.getString(key, "");
+        String lan = store.getString("lan-token:" + fp, "");
+        String publicToken = store.getString("token:" + fp, "");
+        // Conflicting legacy credentials have no reliable ordering. Require approval.
+        String token = !lan.isEmpty() && !publicToken.isEmpty() && !lan.equals(publicToken)
+                ? "" : (lan.isEmpty() ? publicToken : lan);
+        if (!lan.isEmpty() || !publicToken.isEmpty()) {
+            store.edit().putString(key, token).remove("lan-token:" + fp).remove("token:" + fp).apply();
+        }
+        return token;
+    }
+
+    public static synchronized void migrateBoundCredential(Context context, String fingerprint, String token) {
+        String fp = normalize(fingerprint);
+        SharedPreferences store = prefs(context);
+        if (store == null || !fp.matches("[0-9a-f]{64}") || token == null || token.isEmpty()) return;
+        permanentToken(context, fp);
+        String key = "device-token:" + fp;
+        if (!store.contains(key)) store.edit().putString(key, token).apply();
+    }
+
+    /** Accepts only a credential looked up by the actual full TLS fingerprint. */
+    public static String selectLanToken(String actual, String known) {
+        if (actual == null || !actual.matches("[0-9a-f]{64}")) return "";
+        return known == null ? "" : known;
+    }
+
+    private static synchronized String consumeHandover(String actual, String token) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        pruneHandovers(now);
+        Handover pending = handovers.get(actual);
+        if (pending == null || token == null || !pending.token.equals(token)) return "";
+        handovers.remove(actual);
+        return token;
+    }
+
+    private static void pruneHandovers(long now) {
+        java.util.Iterator<java.util.Map.Entry<String, Handover>> iterator = handovers.entrySet().iterator();
+        while (iterator.hasNext()) if (iterator.next().getValue().expiresAt <= now) iterator.remove();
+    }
+
     public static String validateBeforeAuth(Context context, String host, SSLSocket socket,
                                             String fingerprint, String token) throws SSLHandshakeException {
         SharedPreferences store = prefs(context);
         String actual = normalize(fingerprint);
         Ipv6PairingLink invite = inviteFor(host, socket.getPort());
-        String pinned = store == null ? "" : store.getString(hostKey(host), store.getString(host.trim(), ""));
-        if (requiresGlobalIpv6(context, host, socket.getPort()) && !isGlobal(socket.getInetAddress())) {
+        boolean enrolledDomain = requiresGlobalIpv6(context, host, socket.getPort());
+        String pinned = store == null || !enrolledDomain ? "" : store.getString(hostKey(host), store.getString(host.trim(), ""));
+        if (enrolledDomain && !isGlobal(socket.getInetAddress())) {
             throw new SSLHandshakeException("DDNS pairing requires a public IPv6 address");
         }
-        if (invite == null && pinned.isEmpty() && !isGlobal(socket.getInetAddress())) return token;
+        if (invite == null && pinned.isEmpty() && !isGlobal(socket.getInetAddress())) {
+            if (store == null || !actual.matches("[0-9a-f]{64}")) return "";
+            // Reuse an approved identity even when its LAN address changes.
+            String known = permanentToken(context, actual);
+            String handover = consumeHandover(actual, token);
+            return handover.isEmpty() ? selectLanToken(actual, known) : handover;
+        }
         if (store == null || !actual.matches("[0-9a-f]{64}")) {
             throw new SSLHandshakeException("Public IPv6 requires certificate verification");
         }
         String expected = invite == null ? pinned : invite.fingerprint;
         if (expected.isEmpty()) {
+            String handover = consumeHandover(actual, token);
+            if (!handover.isEmpty()) return handover;
+            String knownPublic = permanentToken(context, actual);
+            if (!knownPublic.isEmpty()) return knownPublic;
             if (!onLink(socket)) throw new SSLHandshakeException("Scan the host IPv6 pairing QR code first");
             // Never send old credentials to a first-use, unverified endpoint. Host must approve again.
             return "";
         }
         if (!expected.equals(actual)) throw new SSLHandshakeException("IPv6 certificate mismatch. Scan the host QR code again.");
-        String known = store.getString("token:" + actual, "");
-        return !known.isEmpty() ? known : pinned.equals(actual) ? token : "";
+        String known = permanentToken(context, actual);
+        String handover = consumeHandover(actual, token);
+        if (!handover.isEmpty()) return handover;
+        return selectLanToken(actual, known);
     }
 
     public static synchronized void rememberAfterApproval(Context context, String host, SSLSocket socket,
@@ -121,25 +187,39 @@ public final class Ipv6TlsPinStore {
         Ipv6PairingLink invite = inviteFor(host, socket.getPort());
         SharedPreferences store = prefs(context);
         String actual = normalize(fingerprint);
-        if (store != null && permanent && actual.matches("[0-9a-f]{64}")
-                && (invite != null && invite.fingerprint.equals(actual)
-                    || isGlobal(socket.getInetAddress()) && onLink(socket)
-                    || actual.equals(store.getString(hostKey(host), store.getString(host.trim(), ""))))) {
-            SharedPreferences.Editor editor = store.edit().putString(hostKey(host), actual);
+        if (!permanent && actual.matches("[0-9a-f]{64}") && token != null && !token.isEmpty()) {
+            long now = android.os.SystemClock.elapsedRealtime();
+            pruneHandovers(now);
+            handovers.put(actual, new Handover(token, now + 90_000L));
+        }
+        if (store != null && permanent && actual.matches("[0-9a-f]{64}")) {
+            SharedPreferences.Editor editor = store.edit();
+            if (invite != null && invite.isDomain() || requiresGlobalIpv6(context, host, socket.getPort()))
+                editor.putString(hostKey(host), actual);
+            else editor.putString("lan-" + hostKey(host), actual);
             if (invite != null && invite.isDomain()) editor.putBoolean(domainKey(host), true);
-            if (token != null && !token.isEmpty()) editor.putString("token:" + actual, token);
+            if (token != null && !token.isEmpty()) editor.putString("device-token:" + actual, token)
+                    .remove("lan-token:" + actual).remove("token:" + actual);
             editor.apply();
         }
         if (invite != null) staged = null;
     }
 
-    public static void forget(Context context, String host) {
+    public static synchronized void forgetFingerprint(Context context, String fingerprint) {
         SharedPreferences store = prefs(context);
-        if (store != null) {
-            String fp = store.getString(hostKey(host), store.getString(host.trim(), ""));
-            SharedPreferences.Editor editor = store.edit().remove(host.trim()).remove(hostKey(host)).remove(domainKey(host));
-            if (!fp.isEmpty()) editor.remove("token:" + fp);
+        String fp = normalize(fingerprint);
+        if (store != null && fp.matches("[0-9a-f]{64}")) {
+            SharedPreferences.Editor editor = store.edit().putString("device-token:" + fp, "")
+                    .remove("token:" + fp).remove("lan-token:" + fp);
+            for (java.util.Map.Entry<String, ?> item : store.getAll().entrySet()) {
+                String key = item.getKey();
+                if ((key.startsWith("host:") || key.startsWith("lan-host:")) && fp.equals(item.getValue())) {
+                    editor.remove(key);
+                    if (key.startsWith("host:")) editor.remove(domainKey(key.substring(5)));
+                }
+            }
             editor.apply();
+            handovers.remove(fp);
         }
     }
 
@@ -147,5 +227,21 @@ public final class Ipv6TlsPinStore {
         SharedPreferences store = prefs(context);
         if (store != null) store.edit().clear().apply();
         staged = null;
+        handovers.clear();
+    }
+
+    public static synchronized int permanentCredentialCount(Context context) {
+        SharedPreferences store = prefs(context);
+        if (store == null) return 0;
+        java.util.Set<String> fingerprints = new java.util.HashSet<>();
+        for (String key : store.getAll().keySet()) {
+            String prefix = key.startsWith("device-token:") ? "device-token:"
+                    : key.startsWith("lan-token:") ? "lan-token:" : key.startsWith("token:") ? "token:" : "";
+            if (!prefix.isEmpty()) {
+                String fp = key.substring(prefix.length());
+                if (!permanentToken(context, fp).isEmpty()) fingerprints.add(fp);
+            }
+        }
+        return fingerprints.size();
     }
 }

@@ -243,27 +243,19 @@ internal object CastAndCompanionPrefs {
         _autoBlackoutOnCastFlow.value = enabled
     }
 
+    @Synchronized
     fun getOrCreatePeerClientId(ctx: Context?): String {
         val p = AppPrefs.sharedPrefs(ctx) ?: return "opal-android"
+        if (!p.getBoolean("certificate_trust_v2", false)) {
+            val editor = p.edit()
+            p.all.keys.filter { it.startsWith("peer_tok_") }.forEach { editor.remove(it) }
+            editor.putBoolean("certificate_trust_v2", true).apply()
+        }
         val existing = p.getString("peer_client_id", null)
         if (!existing.isNullOrBlank()) return existing
         val created = "android-${UUID.randomUUID().toString().take(12)}"
         p.edit().putString("peer_client_id", created).apply()
         return created
-    }
-
-    fun getPeerAuthToken(ctx: Context?, host: String): String =
-        AppPrefs.sharedPrefs(ctx)?.getString("peer_tok_${host.trim()}", "").orEmpty()
-
-    fun savePeerAuthToken(ctx: Context?, host: String, token: String) {
-        if (host.isBlank() || token.isBlank()) return
-        AppPrefs.sharedPrefs(ctx)?.edit()?.putString("peer_tok_${host.trim()}", token)?.apply()
-    }
-
-    fun clearPeerAuthToken(ctx: Context?, host: String) {
-        if (host.isBlank()) return
-        AppPrefs.sharedPrefs(ctx)?.edit()?.remove("peer_tok_${host.trim()}")?.apply()
-        io.github.lengsukq.opaldesk.net.Ipv6TlsPinStore.forget(ctx, host)
     }
 
     fun isSortAppsByUsageEnabled(ctx: Context?): Boolean {

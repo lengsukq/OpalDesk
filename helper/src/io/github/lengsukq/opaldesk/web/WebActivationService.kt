@@ -427,7 +427,7 @@ class WebActivationService : Service(), MiniWebSocketServer.Listener {
             val remote = BridgeClient.remoteStatusFlow.value
             val lanIp = remote.lanIp.ifEmpty { AdbProcessRunner.getLocalIpv4() }
             val castPort = if (remote.wifiPort > 0) remote.wifiPort else WebActivationPolicy.DEFAULT_CAST_PORT
-            OpalPeerDiscovery.syncAdvertise(applicationContext, remote.wifiEnabled, castPort, remote.shortCertFingerprint)
+            OpalPeerDiscovery.syncAdvertise(applicationContext, remote.wifiEnabled, castPort, remote.certFingerprint)
             broadcastJson(
                 JSONObject().apply {
                     put("type", "ready_for_cast")

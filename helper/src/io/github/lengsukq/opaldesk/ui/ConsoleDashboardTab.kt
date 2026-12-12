@@ -142,7 +142,7 @@ fun ConsoleDashboardTab(
         BridgeClient.setWifiStreamEnabledAsync(enable, DEFAULT_OPAL_CAST_PORT, BridgeProtocol.TlsBindScope.ALL) {
             wifiBusy = false
             val latest = BridgeClient.remoteStatusFlow.value
-            OpalPeerDiscovery.syncAdvertise(ctx, latest.isLanShareActive, latest.wifiPort, latest.shortCertFingerprint)
+            OpalPeerDiscovery.syncAdvertise(ctx, latest.isLanShareActive, latest.wifiPort, latest.certFingerprint)
             if (latest.wifiEnabled) castModeTab = 1
         }
     }

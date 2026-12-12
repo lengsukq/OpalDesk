@@ -278,15 +278,6 @@ object AppPrefs {
     fun getOrCreatePeerClientId(ctx: Context?): String =
         CastAndCompanionPrefs.getOrCreatePeerClientId(ctx)
 
-    fun getPeerAuthToken(ctx: Context?, host: String): String =
-        CastAndCompanionPrefs.getPeerAuthToken(ctx, host)
-
-    fun savePeerAuthToken(ctx: Context?, host: String, token: String) =
-        CastAndCompanionPrefs.savePeerAuthToken(ctx, host, token)
-
-    fun clearPeerAuthToken(ctx: Context?, host: String) =
-        CastAndCompanionPrefs.clearPeerAuthToken(ctx, host)
-
     fun isSortAppsByUsageEnabled(ctx: Context?): Boolean =
         CastAndCompanionPrefs.isSortAppsByUsageEnabled(ctx)
 

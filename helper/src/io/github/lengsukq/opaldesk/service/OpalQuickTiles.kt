@@ -282,7 +282,7 @@ class WifiShareTileService : BaseOpalTileService() {
                     applicationContext,
                     latest.wifiEnabled,
                     latest.wifiPort,
-                    latest.shortCertFingerprint,
+                    latest.certFingerprint,
                 )
                 renderFromFlows()
                 requestAllTilesUpdate(applicationContext)

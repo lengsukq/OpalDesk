@@ -239,6 +239,10 @@ final class RemoteAuthHandshakeHandler {
             }
             if (decision == PairingApprovalCoordinator.DECISION_APPROVE_PERMANENT) {
                 String permanentToken = trustStore.grantPermanentTrust(clientId, clientName, rateKey);
+                if (permanentToken.isEmpty()) {
+                    sendAuthFailureAndClose(frameTransport, sock, "无法保存永久授权，请重试");
+                    return;
+                }
                 completeHandshakeAndRun(
                         networkSinkType, false, true, clientId, clientName,
                         permanentToken, "已永久允许此设备连接", true,

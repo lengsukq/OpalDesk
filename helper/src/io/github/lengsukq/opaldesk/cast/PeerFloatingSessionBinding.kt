@@ -71,8 +71,7 @@ internal fun createAndStartFloatingPeerClient(
     } else {
         computeFloatingStreamSpec(ctx, expandedW, expandedH)
     }
-    val savedTok = AppPrefs.getPeerAuthToken(ctx, host)
-    val tokenToUse = savedTok.ifBlank { handoverToken }
+    val tokenToUse = handoverToken
 
     val boundNet = if (AppPrefs.isUsbTetherCastEnabled(ctx)) {
         UsbTetherPeerDetector.resolveBoundNetworkForHost(host)
@@ -121,9 +120,6 @@ internal fun createAndStartFloatingPeerClient(
                 permanent: Boolean,
                 certFingerprint: String,
             ) {
-                if (permanent && authToken.isNotBlank()) {
-                    AppPrefs.savePeerAuthToken(ctx, host, authToken)
-                }
                 OpalPeerCastMutex.updateReceivingPeerName(peerName)
                 mainHandler.post { callbacks.onAuthenticated(peerName, authToken, permanent) }
             }

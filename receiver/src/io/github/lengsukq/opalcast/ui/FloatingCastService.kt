@@ -304,7 +304,7 @@ class FloatingCastService : Service() {
         } else {
             FloatingCastGestureHandler.computeStreamSpecForView(expandedW, expandedH, dm.density)
         }
-        val tokenToUse = ReceiverPrefs.getPeerAuthToken(this, host).ifBlank { handoverToken }
+        val tokenToUse = handoverToken
         handoverToken = ""
 
         val boundNet = if (ReceiverPrefs.isUsbTetherEnabled(this)) {
@@ -350,9 +350,6 @@ class FloatingCastService : Service() {
                     permanent: Boolean,
                     certFingerprint: String,
                 ) {
-                    if (permanent && authToken.isNotBlank()) {
-                        ReceiverPrefs.savePeerAuthToken(this@FloatingCastService, host, authToken)
-                    }
                     mainHandler.post {
                         peerLabel = peerName.ifBlank { peerLabel }
                         if (isMirrorMode) {

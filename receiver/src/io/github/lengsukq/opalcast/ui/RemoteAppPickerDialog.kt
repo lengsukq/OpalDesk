@@ -178,7 +178,7 @@ internal class RemoteAppPickerDialog(
         val c = OpalCastClient(
             host = host,
             port = port,
-            savedAuthToken = ReceiverPrefs.getPeerAuthToken(activity, host),
+            savedAuthToken = "",
             pinContext = activity.applicationContext,
             clientId = ReceiverPrefs.getOrCreateClientId(activity),
             reqWidth = 720,
@@ -196,9 +196,7 @@ internal class RemoteAppPickerDialog(
                 }
 
                 override fun onAuthenticated(peerName: String, authToken: String, permanent: Boolean, certFingerprint: String) {
-                    if (permanent && authToken.isNotBlank()) {
-                        ReceiverPrefs.savePeerAuthToken(activity, host, authToken)
-                    } else if (authToken.isNotBlank()) {
+                    if (!permanent && authToken.isNotBlank()) {
                         handoverToken = authToken
                     }
                     mainHandler.post { statusTextView?.text = activity.getString(R.string.picker_connected_loading_fmt, peerName) }

@@ -106,7 +106,7 @@ internal fun InterconnectShareTab(
             BridgeClient.setWifiStreamEnabledAsync(enable, DEFAULT_OPAL_CAST_PORT, BridgeProtocol.TlsBindScope.ALL) {
                 onSetWifiBusy(false)
                 val latest = BridgeClient.remoteStatusFlow.value
-                OpalPeerDiscovery.syncAdvertise(ctx, latest.isLanShareActive, latest.wifiPort, latest.shortCertFingerprint)
+                OpalPeerDiscovery.syncAdvertise(ctx, latest.isLanShareActive, latest.wifiPort, latest.certFingerprint)
             }
         },
     )
@@ -458,7 +458,7 @@ private fun UsbTetherSenderChannelCard(
                 BridgeClient.setWifiStreamEnabledAsync(enableUsbOnly, DEFAULT_OPAL_CAST_PORT, scope) {
                     onSetWifiBusy(false)
                     val latest = BridgeClient.remoteStatusFlow.value
-                    OpalPeerDiscovery.syncAdvertise(ctx, latest.isLanShareActive, latest.wifiPort, latest.shortCertFingerprint)
+                    OpalPeerDiscovery.syncAdvertise(ctx, latest.isLanShareActive, latest.wifiPort, latest.certFingerprint)
                     if (enableUsbOnly && !latest.isUsbTetherOnlyMode) {
                         Toast.makeText(
                             ctx,

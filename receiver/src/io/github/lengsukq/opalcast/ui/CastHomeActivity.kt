@@ -803,6 +803,7 @@ class CastHomeActivity : Activity() {
         footerRow.addView(
             OpalCastTheme.buildPillButton(this, getString(R.string.home_clear_trusted), pal.chipBg, pal.inkSecondary, pal.border, bold = false) {
                 BackgroundDevicePool.disconnectAll()
+                FloatingCastService.stop(this)
                 val n = ReceiverPrefs.clearAllPeerAuthTokens(this)
                 val msg = if (n > 0) getString(R.string.home_clear_trusted_done_fmt, n) else getString(R.string.home_clear_trusted_empty)
                 Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()

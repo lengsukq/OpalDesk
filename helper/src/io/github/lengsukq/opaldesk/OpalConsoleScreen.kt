@@ -572,7 +572,7 @@ internal fun OpalConsoleScreen(
                                             ctx,
                                             latest.isLanShareActive,
                                             latest.wifiPort,
-                                            latest.shortCertFingerprint,
+                                            latest.certFingerprint,
                                         )
                                         Toast.makeText(
                                             ctx,

@@ -430,7 +430,7 @@ class CastViewerActivity : Activity() {
         val peerClient = OpalCastClient(
             host = targetHost,
             port = targetPort,
-            savedAuthToken = if (usbAdbFingerprint.isEmpty()) ReceiverPrefs.getPeerAuthToken(this, targetHost) else "",
+            savedAuthToken = "",
             usbAdbFingerprint = usbAdbFingerprint,
             usbAdbSecret = usbAdbSecret,
             pinContext = applicationContext,
@@ -455,13 +455,6 @@ class CastViewerActivity : Activity() {
                 }
 
                 override fun onAuthenticated(peerName: String, authToken: String, permanent: Boolean, certFingerprint: String) {
-                    if (usbAdbFingerprint.isNotEmpty()) {
-                        // Ephemeral USB loopback ports must never be saved as network peers.
-                    } else if (permanent && authToken.isNotBlank()) {
-                        ReceiverPrefs.savePeerAuthToken(this@CastViewerActivity, targetHost, authToken)
-                    } else if (!permanent) {
-                        ReceiverPrefs.clearPeerAuthToken(this@CastViewerActivity, targetHost)
-                    }
                     val resolvedName = peerName.ifBlank { targetLabel }
                     if (usbAdbFingerprint.isEmpty()) ReceiverPrefs.recordRecentPeer(this@CastViewerActivity, targetHost, targetPort, resolvedName)
                     runOnUiThread {

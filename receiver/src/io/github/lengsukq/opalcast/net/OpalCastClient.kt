@@ -824,6 +824,7 @@ class OpalCastClient(
                     val token = obj.optString("authToken", "")
                     val permanent = obj.optBoolean("permanent", token.isNotEmpty())
                     val fp = peerFp
+                    val approvedToken = if (permanent) token.ifBlank { effectiveAuthToken } else token
                     if (ssl != null && usbAdbFingerprint.isEmpty()) Ipv6TlsPinStore.rememberAfterApproval(pinContext, host, ssl, peerFp, token, permanent)
                     val udpPort = obj.optInt("udpMediaPort", 0)
                     val udpSid = obj.optInt("udpSessionId", 0)
@@ -843,7 +844,7 @@ class OpalCastClient(
                             rx.start()
                         }
                     }
-                    listener.onAuthenticated(peerName, token, permanent, fp)
+                    listener.onAuthenticated(peerName, approvedToken, permanent, fp)
                 } else {
                     val err = obj.optString("message", defaultRejectedMessage)
                     listener.onAuthenticationRejected(err)

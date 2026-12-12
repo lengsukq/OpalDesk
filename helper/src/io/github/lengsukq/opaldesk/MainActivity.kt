@@ -88,7 +88,7 @@ class MainActivity : ComponentActivity() {
         localNetworkPermGranted = granted || OpalPeerDiscovery.hasLocalNetworkPermission(this)
         if (localNetworkPermGranted) {
             val r = BridgeClient.remoteStatusFlow.value
-            OpalPeerDiscovery.syncAdvertise(this, r.isLanShareActive, r.wifiPort, r.shortCertFingerprint)
+            OpalPeerDiscovery.syncAdvertise(this, r.isLanShareActive, r.wifiPort, r.certFingerprint)
             OpalPeerDiscovery.startBrowsing(this, r.lanIp)
         }
     }
@@ -237,7 +237,7 @@ class MainActivity : ComponentActivity() {
             val hasLocalNet = OpalPeerDiscovery.hasLocalNetworkPermission(this)
             runOnUiThread { localNetworkPermGranted = hasLocalNet }
             if (hasLocalNet) {
-                OpalPeerDiscovery.syncAdvertise(this, r.isLanShareActive, r.wifiPort, r.shortCertFingerprint)
+                OpalPeerDiscovery.syncAdvertise(this, r.isLanShareActive, r.wifiPort, r.certFingerprint)
                 OpalPeerDiscovery.startBrowsing(this, r.lanIp)
             }
         }, "OpalConsoleRefresh").start()

@@ -257,14 +257,14 @@ internal object BackgroundDevicePool {
     fun toggle(context: Context, host: String, port: Int, name: String): Boolean {
         check(Looper.myLooper() == Looper.getMainLooper())
         val key = CastTargetGate.endpoint(host, port)
-        val credential = if (io.github.lengsukq.opaldesk.net.UsbAdbForwardRoutes.isRoute(host)) null else ReceiverPrefs.backgroundCredential(context, key)
+        val knownRoute = if (io.github.lengsukq.opaldesk.net.UsbAdbForwardRoutes.isRoute(host)) null else ReceiverPrefs.backgroundRouteFingerprint(context, key)
         val existing = entryFor(key)
         if (existing != null) {
             // A different previously verified path may be chosen to recover
             // an offline logical device. Never tear down an online transfer to
             // switch paths automatically.
             val reconnect = existing.key != key && existing.state != State.ONLINE &&
-                credential?.fingerprint == existing.fingerprint
+                knownRoute == existing.fingerprint
             retire(existing)
             if (!reconnect) { publish(); return true }
         }
@@ -279,9 +279,9 @@ internal object BackgroundDevicePool {
         // Re-check trust and ownership when the timer fires, not at disconnect.
         val candidates = verifiedRoutes.filter { (key, route) ->
             key != entry.key && entries[key] == null && route.fingerprint == entry.fingerprint &&
-                ReceiverPrefs.backgroundCredential(context, key)?.fingerprint == entry.fingerprint
+                ReceiverPrefs.backgroundRouteFingerprint(context, key) == entry.fingerprint
         }.toMutableMap()
-        if (ReceiverPrefs.backgroundCredential(context, entry.key)?.fingerprint == entry.fingerprint)
+        if (ReceiverPrefs.backgroundRouteFingerprint(context, entry.key) == entry.fingerprint)
             candidates[entry.key] = VerifiedRoute(entry.host, entry.port, entry.fingerprint)
         val key = entry.retryCycle.nextRoute(entry.key, candidates.keys) ?: return
         if (key == entry.key) {
@@ -311,15 +311,14 @@ internal object BackgroundDevicePool {
         entry.deviceStatus = null
         entry.incomingShares.clear()
         val usb = io.github.lengsukq.opaldesk.net.UsbAdbForwardRoutes.isRoute(entry.host)
-        val credential = if (usb) null else ReceiverPrefs.backgroundCredential(context, entry.key)
-        val token = credential?.token.orEmpty()
-        if (entry.fingerprint.isEmpty()) entry.fingerprint = credential?.fingerprint.orEmpty()
-        entry.trusted = credential != null
+        // A newly selected address is not an identity. Only a previously
+        // authenticated logical session carries an expected certificate.
+        entry.trusted = false
         val boundNetwork = if (!usb && ReceiverPrefs.isUsbTetherEnabled(context))
             UsbTetherDiscovery.resolveBoundNetworkForHost(entry.host) else null
         fun current() = entries[entry.key] === entry && entry.generation == generation
         val client = OpalCastClient(
-            host = entry.host, port = entry.port, savedAuthToken = token,
+            host = entry.host, port = entry.port, savedAuthToken = "",
             clientId = ReceiverPrefs.getOrCreateClientId(context),
             reqWidth = 720, reqHeight = 1280, reqDpi = 240, reqFps = 30,
             sessionRole = OpalCastClient.SESSION_ROLE_COMPANION, audioEnabled = false,
@@ -333,7 +332,7 @@ internal object BackgroundDevicePool {
                             (entry.fingerprint.isNotEmpty() && entry.fingerprint != certFingerprint)) {
                             entry.trusted = false
                             verifiedRoutes.remove(entry.key)
-                            if (!usb) ReceiverPrefs.clearBackgroundCredential(context, entry.key)
+                            if (!usb) ReceiverPrefs.clearBackgroundRoute(context, entry.key)
                             entry.state = State.FAILED
                             entry.client?.stop()
                             publish()
@@ -341,9 +340,8 @@ internal object BackgroundDevicePool {
                         }
                         entry.fingerprint = certFingerprint
                         entry.name = peerName.ifBlank { entry.name }
-                        entry.trusted = !usb && permanent && (authToken.isNotBlank() || token.isNotBlank())
-                        if (entry.trusted) ReceiverPrefs.saveBackgroundCredential(
-                            context, entry.key, certFingerprint, authToken.ifBlank { token })
+                        entry.trusted = !usb && permanent && authToken.isNotBlank()
+                        if (entry.trusted) ReceiverPrefs.rememberBackgroundRoute(context, entry.key, certFingerprint)
                         rememberRoute(entry)
                         val duplicate = entries.values.firstOrNull {
                             it !== entry && it.fingerprint == certFingerprint && it.state == State.ONLINE
@@ -438,7 +436,7 @@ internal object BackgroundDevicePool {
                         if (!current()) return@post
                         entry.trusted = false
                         verifiedRoutes.remove(entry.key)
-                        if (!usb) ReceiverPrefs.clearBackgroundCredential(context, entry.key)
+                        if (!usb) ReceiverPrefs.clearBackgroundRoute(context, entry.key)
                         entry.state = State.FAILED
                         publish()
                     }

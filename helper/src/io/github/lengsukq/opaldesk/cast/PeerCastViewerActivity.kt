@@ -436,7 +436,7 @@ class PeerCastViewerActivity : ComponentActivity() {
         val peerClient = OpalCastPeerClient(
             host = targetHost,
             port = targetPort,
-            savedAuthToken = if (usbAdbFingerprint.isEmpty()) AppPrefs.getPeerAuthToken(this, targetHost) else "",
+            savedAuthToken = "",
             usbAdbFingerprint = usbAdbFingerprint,
             usbAdbSecret = usbAdbSecret,
             pinContext = applicationContext,
@@ -463,13 +463,6 @@ class PeerCastViewerActivity : ComponentActivity() {
                     permanent: Boolean,
                     certFingerprint: String,
                 ) {
-                    if (usbAdbFingerprint.isNotEmpty()) {
-                        // USB reverse endpoints are not persistent network identities.
-                    } else if (permanent && authToken.isNotBlank()) {
-                        AppPrefs.savePeerAuthToken(this@PeerCastViewerActivity, targetHost, authToken)
-                    } else if (!permanent) {
-                        AppPrefs.clearPeerAuthToken(this@PeerCastViewerActivity, targetHost)
-                    }
                     OpalPeerCastMutex.updateReceivingPeerName(peerName)
                     runOnUiThread {
                         this@PeerCastViewerActivity.peerName = peerName.ifBlank { targetLabel }

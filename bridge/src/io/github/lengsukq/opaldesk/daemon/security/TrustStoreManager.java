@@ -179,7 +179,7 @@ public final class TrustStoreManager {
                     if (!existing.clientName.equals(clientName)) {
                         peers.put(clientId, new TrustedPeer(
                                 clientId, clientName, existing.tokenSha256, existing.createdAtMs));
-                        saveToDiskLocked();
+                        if (!saveToDiskLocked()) peers.put(clientId, existing);
                     }
                     return TokenVerifyResult.validPermanent();
                 }
@@ -213,8 +213,7 @@ public final class TrustStoreManager {
 
         synchronized (lock) {
             long now = clock.nowMs();
-            clearFailuresLocked(bucketKey);
-            ephemeralHandovers.remove(clientId);
+            LinkedHashMap<String, TrustedPeer> previous = new LinkedHashMap<>(peers);
             String newToken = generateRandomTokenHex(32);
             String tokenHash = CryptoHex.sha256Hex(newToken);
             if (!peers.containsKey(clientId) && peers.size() >= MAX_TRUSTED_CLIENTS) {
@@ -222,7 +221,13 @@ public final class TrustStoreManager {
                 peers.remove(oldestKey);
             }
             peers.put(clientId, new TrustedPeer(clientId, clientName, tokenHash, now));
-            saveToDiskLocked();
+            if (!saveToDiskLocked()) {
+                peers.clear();
+                peers.putAll(previous);
+                return "";
+            }
+            clearFailuresLocked(bucketKey);
+            ephemeralHandovers.remove(clientId);
             return newToken;
         }
     }
@@ -352,18 +357,25 @@ public final class TrustStoreManager {
         String trimmed = rawClientId.trim();
         synchronized (lock) {
             if ("*".equals(trimmed)) {
+                LinkedHashMap<String, TrustedPeer> previous = new LinkedHashMap<>(peers);
                 peers.clear();
+                if (!saveToDiskLocked()) {
+                    peers.putAll(previous);
+                    return false;
+                }
                 ephemeralHandovers.clear();
-                saveToDiskLocked();
                 return true;
             }
             String cid = sanitizeClientId(trimmed);
             if (cid.isEmpty()) return false;
-            ephemeralHandovers.remove(cid);
+            LinkedHashMap<String, TrustedPeer> previous = new LinkedHashMap<>(peers);
             boolean removed = (peers.remove(cid) != null);
-            if (removed) {
-                saveToDiskLocked();
+            if (removed && !saveToDiskLocked()) {
+                peers.clear();
+                peers.putAll(previous);
+                return false;
             }
+            ephemeralHandovers.remove(cid);
             return removed;
         }
     }
@@ -514,8 +526,8 @@ public final class TrustStoreManager {
         }
     }
 
-    private void saveToDiskLocked() {
-        if (storeFile == null) return;
+    private boolean saveToDiskLocked() {
+        if (storeFile == null) return true;
         StringBuilder sb = new StringBuilder();
         for (TrustedPeer p : peers.values()) {
             sb.append(p.clientId).append('\t')
@@ -525,9 +537,11 @@ public final class TrustStoreManager {
         }
         try {
             AtomicFiles.writeAtomicUtf8(storeFile, sb.toString(), AtomicFiles.MODE_OWNER_RW);
+            return true;
         } catch (IOException | RuntimeException e) {
             System.err.println("OPALDESK_TRUSTSTORE_SAVE_ERR path=" + storeFile.getAbsolutePath()
                     + ": " + e.getMessage());
+            return false;
         }
     }
 }

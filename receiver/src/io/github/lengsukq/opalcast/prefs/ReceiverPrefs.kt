@@ -82,7 +82,9 @@ object ReceiverPrefs {
         prefs(ctx).edit().putBoolean(KEY_USB_TETHER_BETA, enabled).apply()
     }
 
+    @Synchronized
     fun getOrCreateClientId(ctx: Context): String {
+        migrateTrust(ctx)
         val sp = prefs(ctx)
         val existing = sp.getString(KEY_CLIENT_ID, "").orEmpty()
         if (existing.isNotBlank()) return existing
@@ -91,53 +93,55 @@ object ReceiverPrefs {
         return created
     }
 
-    fun getPeerAuthToken(ctx: Context, host: String): String {
-        val clean = host.trim()
-        if (clean.isEmpty()) return ""
-        return prefs(ctx).getString(PREFIX_TOKEN + clean, "").orEmpty()
+    /** Import only previously certificate-bound credentials; discard host-only tokens. */
+    @Synchronized
+    private fun migrateTrust(ctx: Context) {
+        val sp = prefs(ctx)
+        if (sp.getBoolean("certificate_trust_v2", false)) return
+        val editor = sp.edit()
+        val boundTokens = mutableMapOf<String, MutableSet<String>>()
+        for (key in sp.all.keys) {
+            if (key.startsWith("background_token:")) {
+                val endpoint = key.removePrefix("background_token:")
+                val fp = sp.getString("background_pin:" + endpoint, "").orEmpty()
+                val token = sp.getString(key, "").orEmpty()
+                if (fp.matches(Regex("[0-9a-f]{64}")) && token.isNotBlank())
+                    boundTokens.getOrPut(fp) { mutableSetOf() }.add(token)
+                editor.remove(key)
+            } else if (key.startsWith(PREFIX_TOKEN)) editor.remove(key)
+        }
+        for ((fp, tokens) in boundTokens) if (tokens.size == 1) {
+            io.github.lengsukq.opaldesk.net.Ipv6TlsPinStore.migrateBoundCredential(ctx, fp, tokens.single())
+        }
+        editor.putBoolean("certificate_trust_v2", true).apply()
     }
 
-    fun savePeerAuthToken(ctx: Context, host: String, token: String) {
-        val clean = host.trim()
-        if (clean.isEmpty() || token.isBlank()) return
-        prefs(ctx).edit().putString(PREFIX_TOKEN + clean, token.trim()).apply()
-    }
-
-    fun clearPeerAuthToken(ctx: Context, host: String) {
-        val clean = host.trim()
-        if (clean.isEmpty()) return
-        prefs(ctx).edit().remove(PREFIX_TOKEN + clean).apply()
-        io.github.lengsukq.opaldesk.net.Ipv6TlsPinStore.forget(ctx, host)
-    }
-
-    /** Only use a management token when it is paired with a full certificate
-     * fingerprint for the same endpoint. Legacy host-only tokens remain
-     * available to the existing casting flow. */
-    data class BackgroundCredential(val fingerprint: String, val token: String)
-
-    fun backgroundCredential(ctx: Context, endpoint: String): BackgroundCredential? {
+    /** Endpoint index is only a route hint; the token belongs to the certificate. */
+    fun backgroundRouteFingerprint(ctx: Context, endpoint: String): String? {
+        migrateTrust(ctx)
         val sp = prefs(ctx)
         val fingerprint = sp.getString("background_pin:" + endpoint, "").orEmpty()
-        val token = sp.getString("background_token:" + endpoint, "").orEmpty()
+        val token = io.github.lengsukq.opaldesk.net.Ipv6TlsPinStore.permanentToken(ctx, fingerprint)
         return if (fingerprint.matches(Regex("[0-9a-f]{64}")) && token.isNotBlank())
-            BackgroundCredential(fingerprint, token) else null
+            fingerprint else null
     }
 
-    fun saveBackgroundCredential(ctx: Context, endpoint: String, fingerprint: String, token: String) {
-        if (!fingerprint.matches(Regex("[0-9a-f]{64}")) || token.isBlank()) return
-        prefs(ctx).edit().putString("background_pin:" + endpoint, fingerprint)
-            .putString("background_token:" + endpoint, token).apply()
+    fun rememberBackgroundRoute(ctx: Context, endpoint: String, fingerprint: String) {
+        if (!fingerprint.matches(Regex("[0-9a-f]{64}"))) return
+        prefs(ctx).edit().putString("background_pin:" + endpoint, fingerprint).apply()
     }
 
-    fun clearBackgroundCredential(ctx: Context, endpoint: String) {
+    fun clearBackgroundRoute(ctx: Context, endpoint: String) {
         prefs(ctx).edit().remove("background_pin:" + endpoint)
             .remove("background_token:" + endpoint).apply()
     }
 
+    @Synchronized
     fun clearAllPeerAuthTokens(ctx: Context): Int {
+        migrateTrust(ctx)
         val sp = prefs(ctx)
         val editor = sp.edit()
-        var count = 0
+        var count = io.github.lengsukq.opaldesk.net.Ipv6TlsPinStore.permanentCredentialCount(ctx)
         for (k in sp.all.keys) {
             if (k.startsWith(PREFIX_TOKEN) || k.startsWith("background_token:")) {
                 editor.remove(k)

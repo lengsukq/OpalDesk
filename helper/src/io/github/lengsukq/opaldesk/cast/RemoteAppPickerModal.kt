@@ -102,7 +102,7 @@ fun RemoteAppPickerModal(
             val client = OpalCastPeerClient(
                 host = host,
                 port = port,
-                savedAuthToken = AppPrefs.getPeerAuthToken(ctx, host),
+                savedAuthToken = "",
                 pinContext = ctx.applicationContext,
                 clientId = AppPrefs.getOrCreatePeerClientId(ctx),
                 reqWidth = 720,
@@ -125,9 +125,6 @@ fun RemoteAppPickerModal(
                         permanent: Boolean,
                         certFingerprint: String,
                     ) {
-                        if (permanent && authToken.isNotBlank()) {
-                            AppPrefs.savePeerAuthToken(ctx, host, authToken)
-                        }
                         mainHandler.post {
                             resolvedPeerName = peerName.ifBlank { peerLabel }
                             if (!permanent && authToken.isNotBlank()) {
