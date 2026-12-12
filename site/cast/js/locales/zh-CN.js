@@ -158,6 +158,7 @@ export default Object.freeze({
   'cast.errUsbHandshakeDesktop': 'USB 通道握手失败（127.0.0.1:{port}）：请确认手机已授权 USB 调试、OpalDesk 守护进程已激活，且手机端已更新至最新版。',
   'cast.errUsbHandshakeWeb': 'USB 本地转发握手失败（ws://127.0.0.1:{port}/ws）：请先在终端执行 adb forward tcp:{port} localabstract:opaldesk_stream，并确认手机端 OpalDesk 引擎已激活。',
   'cast.errWsHandshake': 'WebSocket 握手失败：请检查证书是否已放行或手机端无线共享是否开启',
+  'cast.errHelloFailed': '投屏会话初始化失败：{detail}',
   'cast.errUsbSessionFail': '未能建立 USB 投屏会话（127.0.0.1:{port}）：请检查 adb forward 与手机端守护进程是否运行',
   'cast.errSessionFail': '未能建立投屏会话',
   'cast.errDisconnected': '投屏连接已断开',
