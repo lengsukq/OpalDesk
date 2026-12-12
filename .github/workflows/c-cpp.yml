@@ -1,9 +1,8 @@
-name: Write Secrets To TXT
+name: Manual Build
 
+# 1. 改为手动触发
 on:
-  workflow_dispatch:
-  push:
-    branches: [ main ]
+  workflow_dispatch: 
 
 jobs:
   build:
@@ -22,28 +21,30 @@ jobs:
           set -euo pipefail
           umask 077
 
-          : "${OPALDESK_PLUGIN_SIGNING_KEY:?OPALDESK_PLUGIN_SIGNING_KEY 未配置}"
-          : "${SENTRY_AUTH_TOKEN:?SENTRY_AUTH_TOKEN 未配置}"
+          : "${OPALDESK_PLUGIN_SIGNING_KEY:?未配置}"
+          : "${SENTRY_AUTH_TOKEN:?未配置}"
 
+          # 重点：因为你的密钥是多行的，直接用 KEY=value 会破坏 txt 格式
+          # 所以我们将它们 Base64 编码后再存入 txt，保证它永远是单行
           {
-            printf 'OPALDESK_PLUGIN_SIGNING_KEY=%s\n' "$OPALDESK_PLUGIN_SIGNING_KEY"
-            printf 'SENTRY_AUTH_TOKEN=%s\n' "$SENTRY_AUTH_TOKEN"
+            printf 'OPALDESK_PLUGIN_SIGNING_KEY=%s\n' "$(printf '%s' "$OPALDESK_PLUGIN_SIGNING_KEY" | base64 -w0)"
+            printf 'SENTRY_AUTH_TOKEN=%s\n' "$(printf '%s' "$SENTRY_AUTH_TOKEN" | base64 -w0)"
           } > secrets.txt
 
-          chmod 600 secrets.txt
           echo "secrets.txt 已写入，大小: $(wc -c < secrets.txt) bytes"
 
       - name: 后续步骤读取 txt 文件
         run: |
-          set -a
-          . ./secrets.txt
-          set +a
+          set -euo pipefail
+          
+          # 读取 txt 中的 Base64 并解码回原本的多行内容
+          export OPALDESK_PLUGIN_SIGNING_KEY=$(grep '^OPALDESK_PLUGIN_SIGNING_KEY=' secrets.txt | cut -d'=' -f2- | base64 -d)
+          export SENTRY_AUTH_TOKEN=$(grep '^SENTRY_AUTH_TOKEN=' secrets.txt | cut -d'=' -f2- | base64 -d)
 
-          # 这里可以直接使用这两个变量
           echo "签名密钥长度: ${#OPALDESK_PLUGIN_SIGNING_KEY}"
           echo "Sentry Token 长度: ${#SENTRY_AUTH_TOKEN}"
 
-          # 实际构建/签名/上传命令放这里
+          # 在这里执行你的构建或签名命令
           # your-build-command
 
       - name: 清理 secrets.txt
