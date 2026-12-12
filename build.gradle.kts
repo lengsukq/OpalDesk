@@ -8,6 +8,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.4.20" apply false
 }
 
+// The Android sender and receiver must use the same wire HELLO version.
+extra["opalCastProtocolVersion"] = 2
+
 // Ephemeral plugin verification must never overwrite the normal release outputs
 // or use the production signing certificate, even on a developer's signed machine.
 val pluginVerification = providers.gradleProperty("opalPluginVerification").orNull == "true"

@@ -11,6 +11,7 @@ import android.util.Log
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.Surface
+import io.github.lengsukq.opalcast.BuildConfig
 import io.github.lengsukq.opalcast.compat.AndroidApiCompat
 import io.github.lengsukq.opalcast.media.CastCameraCapturer
 import io.github.lengsukq.opalcast.media.CastMicCapturer
@@ -652,7 +653,7 @@ class OpalCastClient(
             val localUdp = if (isMediaSession && !usbForward && usbAdbFingerprint.isEmpty()) OpalCastUdpReceiver.openLocalSocket(targetNetwork) else null
             pendingUdpSocket = localUdp
             val helloJson = JSONObject().apply {
-                put("protocolVersion", 1)
+                put("protocolVersion", BuildConfig.OPALCAST_PROTOCOL_VERSION)
                 put("clientName", Build.MODEL ?: "Android")
                 put("clientId", clientId)
                 put("preferredCodec", effectiveCodec)

@@ -119,6 +119,7 @@ android {
         versionCode = 10038
         versionName = "1.0.38"
         buildConfigField("String", "RECEIVER_CERT_SHA256", "\"$receiverCertSha256\"")
+        buildConfigField("int", "OPALCAST_PROTOCOL_VERSION", (rootProject.extra["opalCastProtocolVersion"] as Int).toString())
     }
 
     sourceSets {

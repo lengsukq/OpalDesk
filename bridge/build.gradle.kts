@@ -491,7 +491,7 @@ val generateBridgeBuildConfig = tasks.register<GenerateBridgeBuildConfigTask>("g
     description = "Generates BridgeBuildConfig.java with the resolved helper certificate SHA-256."
     expectedHelperCertSha256.set(rootProject.extra["opalDeskCertSha256"] as String)
     helperPackage.set("io.github.lengsukq.opaldesk")
-    opalCastProtocolVersion.set(2)
+    opalCastProtocolVersion.set(rootProject.extra["opalCastProtocolVersion"] as Int)
     signingSource.set(rootProject.extra["opalDeskSigningSource"] as String)
     pluginPublicKey.set(rootProject.extra["opalDeskPluginPublicKey"] as String)
     pluginMode.set(rootProject.extra["opalDeskPluginMode"] as String)
