@@ -132,6 +132,7 @@ internal class OpalCastWireCodec {
             if (payload.isEmpty()) return
             try {
                 val obj = JSONObject(String(payload, StandardCharsets.UTF_8))
+                if (obj.has("chargingState")) listener.onDeviceStatus(obj)
                 if (obj.has("blackout")) listener.onRemoteBlackoutChanged(obj.optBoolean("blackout", false))
                 if (obj.has("fullscreenWindowTitle")) {
                     listener.onRemoteFullscreenChanged(obj.optString("fullscreenWindowTitle", "").trim())

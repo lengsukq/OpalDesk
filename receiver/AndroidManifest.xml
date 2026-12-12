@@ -77,6 +77,20 @@
             android:label="@string/remote_files_title" />
         <activity android:name=".ui.DeviceNotificationsActivity"
             android:exported="false" android:label="@string/device_notifications" />
+        <activity android:name=".ui.ReceiveHostShareActivity" android:exported="false"
+            android:excludeFromRecents="true" android:label="@string/incoming_shares"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode" />
+        <activity android:name=".ui.ShareToDeviceActivity"
+            android:exported="true" android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode"
+            android:label="@string/share_to_device">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
         <activity android:name=".ui.RemoteTransfersActivity"
             android:exported="false" android:label="@string/remote_files_all_tasks" />
 

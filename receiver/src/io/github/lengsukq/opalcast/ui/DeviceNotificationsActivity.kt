@@ -22,6 +22,70 @@ class DeviceNotificationsActivity : Activity() {
     private val listener: () -> Unit = { render() }
     private val imageWorker = Executors.newSingleThreadExecutor()
     private var pendingImageRoute: Long? = null
+    private var statusDialog: AlertDialog? = null
+    private var statusRoute: Long? = null
+    private lateinit var incomingShareButton: TextView
+    private var autoClipboardRoute: Long? = null
+    private val clipboardOwner = Any()
+    private var lastLocalText: String? = null
+    private var lastLocalTimestamp = -1L
+    private var lastRemoteRevision = -1L
+    private var applyingRemote = false
+    private val localClipboard by lazy { getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager }
+    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { syncLocalClipboard() }
+    private fun canAutoSync() = hasWindowFocus() && !io.github.lengsukq.opalcast.net.CastTargetGate.shared.hasActiveMedia()
+    private fun currentLocalText(): String? = runCatching {
+        localClipboard.primaryClip?.takeIf { it.itemCount == 1 }?.getItemAt(0)?.text?.toString()
+    }.getOrNull()
+    private fun currentTimestamp(): Long = if (android.os.Build.VERSION.SDK_INT >= 26)
+        runCatching { localClipboard.primaryClipDescription?.timestamp ?: -1L }.getOrDefault(-1L) else -1L
+    private fun stopAutoClipboard(clearSelection: Boolean = true) {
+        BackgroundDevicePool.unsubscribeClipboard(clipboardOwner)
+        if (clearSelection) autoClipboardRoute = null
+    }
+    private fun startAutoClipboard() {
+        val route = autoClipboardRoute ?: return
+        if (!canAutoSync()) return
+        lastLocalText = currentLocalText(); lastLocalTimestamp = currentTimestamp()
+        lastRemoteRevision = BackgroundDevicePool.clipboardSource(route)?.revision ?: -1L
+        if (!BackgroundDevicePool.subscribeClipboard(route, clipboardOwner)) autoClipboardRoute = null
+    }
+    private fun syncLocalClipboard() {
+        val route = autoClipboardRoute ?: return
+        if (applyingRemote || !canAutoSync() || !BackgroundDevicePool.ownsClipboard(route, clipboardOwner)) return
+        val text = currentLocalText() ?: return
+        val timestamp = currentTimestamp()
+        if (text == lastLocalText && (timestamp < 0 || timestamp == lastLocalTimestamp)) return
+        if (io.github.lengsukq.opalcast.net.SharedContentPolicy.validText(text) && BackgroundDevicePool.sendAutomaticClipboard(route, clipboardOwner, text)) {
+            lastLocalText = text; lastLocalTimestamp = timestamp
+        }
+    }
+    private fun syncRemoteClipboard() {
+        val route = autoClipboardRoute ?: return
+        if (!canAutoSync() || !BackgroundDevicePool.ownsClipboard(route, clipboardOwner)) {
+            if (BackgroundDevicePool.clipboardSource(route) == null || io.github.lengsukq.opalcast.net.CastTargetGate.shared.hasActiveMedia() || (canAutoSync() && !BackgroundDevicePool.hasClipboardSelection(route, clipboardOwner))) stopAutoClipboard()
+            return
+        }
+        val source = BackgroundDevicePool.clipboardSource(route) ?: run { stopAutoClipboard(); return }
+        if (source.revision == lastRemoteRevision) return
+        lastRemoteRevision = source.revision
+        val text = source.text ?: return
+        if (text == currentLocalText()) return
+        applyingRemote = true
+        try {
+            localClipboard.setPrimaryClip(ClipData.newPlainText(source.device, text))
+            lastLocalText = text; lastLocalTimestamp = currentTimestamp()
+        } catch (_: RuntimeException) { } finally { applyingRemote = false }
+    }
+    private fun chooseAutoClipboard() {
+        val sources = BackgroundDevicePool.clipboardSources()
+        AlertDialog.Builder(this).setTitle(R.string.device_clipboard_auto)
+            .setItems((listOf(getString(R.string.device_clipboard_auto_off)) + sources.map { it.device }).toTypedArray()) { _, i ->
+                stopAutoClipboard()
+                autoClipboardRoute = if (i == 0) null else sources[i - 1].route
+                startAutoClipboard()
+            }.show()
+    }
     private val stableIds = linkedMapOf<Pair<Long, String>, Long>()
     private var nextStableId = 0L
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -54,6 +118,19 @@ class DeviceNotificationsActivity : Activity() {
         headerCard.addView(OpalCastTheme.buildPillButton(this, getString(R.string.device_clipboard), pal.chipBg, pal.inkPrimary, pal.border) {
             chooseClipboardSource()
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        headerCard.addView(OpalCastTheme.buildPillButton(this, getString(R.string.device_clipboard_auto), pal.chipBg, pal.inkPrimary, pal.border) {
+            chooseAutoClipboard()
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        headerCard.addView(OpalCastTheme.buildPillButton(this, getString(R.string.device_media), pal.chipBg, pal.inkPrimary, pal.border) {
+            chooseMediaSource()
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        headerCard.addView(OpalCastTheme.buildPillButton(this, getString(R.string.device_status_title), pal.chipBg, pal.inkPrimary, pal.border) {
+            chooseDeviceStatus()
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        incomingShareButton = OpalCastTheme.buildPillButton(this, getString(R.string.incoming_shares), pal.chipBg, pal.inkPrimary, pal.border) {
+            chooseIncomingShare()
+        }
+        headerCard.addView(incomingShareButton, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         root.addView(headerCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
         list = ListView(this).apply {
             divider = null
@@ -102,11 +179,86 @@ class DeviceNotificationsActivity : Activity() {
         }
     }
     override fun onDestroy() {
+        statusDialog?.dismiss()
         imageWorker.shutdownNow()
         super.onDestroy()
     }
     companion object { private const val PICK_PNG = 7121 }
+    private fun chooseIncomingShare() {
+        val items = BackgroundDevicePool.incomingShares()
+        if (items.isEmpty()) { Toast.makeText(this, R.string.incoming_shares_empty, Toast.LENGTH_SHORT).show(); return }
+        AlertDialog.Builder(this).setTitle(R.string.incoming_shares)
+            .setItems(items.map { "${it.device} · ${it.invitation.url ?: it.invitation.name}" }.toTypedArray()) { _, index ->
+                val item = items[index]
+                startActivity(Intent(this, ReceiveHostShareActivity::class.java).apply {
+                    putExtra("epoch", BackgroundDevicePool.processEpoch); putExtra("route", item.route); putExtra("id", item.invitation.id)
+                })
+            }.show()
+    }
+    private fun statusMessage(route: Long): String {
+        val status = BackgroundDevicePool.deviceStatus(route)
+            ?: return getString(R.string.device_status_unavailable)
+        val unknown = getString(R.string.device_status_unknown)
+        val battery = if (status.battery >= 0) "${status.battery}%" else unknown
+        val charging = when (status.charging) {
+            1 -> getString(R.string.device_status_charging)
+            0 -> getString(R.string.device_status_not_charging)
+            else -> unknown
+        }
+        val network = when (status.network) {
+            "wifi" -> "Wi-Fi"
+            "ethernet" -> getString(R.string.device_status_ethernet)
+            "cellular" -> getString(R.string.device_status_cellular)
+            "vpn" -> "VPN"
+            else -> unknown
+        }
+        val storage = if (status.storageFree >= 0) {
+            android.text.format.Formatter.formatFileSize(this, status.storageFree) + " / " +
+                android.text.format.Formatter.formatFileSize(this, status.storageTotal)
+        } else unknown
+        return getString(R.string.device_status_summary, battery, charging, network, storage)
+    }
+
+    private fun chooseDeviceStatus() {
+        val sources = BackgroundDevicePool.shareTargets()
+        if (sources.isEmpty()) { Toast.makeText(this, R.string.remote_files_offline, Toast.LENGTH_SHORT).show(); return }
+        AlertDialog.Builder(this).setTitle(R.string.device_status_title)
+            .setItems(sources.map { "${it.file.name} · ${it.file.fingerprint.takeLast(8)}" }.toTypedArray()) { _, index ->
+                val source = sources[index]
+                statusRoute = source.route
+                statusDialog = AlertDialog.Builder(this).setTitle(source.file.name)
+                    .setMessage(statusMessage(source.route))
+                    .setPositiveButton(R.string.remote_files_refresh, null)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setOnDismissListener { statusRoute = null; statusDialog = null }.show()
+                statusDialog?.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+                    if (!BackgroundDevicePool.requestDeviceStatus(source.route))
+                        Toast.makeText(this, R.string.remote_files_offline, Toast.LENGTH_SHORT).show()
+                }
+                BackgroundDevicePool.requestDeviceStatus(source.route)
+            }.show()
+    }
+    private fun chooseMediaSource() {
+        val sources = BackgroundDevicePool.mediaSources()
+        if (sources.isEmpty()) {
+            Toast.makeText(this, R.string.device_media_empty, Toast.LENGTH_SHORT).show()
+            return
+        }
+        AlertDialog.Builder(this).setTitle(R.string.device_media)
+            .setItems(sources.map { "${it.device} · ${it.media.title.ifBlank { it.media.appLabel }}" }.toTypedArray()) { _, index ->
+                val source = sources[index]
+                val labels = arrayOf(getString(R.string.device_media_previous), getString(R.string.device_media_play),
+                    getString(R.string.device_media_pause), getString(R.string.device_media_next))
+                val ops = arrayOf("previous", "play", "pause", "next")
+                AlertDialog.Builder(this).setTitle(source.device)
+                    .setItems(labels) { _, action ->
+                        if (!BackgroundDevicePool.sendMediaAction(source.route, ops[action]))
+                            Toast.makeText(this, R.string.remote_files_offline, Toast.LENGTH_SHORT).show()
+                    }.show()
+            }.show()
+    }
     private fun chooseClipboardSource() {
+        stopAutoClipboard()
         val sources = BackgroundDevicePool.clipboardSources()
         if (sources.isEmpty()) {
             Toast.makeText(this, R.string.remote_files_offline, Toast.LENGTH_SHORT).show()
@@ -115,6 +267,7 @@ class DeviceNotificationsActivity : Activity() {
         AlertDialog.Builder(this).setTitle(R.string.device_clipboard)
             .setItems(sources.map { it.device }.toTypedArray()) { _, index ->
                 val route = sources[index].route
+                BackgroundDevicePool.requestClipboard(route)
                 AlertDialog.Builder(this).setTitle(sources[index].device)
                     .setItems(arrayOf(getString(R.string.device_clipboard_receive), getString(R.string.device_clipboard_send),
                         getString(R.string.device_clipboard_receive_image), getString(R.string.device_clipboard_send_image))) { _, operation ->
@@ -154,16 +307,26 @@ class DeviceNotificationsActivity : Activity() {
     }
     override fun onStart() {
         super.onStart()
+        localClipboard.addPrimaryClipChangedListener(clipListener)
         BackgroundDevicePool.addListener(listener)
         BackgroundDevicePool.beginNotifications()
         render()
     }
     override fun onStop() {
+        stopAutoClipboard()
+        localClipboard.removePrimaryClipChangedListener(clipListener)
         BackgroundDevicePool.removeListener(listener)
         BackgroundDevicePool.endNotifications()
         super.onStop()
     }
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) startAutoClipboard() else stopAutoClipboard(clearSelection = false)
+    }
     private fun render() {
+        syncRemoteClipboard()
+        incomingShareButton.text = "${getString(R.string.incoming_shares)} (${BackgroundDevicePool.incomingShares().size})"
+        statusRoute?.let { statusDialog?.setMessage(statusMessage(it)) }
         val latest = BackgroundDevicePool.notificationItems()
         fun identity(row: BackgroundDevicePool.Notification) = row.route to row.item.optString("key")
         if (items.size == latest.size && items.zip(latest).all { (a, b) ->

@@ -1,5 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="remote_files_paste">Paste files</string>
+    <string name="device_clipboard_auto">Auto-sync text (this screen only)</string>
+    <string name="device_clipboard_auto_off">Turn off automatic sync</string>
+    <string name="share_open_link">Open link</string>
+    <string name="incoming_shares">Incoming files</string>
+    <string name="incoming_shares_empty">No incoming file invitations</string>
+    <string name="incoming_share_confirm">Receive %1$s (%2$s)?</string>
+    <string name="incoming_share_accept">Receive</string>
+    <string name="incoming_share_reject">Decline</string>
+    <string name="incoming_share_saved">File saved</string>
+    <string name="device_status_title">Device status</string>
+    <string name="device_status_unavailable">Waiting for device status, or the connected device does not support this feature.</string>
+    <string name="device_status_unknown">Unknown</string>
+    <string name="device_status_charging">Charging</string>
+    <string name="device_status_not_charging">Not charging</string>
+    <string name="device_status_ethernet">Ethernet</string>
+    <string name="device_status_cellular">Cellular</string>
+    <string name="device_status_summary">Battery: %1$s\nCharging: %2$s\nNetwork: %3$s\nShared storage free / total: %4$s</string>
+    <string name="device_media">Remote media control</string>
+    <string name="device_media_empty">No active media on connected devices</string>
+    <string name="device_media_previous">Previous track</string>
+    <string name="device_media_play">Play</string>
+    <string name="device_media_pause">Pause</string>
+    <string name="device_media_next">Next track</string>
+    <string name="share_to_device">Send to OpalDesk</string>
+    <string name="share_clipboard_to_device">Send text to device clipboard</string>
+    <string name="share_confirm_files">Send %1$d file(s) to the selected device’s Downloads folder?</string>
+    <string name="share_invalid">Unsupported shared content</string>
+    <string name="share_sent">Sent to device</string>
+    <string name="share_partial">Sent %1$d of %2$d files. Transfer interrupted.</string>
     <string name="usb_adb_forward_title">USB ADB devices (Beta)</string>
     <string name="usb_adb_forward_hint">Connect an Android sender with USB debugging enabled using an OTG cable.</string>
     <string name="usb_adb_forward_empty">No USB ADB devices. Check cable, USB host role and USB debugging.</string>

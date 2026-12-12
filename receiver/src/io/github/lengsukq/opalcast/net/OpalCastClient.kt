@@ -96,11 +96,12 @@ class OpalCastClient(
             safeElapsedRealtimeNanos() / 1000L, payload))
     }
 
-    internal fun sendScopedClipboardText(text: String): Boolean {
+    internal fun sendScopedClipboardText(text: String, automatic: Boolean = false): Boolean {
         if (sessionRole != SESSION_ROLE_COMPANION || remoteFiles?.isOnline() != true ||
             closed.get() || stopping.get() || text.isEmpty() || text.toByteArray(Charsets.UTF_8).size > 256 * 1024) return false
-        return outQueue.offer(UplinkFrame(OpalCastWireCodec.TYPE_INPUT_TEXT, 0, safeElapsedRealtimeNanos() / 1000L,
-            OpalCastWireCodec.encodeTextEvent(text, textSeq.incrementAndGet(), false)))
+        val payload = OpalCastWireCodec.encodeTextEvent(text, textSeq.incrementAndGet(), false)
+        if (automatic) payload[0] = 2
+        return outQueue.offer(UplinkFrame(OpalCastWireCodec.TYPE_INPUT_TEXT, 0, safeElapsedRealtimeNanos() / 1000L, payload))
     }
 
     internal fun sendNotificationAction(action: JSONObject): Boolean {
@@ -110,9 +111,18 @@ class OpalCastClient(
             action.toString().toByteArray(Charsets.UTF_8)))
     }
 
+    internal fun sendMediaAction(op: String): Boolean {
+        if (sessionRole != SESSION_ROLE_COMPANION || remoteFiles?.isOnline() != true ||
+            closed.get() || stopping.get() || !RemoteMediaState.validAction(op)) return false
+        return outQueue.offer(UplinkFrame(0x32, 0, safeElapsedRealtimeNanos() / 1000L,
+            JSONObject().put("op", op).toString().toByteArray(Charsets.UTF_8)))
+    }
+
     interface Listener {
         fun onWaitingForApproval() {}
         fun onNotificationEvent(payload: ByteArray) {}
+        fun onMediaState(payload: ByteArray) {}
+        fun onDeviceStatus(payload: JSONObject) {}
         fun onClipboardText(text: String) {}
         fun onClipboardImage(png: ByteArray) {}
         fun onAuthenticationRejected(message: String) {}
@@ -844,6 +854,8 @@ class OpalCastClient(
             0x1B, 0x1C, 0x13 -> remoteFiles?.receive(frame.type, frame.payload)
             0x19 -> if (sessionRole == SESSION_ROLE_COMPANION && remoteFiles?.isOnline() == true &&
                 frame.payload.size <= 512 * 1024) listener.onNotificationEvent(frame.payload.copyOf())
+            0x1A -> if (sessionRole == SESSION_ROLE_COMPANION && remoteFiles?.isOnline() == true &&
+                frame.payload.size <= 2 * 1024 * 1024) listener.onMediaState(frame.payload)
             0x11 -> if (sessionRole == SESSION_ROLE_COMPANION && remoteFiles?.isOnline() == true) {
                 if (frame.flags and 1 != 0 && frame.payload.size in 32..(ClipboardPng.MAX_BYTES + 8)) {
                     val png = frame.payload.copyOfRange(8, frame.payload.size)

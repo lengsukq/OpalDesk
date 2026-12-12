@@ -71,6 +71,10 @@ internal class RemoteFileSession(private val send: (Int, ByteArray) -> Boolean) 
     fun connected() { online = true }
     fun isOnline() = online
 
+    private fun pullControl(op: String, transferId: Int, bytes: Int = 0): Boolean = online && send(0x33,
+        JSONObject().put("requestId", 0).put("op", op).put("path", "").put("transferId", transferId)
+            .put("newPath", bytes.toString()).toString().toByteArray(Charsets.UTF_8))
+
     private fun rpc(op: String, path: String, newPath: String? = null, transfer: Int? = null,
                     confirm: ((JSONObject) -> Unit)? = null): JSONObject {
         if (!online) throw IOException("Device disconnected")
@@ -120,6 +124,7 @@ internal class RemoteFileSession(private val send: (Int, ByteArray) -> Boolean) 
             }
             pull.done.awaitProgress(120, pull.lastProgress)
         } catch (error: Throwable) {
+            pullControl("pull_cancel", id)
             pull.fail(error)
             // A stalled connection or interrupted worker can resume from the
             // locally written prefix. Reject corrupt checkpoints/protocol errors.
@@ -128,31 +133,17 @@ internal class RemoteFileSession(private val send: (Int, ByteArray) -> Boolean) 
         } finally { pulls.remove(id, pull) }
     }
 
-    fun upload(path: String, open: () -> InputStream, token: String, allowLegacy: Boolean,
+    fun upload(path: String, open: () -> InputStream, token: String,
                progress: (Long, Long) -> Unit): String {
         val (total, digest) = hash(open())
         val id = ids.getAndIncrement()
-        var offset = 0L
-        var legacy = false
-        try {
-            val response = rpc("upload_prepare", path, "$token:$total:$digest", id)
-            if (response.optString("op") == "upload_complete" && response.optLong("totalSize") == total) return response.optString("path")
-            offset = response.optLong("totalSize", -1)
-            if (response.optString("op") != "upload_prepare" || offset !in 0..total) throw IOException("Invalid upload offset")
-        } catch (e: IOException) {
-            if (!allowLegacy || e.message?.contains("Unsupported file op: upload_prepare") != true) throw e
-            legacy = true
-        }
         val done = Wait<String>()
         uploads[id] = done
         try {
-            if (legacy) {
-                val name = path.toByteArray(Charsets.UTF_8)
-                require(name.size <= 65535)
-                val start = ByteBuffer.allocate(15 + name.size).putInt(id).put(1.toByte())
-                    .putShort(name.size.toShort()).put(name).putLong(total).array()
-                transmit(start)
-            }
+            val response = rpc("upload_prepare", path, "$token:$total:$digest", id)
+            if (response.optString("op") == "upload_complete" && response.optLong("totalSize") == total) return response.optString("path")
+            val offset = response.optLong("totalSize", -1)
+            if (response.optString("op") != "upload_prepare" || offset !in 0..total) throw IOException("Invalid upload offset")
             open().use { input ->
                 var skipped = 0L
                 val buffer = ByteArray(240 * 1024)
@@ -196,7 +187,8 @@ internal class RemoteFileSession(private val send: (Int, ByteArray) -> Boolean) 
             0x1C -> {
                 if (payload.size < 15) return
                 val b = ByteBuffer.wrap(payload)
-                val pull = pulls[b.int] ?: return
+                val transferId = b.int
+                val pull = pulls[transferId] ?: return
                 synchronized(pull) {
                     if (pull.closed) return
                     try {
@@ -213,15 +205,17 @@ internal class RemoteFileSession(private val send: (Int, ByteArray) -> Boolean) 
                         if (b.remaining() > 0) {
                             pull.out.write(payload, b.position(), b.remaining())
                             pull.bytes += b.remaining()
+                            if (!pullControl("pull_credit", transferId, b.remaining())) throw IOException("Device disconnected")
                             pull.lastProgress.set(System.nanoTime())
                             pull.progress(pull.bytes, total)
                         }
                         if (flags and 4 != 0) {
                             if (pull.bytes != total) throw IOException("Download size mismatch")
                             pull.out.fd.sync(); pull.out.close(); pull.closed = true
+                            if (!pullControl("pull_complete", transferId)) throw IOException("Download receipt unavailable")
                             pull.done.resolve(true)
                         }
-                    } catch (e: Throwable) { pull.fail(e) }
+                    } catch (e: Throwable) { pullControl("pull_cancel", transferId); pull.fail(e) }
                 }
             }
             0x13 -> {
