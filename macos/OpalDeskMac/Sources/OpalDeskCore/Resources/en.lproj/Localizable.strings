@@ -923,6 +923,16 @@
 "files.device.online_count" = "%d devices online";
 "hub.device.notifications" = "Device notifications";
 "hub.device.notification_hint" = "Actions are sent to the device that posted each notification.";
+"hub.device.share_receive" = "Receive file";
+"hub.device.share_incoming" = "Incoming device share";
+"hub.device.share_decline" = "Decline";
+"hub.device.share_open_link" = "Open link";
+"hub.device.share_open_on_host" = "Open clipboard link on host";
+"hub.device.clipboard_refresh" = "Refresh device clipboard";
+"hub.device.clipboard_auto_on" = "Auto-sync";
+"hub.device.clipboard_auto_off" = "Stop auto-sync";
+"hub.device.status_charging" = "Charging";
+"hub.device.paste_files" = "Paste local files into this device";
 "hub.device.notification_disabled" = "Notification sync is disabled.";
 "hub.device.notification_empty" = "No notifications";
 "hub.device.clipboard_receive" = "Copy remote text";

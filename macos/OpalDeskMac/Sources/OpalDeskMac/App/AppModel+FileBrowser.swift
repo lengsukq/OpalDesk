@@ -6,6 +6,25 @@ import os
 
 // MARK: - Bidirectional Remote File Browser, Storage Analyzer, Finder WebDAV Mount & Quick Look Cache
 
+/// Capability exists only on the authenticated companion generation that issued it.
+struct InvitationDownloadContext {
+    let offer: HostFileInvitation
+    let manager: CompanionConnectionManager
+    let snapshot: CompanionConnectionManager.ScopedNotificationSnapshot
+    var isLive: Bool {
+        manager.hostFileInvitations(generation: snapshot.generation, fingerprint: snapshot.fingerprint)
+            .contains { $0.id == offer.id }
+    }
+    func finish(accepted: Bool) {
+        _ = manager.finishHostFileInvitation(offer.id, accepted: accepted,
+            fingerprint: snapshot.fingerprint, generation: snapshot.generation)
+    }
+    func channel() -> DeviceFileChannel? {
+        manager.openDeviceFileChannel(fingerprint: snapshot.fingerprint,
+            invitation: offer, generation: snapshot.generation)
+    }
+}
+
 extension AppModel {
     private enum FileBrowserTuning {
         static let maxThumbnailCacheEntries: Int = 240
@@ -574,7 +593,6 @@ extension AppModel {
             let fileSize = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
             let token = retryItem?.resumeToken ?? (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
             let transferItemId = retryItem?.id ?? "upload-\(UUID().uuidString)"
-            let allowLegacy = retryItem == nil || retryItem?.resumeToken == nil
             do {
                 let transferId = try fileSender.sendFile(
                     at: url,
@@ -584,7 +602,7 @@ extension AppModel {
                     prepare: { id, size, hash in
                         guard channel.isConnected else { throw RemoteFileBrowserError.notConnected }
                         return try await channel.client.prepareUpload(path: remotePath, transferID: id,
-                            token: token, size: size, hash: hash, allowLegacy: allowLegacy)
+                            token: token, size: size, hash: hash)
                     },
                     sendFrame: { frame in
                         guard await channel.sendPaced(frame) else { throw RemoteFileBrowserError.notConnected }
@@ -594,6 +612,7 @@ extension AppModel {
                     }
                 )
                 deviceUploadChannels[transferId] = channel
+                if Self.isEphemeralFinderServiceFile(url) { ephemeralTempFilesByTransferId[transferId] = url }
                 fileBrowserUploadTransferMap[transferId] = (transferItemId, targetDir)
                 var item = RemoteFileTransferItem(
                     id: transferItemId,
@@ -662,7 +681,23 @@ extension AppModel {
         }
     }
 
-    private func startSingleDownload(remoteItem: RemoteFileItem, destinationURL: URL, channel: DeviceFileChannel, retryID: String? = nil, replacement: DownloadReplacement? = nil) {
+    func receiveHostInvitation(_ offer: HostFileInvitation, manager: CompanionConnectionManager,
+                               snapshot: CompanionConnectionManager.ScopedNotificationSnapshot, destination: URL) {
+        let context = InvitationDownloadContext(offer: offer, manager: manager, snapshot: snapshot)
+        guard context.isLive, let channel = context.channel(), channel.isConnected else {
+            showToast(RemoteFileBrowserError.notConnected.localizedDescription); return
+        }
+        let item = RemoteFileItem(name: offer.name, path: offer.path, isDirectory: false, sizeBytes: offer.size, modifiedAtMs: 0)
+        // A retry uses the same task and checkpoint, never a second independent download.
+        let existing = fileBrowserTransfers.first { $0.remotePath == offer.path && $0.deviceFingerprint == snapshot.fingerprint }
+        if let existing, fileBrowserDownloadTasks[existing.id] != nil { return }
+        if let existing, existing.localURL != destination { dismissFileBrowserTransfer(id: existing.id, rejectInvitation: false) }
+        startSingleDownload(remoteItem: item, destinationURL: destination, channel: channel,
+            retryID: existing?.localURL == destination ? existing?.id : nil,
+            replacement: DownloadReplacement(destination: destination), invitation: context)
+    }
+
+    private func startSingleDownload(remoteItem: RemoteFileItem, destinationURL: URL, channel: DeviceFileChannel, retryID: String? = nil, replacement: DownloadReplacement? = nil, invitation: InvitationDownloadContext? = nil) {
         let transferId = retryID ?? "down-\(UUID().uuidString)"
         guard fileBrowserDownloadTasks[transferId] == nil else { return }
         guard !fileBrowserTransfers.contains(where: {
@@ -686,6 +721,8 @@ extension AppModel {
         )
         initial.deviceFingerprint = channel.fingerprint
         initial.deviceName = channel.deviceName
+        initial.invitationAvailable = invitation != nil
+        if let invitation { fileBrowserDownloadInvitations[transferId] = invitation }
         upsertFileBrowserTransfer(initial)
 
         let task = Task { @MainActor [weak self] in
@@ -699,13 +736,14 @@ extension AppModel {
                 let lease = try await gate.acquire(device: channel.fingerprint)
                 defer { Task { await gate.release(device: channel.fingerprint, token: lease) } }
                 try Task.checkCancellation()
-                guard channel.isConnected else { throw RemoteFileBrowserError.notConnected }
+                guard channel.isConnected, invitation?.isLive != false else { throw RemoteFileBrowserError.notConnected }
                 self.updateFileBrowserTransfer(id: transferId) { $0.state = .inProgress }
                 let savedURL = try await channel.client.pullFile(
                     remotePath: remoteItem.path,
                     toLocalURL: destinationURL,
                     checkpointURL: checkpoint,
-                    expectedResumeSize: existing?.totalBytes,
+                    expectedResumeSize: existing?.totalBytes ?? invitation?.offer.size,
+                    requiredTotal: invitation?.offer.size,
                     replacement: replacement,
                     onProgress: { [weak self] progress in
                         Task { @MainActor [weak self] in
@@ -723,7 +761,10 @@ extension AppModel {
                 self.updateFileBrowserTransfer(id: transferId) { entry in
                     entry.transferredBytes = max(entry.totalBytes, entry.transferredBytes)
                     entry.state = .completed
+                    entry.invitationAvailable = false
                 }
+                invitation?.finish(accepted: true)
+                self.fileBrowserDownloadInvitations.removeValue(forKey: transferId)
                 self.showToast(
                     OpalL10n.format("app.files.downloaded_fmt", remoteItem.name),
                     durationSeconds: 5.0,
@@ -731,14 +772,24 @@ extension AppModel {
                     revealURL: savedURL
                 )
             } catch is CancellationError {
+                invitation?.finish(accepted: false)
+                self.fileBrowserDownloadInvitations.removeValue(forKey: transferId)
                 self.updateFileBrowserTransfer(id: transferId) { $0.state = .cancelled }
             } catch RemoteFileBrowserError.cancelled {
+                invitation?.finish(accepted: false)
+                self.fileBrowserDownloadInvitations.removeValue(forKey: transferId)
                 self.updateFileBrowserTransfer(id: transferId) { $0.state = .cancelled }
             } catch {
+                let live = invitation?.isLive == true && channel.isConnected
+                if invitation != nil && !live {
+                    self.fileBrowserDownloadInvitations.removeValue(forKey: transferId)
+                    try? FileManager.default.removeItem(at: checkpoint)
+                }
                 self.updateFileBrowserTransfer(id: transferId) {
                     let size = (try? checkpoint.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
                     $0.transferredBytes = Int64(size)
                     $0.state = .failed(error.localizedDescription)
+                    if invitation != nil { $0.invitationAvailable = live }
                 }
             }
         }
@@ -751,6 +802,17 @@ extension AppModel {
     }
 
     public func retryFileBrowserTransfer(id: String, scopedChannel: DeviceFileChannel? = nil) {
+        if let item = fileBrowserTransfers.first(where: { $0.id == id }), item.isInvitation {
+            guard fileBrowserDownloadTasks[id] == nil, item.canRetry,
+                  let context = fileBrowserDownloadInvitations[id], context.isLive,
+                  let channel = context.channel(), channel.isConnected, let url = item.localURL,
+                  !FileManager.default.fileExists(atPath: url.path) else {
+                showToast(OpalL10n.text("files.transfer.retry_same_device")); return
+            }
+            let remote = RemoteFileItem(name: item.fileName, path: item.remotePath, isDirectory: false, sizeBytes: item.totalBytes, modifiedAtMs: 0)
+            startSingleDownload(remoteItem: remote, destinationURL: url, channel: channel, retryID: id, invitation: context)
+            return
+        }
         guard fileBrowserDownloadTasks[id] == nil,
               let item = fileBrowserTransfers.first(where: { $0.id == id }),
               item.canRetry, let url = item.localURL,
@@ -858,7 +920,7 @@ extension AppModel {
     public func cancelFileBrowserTransfer(id: String) {
         if let downloadTask = fileBrowserDownloadTasks[id] {
             downloadTask.cancel()
-            updateFileBrowserTransfer(id: id) { $0.state = .cancelled }
+            updateFileBrowserTransfer(id: id) { $0.state = .cancelled; if $0.isInvitation { $0.invitationAvailable = false } }
             return
         }
         if let tid = fileBrowserUploadTransferMap.first(where: { $0.value.transferItemId == id })?.key {
@@ -868,9 +930,11 @@ extension AppModel {
         }
     }
 
-    public func dismissFileBrowserTransfer(id: String) {
+    public func dismissFileBrowserTransfer(id: String, rejectInvitation: Bool = true) {
         guard fileBrowserDownloadTasks[id] == nil,
               !fileBrowserUploadTransferMap.values.contains(where: { $0.transferItemId == id }) else { return }
+        let invitation = fileBrowserDownloadInvitations.removeValue(forKey: id)
+        if rejectInvitation { invitation?.finish(accepted: false) }
         if let item = fileBrowserTransfers.first(where: { $0.id == id }),
            item.direction == .download, let url = item.localURL {
             try? FileManager.default.removeItem(at: Self.downloadCheckpoint(destination: url, transferID: id))

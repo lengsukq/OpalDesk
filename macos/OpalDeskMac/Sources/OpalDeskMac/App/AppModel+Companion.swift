@@ -355,37 +355,71 @@ extension AppModel {
 
     func updateClipboardSyncLifecycle() {
         clipboardSync.isEnabled = preferences.clipboardSyncEnabled
-        let shouldRun = preferences.clipboardSyncEnabled && isAuthenticated
-
-        guard shouldRun else {
+        if isAuthenticated || isCastTransitionInProgress || !popoutManager.controllers.isEmpty || !preferences.clipboardSyncEnabled {
+            backgroundClipboardFingerprint = nil; backgroundClipboardGeneration = nil
+        }
+        var background: (CompanionConnectionManager, CompanionConnectionManager.ScopedNotificationSnapshot)?
+        if let fingerprint = backgroundClipboardFingerprint,
+           let manager = deviceConnections.existing(fingerprint), let snapshot = manager.scopedNotifications(),
+           snapshot.generation == backgroundClipboardGeneration {
+            background = (manager, snapshot)
+        } else { backgroundClipboardFingerprint = nil; backgroundClipboardGeneration = nil }
+        for id in deviceConnections.fingerprints {
+            deviceConnections.existing(id)?.clipboardSyncEnabled = preferences.clipboardSyncEnabled && id == backgroundClipboardFingerprint && !isAuthenticated
+        }
+        let owner = preferences.clipboardSyncEnabled ? (isAuthenticated ? "cast" : background.map { "\($0.1.fingerprint):\($0.1.generation)" }) : nil
+        guard let owner else {
             if isClipboardSyncRunning {
                 clipboardSync.stop()
                 isClipboardSyncRunning = false
             }
+            clipboardSyncOwnerKey = nil
             return
         }
-
-        guard !isClipboardSyncRunning else { return }
+        guard !isClipboardSyncRunning || clipboardSyncOwnerKey != owner else { return }
         isClipboardSyncRunning = true
+        clipboardSyncOwnerKey = owner
+        clipboardSync.resetRemoteSequence()
         clipboardSync.start(
             onLocalChange: { [weak self] seq, text in
                 guard let self else { return }
-                if self.isAuthenticated {
+                if self.isAuthenticated && owner == "cast" {
                     self.session.send(.inputText(InputTextPayload(mode: .setClipboardOnly, seq: seq, text: text)))
+                } else if let (manager, snapshot) = background, self.ownsBackgroundClipboard(snapshot.fingerprint, generation: snapshot.generation) {
+                    _ = manager.sendScopedClipboardText(text, fingerprint: snapshot.fingerprint, generation: snapshot.generation, automatic: true)
                 }
             },
             onLocalImageChange: { [weak self] seq, pngData in
                 guard let self else { return }
-                if self.isAuthenticated {
+                if self.isAuthenticated && owner == "cast" {
                     let payload = InputImagePayload(mode: .setClipboardImageOnly, seq: seq, pngData: pngData)
                     do {
                         self.session.send(try OpalCastFrame.inputImage(payload))
                     } catch {
                         OpalDeskLog.clipboard.error("Failed to encode clipboard image frame: \(error.localizedDescription, privacy: .public)")
                     }
+                } else if let (manager, snapshot) = background, self.ownsBackgroundClipboard(snapshot.fingerprint, generation: snapshot.generation) {
+                    _ = manager.sendScopedClipboardImage(pngData, fingerprint: snapshot.fingerprint, generation: snapshot.generation, automatic: true)
                 }
             }
         )
+    }
+
+    func ownsBackgroundClipboard(_ fingerprint: String, generation: UInt64) -> Bool {
+        preferences.clipboardSyncEnabled && !isAuthenticated && !isCastTransitionInProgress && popoutManager.controllers.isEmpty &&
+            backgroundClipboardFingerprint == fingerprint && backgroundClipboardGeneration == generation &&
+            deviceConnections.existing(fingerprint)?.scopedNotifications()?.generation == generation
+    }
+
+    func toggleBackgroundClipboard(_ fingerprint: String, generation: UInt64) {
+        if ownsBackgroundClipboard(fingerprint, generation: generation) {
+            backgroundClipboardFingerprint = nil; backgroundClipboardGeneration = nil
+        } else {
+            guard preferences.clipboardSyncEnabled, !isAuthenticated, !isCastTransitionInProgress, popoutManager.controllers.isEmpty,
+                  deviceConnections.existing(fingerprint)?.scopedNotifications()?.generation == generation else { return }
+            backgroundClipboardFingerprint = fingerprint; backgroundClipboardGeneration = generation
+        }
+        updateClipboardSyncLifecycle()
     }
 
     // MARK: - Notification, Media & Handoff User Actions
@@ -394,9 +428,10 @@ extension AppModel {
         companionManager.clipboardSyncEnabled = false
         companionManager.setScopedClipboardEnabled(preferences.clipboardSyncEnabled)
         for id in deviceConnections.fingerprints {
-            deviceConnections.existing(id)?.clipboardSyncEnabled = false
+            deviceConnections.existing(id)?.clipboardSyncEnabled = id == backgroundClipboardFingerprint && preferences.clipboardSyncEnabled && !isAuthenticated
             deviceConnections.existing(id)?.setScopedClipboardEnabled(preferences.clipboardSyncEnabled)
         }
+        updateClipboardSyncLifecycle()
     }
 
     public func copyNotificationOtp(_ item: RemoteNotificationItem) {

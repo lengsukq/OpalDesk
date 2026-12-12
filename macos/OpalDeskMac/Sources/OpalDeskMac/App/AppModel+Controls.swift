@@ -298,36 +298,7 @@ extension AppModel {
             showToast(msg)
             return
         }
-        for url in urls {
-            let overrideName: String?
-            if let remoteDirectory, !remoteDirectory.isEmpty {
-                overrideName = FileBrowserPresentation.joining(base: remoteDirectory, name: url.lastPathComponent)
-            } else {
-                overrideName = nil
-            }
-            do {
-                let transferId = try fileSender.sendFile(
-                    at: url,
-                    remoteFileNameOverride: overrideName,
-                    sendFrame: { frame in
-                        guard await channel.sendPaced(frame) else { throw RemoteFileBrowserError.notConnected }
-                    },
-                    onProgress: { [weak self] progress in
-                        Task { @MainActor [weak self] in self?.handleFileSenderProgress(progress) }
-                    }
-                )
-                deviceUploadChannels[transferId] = channel
-                if Self.isEphemeralFinderServiceFile(url) {
-                    ephemeralTempFilesByTransferId[transferId] = url
-                }
-            } catch {
-                if Self.isEphemeralFinderServiceFile(url) {
-                    try? FileManager.default.removeItem(at: url)
-                }
-                OpalDeskLog.file.error("Failed to start file transfer for \(url.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                bannerError = error.localizedDescription
-            }
-        }
+        uploadFilesToRemoteDirectory(urls, remoteDirectory: remoteDirectory ?? "/sdcard/Download/OpalDesk", scopedChannel: channel)
     }
 
     public func cancelFileTransfer(_ transferId: UInt32) {

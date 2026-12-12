@@ -64,6 +64,14 @@ struct DeviceFileWorkspaceView: View {
                 } label: { Image(systemName: "square.and.arrow.up") }
                     .buttonStyle(OpalLiquidButtonStyle(variant: .prominent, size: .small, isPill: true))
                     .disabled(!online)
+                Button {
+                    guard let channel else { return }
+                    let urls = (NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+                    model.uploadFilesToRemoteDirectory(urls, remoteDirectory: path, scopedChannel: channel)
+                } label: { Image(systemName: "doc.on.clipboard") }
+                    .help(OpalL10n.text("hub.device.paste_files"))
+                    .buttonStyle(OpalLiquidButtonStyle(variant: .secondary, size: .small, isPill: true))
+                    .disabled(!online)
             }
             .padding(OpalSpacing.md)
             .opalGlassSurface(.panel, cornerRadius: OpalRadius.card)
@@ -167,6 +175,13 @@ struct DeviceFileWorkspaceView: View {
         }
         .padding(18)
         .background(OpalAmbientBackdrop())
+        .dropDestination(for: URL.self) { urls, _ in
+            guard let channel, channel.isConnected else { return false }
+            let files = FileBrowserPresentation.filterUploadableLocalFiles(urls.filter(\.isFileURL))
+            guard !files.isEmpty else { return false }
+            model.uploadFilesToRemoteDirectory(files, remoteDirectory: path, scopedChannel: channel)
+            return true
+        }
         .onAppear { refresh() }
         .onChange(of: online) { _, _ in refresh() }
     }

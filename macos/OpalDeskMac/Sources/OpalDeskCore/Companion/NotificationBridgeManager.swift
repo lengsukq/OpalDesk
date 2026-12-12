@@ -430,6 +430,10 @@ public final class NotificationBridgeManager: Sendable {
         await notificationCenter.requestAuthorizationIfNeeded()
     }
 
+    public func postIncomingShareReminder(id: String, title: String, device: String) async {
+        await notificationCenter.post(.init(identifier: "opal-share-\(id)", title: title, body: String(device.prefix(100)), categoryIdentifier: ""))
+    }
+
     /// Clears cached notification state (e.g. when the companion session disconnects).
     public func clearLocalState(removeDelivered: Bool = true) {
         let (removedIds, onChanged): ([String], (@Sendable ([RemoteNotificationItem]) -> Void)?) = state.withLock { s in

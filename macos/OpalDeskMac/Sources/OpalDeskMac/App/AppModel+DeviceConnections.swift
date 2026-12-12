@@ -56,6 +56,43 @@ extension AppModel {
                 onNotificationEvent: { [weak self] _ in
                     Task { @MainActor [weak self] in self?.backgroundNotificationRevision &+= 1 }
                 },
+                onHostSharesChanged: { [weak self] in
+                    Task { @MainActor [weak self] in self?.backgroundNotificationRevision &+= 1 }
+                },
+                onHostShareReceived: { [weak self] offer in
+                    Task { @MainActor [weak self] in
+                        guard let self, let manager = self.deviceConnections.existing(id), let snapshot = manager.scopedNotifications(),
+                              manager.hostFileInvitations(generation: snapshot.generation, fingerprint: snapshot.fingerprint).contains(offer) else { return }
+                        let title = OpalL10n.text("hub.device.share_incoming")
+                        self.showToast(title, durationSeconds: 5)
+                        if self.preferences.notificationsSyncEnabled {
+                            await self.notificationBridge.postIncomingShareReminder(id: offer.id, title: title, device: manager.activeTarget?.deviceName ?? "OpalDesk")
+                        }
+                    }
+                },
+                onMediaStateChanged: { [weak self] _ in
+                    Task { @MainActor [weak self] in self?.backgroundNotificationRevision &+= 1 }
+                },
+                onClipboardTextReceived: { [weak self] generation, seq, text in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.ownsBackgroundClipboard(id, generation: generation) else { return }
+                        self.clipboardSync.applyRemoteClipboard(seq: seq, text: text)
+                    }
+                },
+                onClipboardImageReceived: { [weak self] generation, seq, png in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.ownsBackgroundClipboard(id, generation: generation) else { return }
+                        self.clipboardSync.applyRemoteClipboardImage(seq: seq, pngData: png)
+                    }
+                },
+                onClipboardSubscriptionChanged: { [weak self] generation, granted in
+                    Task { @MainActor [weak self] in
+                        guard let self, !granted, self.backgroundClipboardFingerprint == id,
+                              self.backgroundClipboardGeneration == generation else { return }
+                        self.backgroundClipboardFingerprint = nil; self.backgroundClipboardGeneration = nil
+                        self.updateClipboardSyncLifecycle()
+                    }
+                },
                 onFileTransferAck: { [weak self] ack in
                     Task { @MainActor [weak self] in
                         self?.handleInboundFileTransferAck(ack, fromCompanion: true, deviceFingerprint: id)
@@ -64,7 +101,7 @@ extension AppModel {
             ))
             return manager
         }
-        result.clipboardSyncEnabled = false
+        result.clipboardSyncEnabled = id == backgroundClipboardFingerprint && preferences.clipboardSyncEnabled && !isAuthenticated
         result.setScopedClipboardEnabled(preferences.clipboardSyncEnabled)
         return result
     }
@@ -254,6 +291,7 @@ extension AppModel {
 
     func refreshBackgroundDevices() {
         backgroundDevices = deviceConnections.snapshots()
+        if backgroundClipboardFingerprint != nil { updateClipboardSyncLifecycle() }
         retireDisconnectedFinderMounts()
         // Retire only jobs whose own transport lease is no longer valid.
         for id in deviceUploadChannels.keys.sorted() {

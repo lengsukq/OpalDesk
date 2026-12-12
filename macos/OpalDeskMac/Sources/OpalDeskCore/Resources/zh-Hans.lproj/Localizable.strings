@@ -923,6 +923,16 @@
 "files.device.online_count" = "%d 台设备在线";
 "hub.device.notifications" = "多设备通知";
 "hub.device.notification_hint" = "通知操作仅发送至发布通知的设备。";
+"hub.device.share_receive" = "接收文件";
+"hub.device.share_incoming" = "收到设备分享邀请";
+"hub.device.share_decline" = "拒绝";
+"hub.device.share_open_link" = "打开链接";
+"hub.device.share_open_on_host" = "在主机打开剪贴板链接";
+"hub.device.clipboard_refresh" = "刷新设备剪贴板";
+"hub.device.clipboard_auto_on" = "自动同步";
+"hub.device.clipboard_auto_off" = "关闭自动同步";
+"hub.device.status_charging" = "正在充电";
+"hub.device.paste_files" = "粘贴本地文件到此设备";
 "hub.device.notification_disabled" = "通知同步已关闭。";
 "hub.device.notification_empty" = "暂无通知";
 "hub.device.clipboard_receive" = "复制远程文本";

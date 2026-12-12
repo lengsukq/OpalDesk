@@ -3,7 +3,6 @@ import CryptoKit
 import os
 
 public enum FileUploadPreparation: Sendable {
-    case legacy
     case resume(offset: Int64)
     case completed(path: String)
 }
@@ -159,6 +158,19 @@ public final class FileSender: Sendable {
                 sendFrame: sendFrame,
                 onProgress: onProgress
             )
+            // Keep the per-device bulk permit until the remote fsync/hash/publish
+            // acknowledgement. Merely enqueueing END does not finish the upload.
+            if bulkGate != nil {
+                let deadline = ContinuousClock.now + .seconds(180)
+                while !Task.isCancelled && self.state.withLock({ $0.activeTransfers[transferId]?.status == .awaitingAck }) {
+                    if ContinuousClock.now >= deadline {
+                        await self.markFailed(transferId: transferId, reason: "Upload completion confirmation timed out",
+                                              sendFrame: sendFrame, onProgress: onProgress)
+                        break
+                    }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+            }
         }
 
         let shouldCancelImmediately: Bool = state.withLock { s in
@@ -267,7 +279,6 @@ public final class FileSender: Sendable {
                 try Task.checkCancellation()
                 let result = try await prepare(transferId, totalSize, hash)
                 switch result {
-                case .legacy: break
                 case .resume(let confirmed):
                     guard confirmed >= 0, confirmed <= totalSize else {
                         throw RemoteFileBrowserError.invalidResponse("Invalid upload offset")
@@ -367,7 +378,6 @@ public final class FileSender: Sendable {
         }
 
         let awaiting: FileTransferProgress? = state.withLock { s in
-            s.activeTasks.removeValue(forKey: transferId)
             guard var p = s.activeTransfers[transferId] else { return nil }
             p.sentBytes = totalSize
             p.status = .awaitingAck

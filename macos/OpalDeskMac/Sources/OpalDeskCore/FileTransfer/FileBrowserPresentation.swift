@@ -346,6 +346,7 @@ public struct RemoteFileTransferItem: Identifiable, Sendable, Equatable, Hashabl
     public var deviceFingerprint: String? = nil
     public var deviceName: String? = nil
     public var resumeToken: String? = nil
+    public var invitationAvailable = false
     public let fileName: String
     public let localURL: URL?
     public let remotePath: String
@@ -373,7 +374,9 @@ public struct RemoteFileTransferItem: Identifiable, Sendable, Equatable, Hashabl
         self.state = state
     }
 
+    public var isInvitation: Bool { remotePath.hasPrefix("/__opal_offer__/") }
     public var canRetry: Bool {
+        if isInvitation && !invitationAvailable { return false }
         switch state {
         case .failed, .cancelled: return deviceFingerprint != nil && localURL != nil
         default: return false

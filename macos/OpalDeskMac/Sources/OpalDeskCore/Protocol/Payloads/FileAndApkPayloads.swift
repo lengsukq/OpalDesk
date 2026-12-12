@@ -12,6 +12,9 @@ public enum FileOpKind: String, Codable, Sendable, CaseIterable, Equatable {
     case storageScan = "storage_scan"
     case pull = "pull"
     case pullResume = "pull_resume"
+    case pullCredit = "pull_credit"
+    case pullCancel = "pull_cancel"
+    case pullComplete = "pull_complete"
     case uploadPrepare = "upload_prepare"
     case thumbnail = "thumbnail"
 }

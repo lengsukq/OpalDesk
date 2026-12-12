@@ -67,6 +67,15 @@ public struct DownloadTaskStore: Sendable {
             }
             guard rec.id.hasPrefix("down-"), !FileManager.default.fileExists(atPath: rec.destination.path) else { return nil }
             let part = Self.checkpoint(destination: rec.destination, id: rec.id)
+            if rec.remotePath.hasPrefix("/__opal_offer__/") {
+                // The original connection capability is deliberately not persisted.
+                try? FileManager.default.removeItem(at: part)
+                var item = RemoteFileTransferItem(id: rec.id, direction: .download, fileName: rec.name,
+                    localURL: rec.destination, remotePath: rec.remotePath, totalBytes: rec.total,
+                    state: .failed("File invitation expired; request a new share"))
+                item.deviceFingerprint = rec.fingerprint; item.deviceName = rec.deviceName
+                return item
+            }
             let values = try? part.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
             let bytes = values?.isRegularFile == true && values?.isSymbolicLink != true
                 ? Int64(values?.fileSize ?? 0) : 0

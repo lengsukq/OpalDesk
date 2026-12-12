@@ -33,6 +33,7 @@ public enum RemoteFileBrowserError: Error, Sendable, Equatable, LocalizedError {
             return "操作已取消"
         }
     }
+
 }
 
 public struct RemoteFilePullProgress: Sendable, Equatable, Identifiable {
@@ -140,7 +141,9 @@ public final class RemoteFileBrowserClient: Sendable {
         let resumable: Bool
         let resumeOffset: Int64
         let resumeTotal: Int64?
+        let requiredTotal: Int64?
         let replacement: DownloadReplacement?
+        let sender: @Sendable (OpalCastFrame) -> Bool
         let onProgress: (@Sendable (RemoteFilePullProgress) -> Void)?
 
         // Protected by parent `state` lock
@@ -165,7 +168,9 @@ public final class RemoteFileBrowserClient: Sendable {
             resumable: Bool,
             resumeOffset: Int64,
             resumeTotal: Int64?,
+            requiredTotal: Int64?,
             replacement: DownloadReplacement?,
+            sender: @escaping @Sendable (OpalCastFrame) -> Bool,
             onProgress: (@Sendable (RemoteFilePullProgress) -> Void)?
         ) {
             self.transferId = transferId
@@ -176,7 +181,9 @@ public final class RemoteFileBrowserClient: Sendable {
             self.resumable = resumable
             self.resumeOffset = resumeOffset
             self.resumeTotal = resumeTotal
+            self.requiredTotal = requiredTotal
             self.replacement = replacement
+            self.sender = sender
             self.receivedBytes = resumeOffset
             self.hasCreatedPartFile = resumeOffset > 0
             self.onProgress = onProgress
@@ -247,8 +254,7 @@ public final class RemoteFileBrowserClient: Sendable {
     // MARK: - Remote File Operations (0x33 -> 0x1B)
 
     public func prepareUpload(path: String, transferID: UInt32, token: String, size: Int64,
-                              hash: String, allowLegacy: Bool) async throws -> FileUploadPreparation {
-        do {
+                              hash: String) async throws -> FileUploadPreparation {
             let response = try await performFileOp(timeout: max(defaultTimeoutSeconds, 120)) { requestID in
                 FileOpRequestPayload(requestId: requestID, op: .uploadPrepare, path: path,
                     newPath: "\(token):\(size):\(hash)", transferId: Int(transferID))
@@ -261,11 +267,6 @@ public final class RemoteFileBrowserClient: Sendable {
                 throw RemoteFileBrowserError.invalidResponse("Invalid upload preparation")
             }
             return .resume(offset: offset)
-        } catch let error as RemoteFileBrowserError {
-            if allowLegacy, case .remoteError(_, let message) = error,
-               message.contains("Unsupported file op: upload_prepare") { return .legacy }
-            throw error
-        }
     }
 
     public func listDirectory(path: String = "/sdcard") async throws -> [RemoteFileEntryPayload] {
@@ -328,6 +329,7 @@ public final class RemoteFileBrowserClient: Sendable {
         toLocalURL destinationURL: URL,
         checkpointURL: URL? = nil,
         expectedResumeSize: Int64? = nil,
+        requiredTotal: Int64? = nil,
         replacement: DownloadReplacement? = nil,
         onProgress: (@Sendable (RemoteFilePullProgress) -> Void)? = nil
     ) async throws -> URL {
@@ -396,7 +398,9 @@ public final class RemoteFileBrowserClient: Sendable {
             resumable: checkpointURL != nil,
             resumeOffset: offset,
             resumeTotal: offset > 0 ? expectedResumeSize : nil,
-            replacement: expectedResumeSize == nil && offset == 0 ? replacement : nil,
+            requiredTotal: requiredTotal,
+            replacement: requiredTotal != nil || (expectedResumeSize == nil && offset == 0) ? replacement : nil,
+            sender: sender,
             onProgress: onProgress
         )
 
@@ -543,6 +547,10 @@ public final class RemoteFileBrowserClient: Sendable {
                 if let pull {
                     let announcedSize = response.totalSize
                     pullIOQueue.async {
+                        if let required = pull.requiredTotal, required != announcedSize {
+                            self.failPull(transferId: pull.transferId, error: .invalidResponse("File invitation size changed"))
+                            return
+                        }
                         if pull.resumeOffset > 0 {
                             guard response.op == FileOpKind.pullResume.rawValue,
                                   announcedSize == pull.resumeTotal else {
@@ -743,6 +751,12 @@ public final class RemoteFileBrowserClient: Sendable {
         }
         guard stillActive else { return }
 
+        if let required = pull.requiredTotal, !chunk.chunkFlags.contains(.abort), chunk.totalSize != required {
+            Self.cleanupPullFileOnIOQueue(pull)
+            completePull(transferId: pull.transferId, result: .failure(RemoteFileBrowserError.invalidResponse("File invitation size changed")))
+            return
+        }
+
         if pull.resumeOffset > 0 && (!pull.resumeConfirmed || chunk.totalSize != pull.resumeTotal) && !chunk.chunkFlags.contains(.abort) {
             Self.cleanupPullFileOnIOQueue(pull)
             completePull(transferId: pull.transferId, result: .failure(RemoteFileBrowserError.invalidResponse("Resume confirmation missing or size changed")))
@@ -785,7 +799,7 @@ public final class RemoteFileBrowserClient: Sendable {
             if !chunk.data.isEmpty {
                 let projected = pull.receivedBytes + Int64(chunk.data.count)
                 if projected > Self.maxPullFileBytes
-                    || (pull.expectedTotalSize > 0 && projected > pull.expectedTotalSize)
+                    || (pull.expectedTotalSize >= 0 && projected > pull.expectedTotalSize)
                 {
                     Self.cleanupPullFileOnIOQueue(pull)
                     completePull(transferId: pull.transferId, result: .failure(RemoteFileBrowserError.invalidResponse(
@@ -797,6 +811,9 @@ public final class RemoteFileBrowserClient: Sendable {
                     try ensurePartFileOpenOnIOQueue(pull)
                     try pull.fileHandle?.write(contentsOf: chunk.data)
                     pull.receivedBytes = projected
+                    if !chunk.chunkFlags.contains(.end) {
+                        _ = sendPullControl(pull, op: .pullCredit, bytes: chunk.data.count)
+                    }
                 } catch {
                     Self.cleanupPullFileOnIOQueue(pull)
                     completePull(transferId: pull.transferId, result: .failure(RemoteFileBrowserError.localFileError(
@@ -829,7 +846,7 @@ public final class RemoteFileBrowserClient: Sendable {
                     pull.fileHandle = nil
                 }
 
-                if pull.expectedTotalSize > 0 && pull.receivedBytes != pull.expectedTotalSize {
+                if pull.expectedTotalSize >= 0 && pull.receivedBytes != pull.expectedTotalSize {
                     Self.cleanupPullFileOnIOQueue(pull)
                     completePull(transferId: pull.transferId, result: .failure(RemoteFileBrowserError.invalidResponse(
                         "文件大小不匹配：预期 \(pull.expectedTotalSize) 字节，实际接收 \(pull.receivedBytes) 字节"
@@ -844,6 +861,7 @@ public final class RemoteFileBrowserClient: Sendable {
                 finished.continuation = nil
                 do {
                     try Self.publish(pull)
+                    _ = sendPullControl(pull, op: .pullComplete)
                     let finalSize = max(pull.expectedTotalSize, pull.receivedBytes)
                     pull.onProgress?(RemoteFilePullProgress(
                         transferId: pull.transferId, remotePath: pull.remotePath,
@@ -851,6 +869,7 @@ public final class RemoteFileBrowserClient: Sendable {
                     cont?.resume(returning: pull.destinationURL)
                 } catch {
                     Self.cleanupPullFileOnIOQueue(pull)
+                    _ = sendPullControl(pull, op: .pullCancel)
                     cont?.resume(throwing: RemoteFileBrowserError.localFileError(error.localizedDescription))
                 }
             } catch {
@@ -888,6 +907,11 @@ public final class RemoteFileBrowserClient: Sendable {
         pull.fileHandle = try FileHandle(forWritingTo: pull.partURL)
     }
 
+    private func sendPullControl(_ pull: PendingPull, op: FileOpKind, bytes: Int = 0) -> Bool {
+        guard let frame = try? OpalCastFrame.fileOpRequest(.init(requestId: 0, op: op, path: "", newPath: String(bytes), transferId: Int(pull.transferId))) else { return false }
+        return pull.sender(frame)
+    }
+
     private func failPull(transferId: UInt32, error: RemoteFileBrowserError) {
         let removed: PendingPull? = state.withLock { s in
             guard let pull = s.activePulls.removeValue(forKey: transferId), !pull.isFinished else {
@@ -898,6 +922,7 @@ public final class RemoteFileBrowserClient: Sendable {
             return pull
         }
         guard let removed else { return }
+        _ = sendPullControl(removed, op: .pullCancel)
         removed.watchdogTask?.cancel()
         let cont = removed.continuation
         removed.continuation = nil
@@ -914,6 +939,7 @@ public final class RemoteFileBrowserClient: Sendable {
 
     private func completePull(transferId: UInt32, result: Result<URL, Error>) {
         guard let removed = takeFinishedPull(transferId: transferId) else { return }
+        if case .failure = result { _ = sendPullControl(removed, op: .pullCancel) }
         let cont = removed.continuation
         removed.continuation = nil
         cont?.resume(with: result)

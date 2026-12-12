@@ -144,6 +144,14 @@ public struct NotificationEventPayload: Codable, Sendable, Equatable {
 /// Operation verb for uplink `0x31 NOTIFICATION_ACTION`.
 public enum NotificationActionOp: String, Codable, Sendable, CaseIterable, Equatable {
     case sync = "sync"
+    case shareReady = "share_ready"
+    case shareDone = "share_done"
+    case shareReject = "share_reject"
+    case shareOpenLink = "share_open_link"
+    case clipboardSync = "clipboard_sync"
+    case clipboardSubscribe = "clipboard_subscribe"
+    case clipboardUnsubscribe = "clipboard_unsubscribe"
+    case deviceStatus = "device_status"
     case dismiss = "dismiss"
     case clearAll = "clear_all"
     case reply = "reply"

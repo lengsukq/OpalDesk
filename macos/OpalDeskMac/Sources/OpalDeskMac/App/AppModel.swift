@@ -154,12 +154,16 @@ public final class AppModel {
     @ObservationIgnored public lazy var finderServicesProvider: FinderServicesProvider = makeFinderServicesProvider()
     @ObservationIgnored let mainSessionAuthLock = OSAllocatedUnfairLock<Bool>(initialState: false)
     @ObservationIgnored var isClipboardSyncRunning: Bool = false
+    var backgroundClipboardFingerprint: String?
+    @ObservationIgnored var backgroundClipboardGeneration: UInt64?
+    @ObservationIgnored var clipboardSyncOwnerKey: String?
     @ObservationIgnored var fileBrowserThumbnailCache: [String: Data] = [:]
     @ObservationIgnored var inFlightThumbnailPaths: Set<String> = []
     @ObservationIgnored var fileBrowserDirectoryTask: Task<Void, Never>?
     @ObservationIgnored var fileBrowserStorageTask: Task<Void, Never>?
     @ObservationIgnored var fileBrowserDownloadTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var fileBrowserDownloadChannels: [String: DeviceFileChannel] = [:]
+    @ObservationIgnored var fileBrowserDownloadInvitations: [String: InvitationDownloadContext] = [:]
     @ObservationIgnored let downloadTaskStore = DownloadTaskStore()
     @ObservationIgnored let bulkTransferGate = BulkTransferGate()
     @ObservationIgnored var finderMountTasks: [String: Task<Void, Never>] = [:]

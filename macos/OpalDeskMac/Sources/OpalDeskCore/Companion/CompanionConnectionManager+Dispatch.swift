@@ -17,7 +17,7 @@ extension CompanionConnectionManager {
         case .deviceState:
             do {
                 let deviceState = try DeviceStatePayload.decode(from: frame.payload)
-                handleDeviceState(deviceState)
+                handleDeviceState(deviceState, generation: generation)
             } catch {
                 Self.logger.error("Failed to decode companion DEVICE_STATE: \(error.localizedDescription, privacy: .public)")
             }
@@ -26,6 +26,45 @@ extension CompanionConnectionManager {
             handleClipboardPushFrame(frame, generation: generation)
 
         case .notificationEvent:
+            if frame.payload.count <= 4096,
+               let event = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any],
+               event["action"] as? String == "clipboard_subscription" {
+                let granted = event["active"] as? Bool == true
+                let receivedKey = event["key"] as? String
+                let callback = state.withLock { s -> (@Sendable (UInt64, Bool) -> Void)? in
+                    guard s.isAuthenticated, s.activeGeneration == generation, let key = s.clipboardSubscriptionKey,
+                          receivedKey == key else { return nil }
+                    s.clipboardAutoGranted = granted
+                    if !granted { s.clipboardSubscriptionKey = nil; s.clipboardSyncEnabled = false }
+                    return s.callbacks.onClipboardSubscriptionChanged
+                }
+                callback?(generation, granted); return
+            }
+            if let invitation = HostFileInvitation.decode(frame.payload) {
+                let callbacks = state.withLock { s -> ((@Sendable () -> Void)?, (@Sendable (HostFileInvitation) -> Void)?)? in
+                    guard s.isAuthenticated, s.activeGeneration == generation, let target = s.activeTarget,
+                          s.deviceManagementFingerprint == target.certFingerprint else { return nil }
+                    s.hostShares.removeAll { $0.expiresAt <= Date() }
+                    guard s.hostShares.count < 8, !s.hostShares.contains(where: { $0.id == invitation.id }) else { return nil }
+                    s.hostShares.append(invitation)
+                    return (s.callbacks.onHostSharesChanged, s.callbacks.onHostShareReceived)
+                }
+                callbacks?.0?()
+                callbacks?.1?(invitation)
+                if callbacks != nil {
+                    Task { [weak self] in
+                        try? await Task.sleep(for: .seconds(max(0, invitation.expiresAt.timeIntervalSinceNow)))
+                        guard let self else { return }
+                        let changed = self.state.withLock { s -> (@Sendable () -> Void)? in
+                            guard s.activeGeneration == generation, s.hostShares.contains(invitation) else { return nil }
+                            s.hostShares.removeAll { $0 == invitation }
+                            return s.callbacks.onHostSharesChanged
+                        }
+                        changed?()
+                    }
+                }
+                return
+            }
             do {
                 let event = try NotificationEventPayload.decode(from: frame.payload)
                 let result = state.withLock { s -> (Bool, Bool, (@Sendable (NotificationEventPayload) -> Void)?) in
@@ -59,12 +98,18 @@ extension CompanionConnectionManager {
             }
 
         case .mediaState:
-            guard !isMainSessionActive else { return }
             do {
                 let media = try MediaStatePayload.decode(from: frame.payload)
-                mediaBridge.applyRemoteMediaState(media)
-                let callback = state.withLock { $0.callbacks.onMediaStateChanged }
-                callback?(media)
+                let result = state.withLock { s -> (Bool, Bool, (@Sendable (MediaStatePayload) -> Void)?) in
+                    guard s.isAuthenticated, s.activeGeneration == generation else { return (false, false, nil) }
+                    if s.deviceManagementFingerprint == s.activeTarget?.certFingerprint {
+                        var scoped = media; scoped.artworkBase64 = ""; s.scopedMedia = scoped
+                    }
+                    return (true, !s.isMainSessionActive, !s.isMainSessionActive || s.deviceManagementFingerprint != nil ? s.callbacks.onMediaStateChanged : nil)
+                }
+                guard result.0 else { return }
+                if result.1 { mediaBridge.applyRemoteMediaState(media) }
+                result.2?(media)
             } catch {
                 Self.logger.error("Failed to decode MEDIA_STATE: \(error.localizedDescription, privacy: .public)")
             }
@@ -191,6 +236,10 @@ extension CompanionConnectionManager {
             s.activeTarget = target
             s.isAuthenticated = true
             s.scopedNotificationItems.removeAll()
+            s.hostShares.removeAll()
+            s.clipboardAutoGranted = false; s.clipboardSubscriptionKey = nil
+            s.scopedMedia = nil
+            s.deviceState = DeviceStatePayload()
             s.scopedClipboardText = nil
             s.scopedClipboardPNG = nil
             s.scopedClipboardSequence = 0
@@ -223,10 +272,12 @@ extension CompanionConnectionManager {
         onState?(.connected(deviceName: resolvedTarget.deviceName))
         if let snapshot = scopedNotifications() {
             _ = sendScopedNotification(.sync(), fingerprint: snapshot.fingerprint, generation: snapshot.generation)
+            _ = sendScopedNotification(.init(op: .shareReady), fingerprint: snapshot.fingerprint, generation: snapshot.generation)
+            _ = sendScopedNotification(.init(op: .deviceStatus), fingerprint: snapshot.fingerprint, generation: snapshot.generation)
         } else if !isMainSessionActive { _ = syncNotifications() }
     }
 
-    func handleDeviceState(_ incoming: DeviceStatePayload) {
+    func handleDeviceState(_ incoming: DeviceStatePayload, generation: UInt64) {
         let newTopApp = HostTopAppState(
             packageName: incoming.hostTopAppPackage,
             appLabel: incoming.hostTopAppLabel
@@ -236,6 +287,7 @@ extension CompanionConnectionManager {
             Bool,
             (@Sendable (HostTopAppState) -> Void)?
         ) = state.withLock { s in
+            guard s.isAuthenticated, s.activeGeneration == generation else { return (nil, false, nil) }
             s.deviceState = incoming
             let changed = (s.hostTopApp != newTopApp)
             if changed {
@@ -268,7 +320,7 @@ extension CompanionConnectionManager {
                     s.scopedClipboardPNG = payload.pngData
                     s.scopedClipboardText = nil
                 }
-                guard s.clipboardSyncEnabled, !s.isMainSessionActive else { return nil }
+                guard s.clipboardSyncEnabled, s.deviceManagementFingerprint == nil || s.clipboardAutoGranted, !s.isMainSessionActive else { return nil }
                 return s.callbacks.onClipboardImageReceived
             }
             callback?(generation, payload.seq, payload.pngData)
@@ -284,10 +336,10 @@ extension CompanionConnectionManager {
                 guard s.activeGeneration == generation, s.isAuthenticated else { return nil }
                 if s.scopedClipboardEnabled, s.deviceManagementFingerprint == s.activeTarget?.certFingerprint,
                    payload.text.utf8.count <= 256 * 1024 {
-                    s.scopedClipboardText = payload.text
+                    s.scopedClipboardText = payload.text.isEmpty ? nil : payload.text
                     s.scopedClipboardPNG = nil
                 }
-                guard s.clipboardSyncEnabled, !s.isMainSessionActive else { return nil }
+                guard s.clipboardSyncEnabled, s.deviceManagementFingerprint == nil || s.clipboardAutoGranted, !s.isMainSessionActive else { return nil }
                 return s.callbacks.onClipboardTextReceived
             }
             callback?(generation, payload.seq, payload.text)

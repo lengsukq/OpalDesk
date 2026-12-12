@@ -194,6 +194,7 @@ extension CompanionConnectionManager {
                 let channel = s.scopedDeviceFiles
                 s.scopedDeviceFiles = nil
                 s.scopedNotificationItems.removeAll()
+                s.hostShares.removeAll()
                 s.isAuthenticated = false
                 let deviceName = s.activeTarget?.deviceName ?? ""
                 s.connectionState = .reconnecting(deviceName: deviceName, attempt: attempt)
@@ -218,6 +219,7 @@ extension CompanionConnectionManager {
                 let channel = s.scopedDeviceFiles
                 s.scopedDeviceFiles = nil
                 s.scopedNotificationItems.removeAll()
+                s.hostShares.removeAll()
                 s.isAuthenticated = false
                 s.connectionState = .failed(reason)
                 if let fp = s.activeTarget?.certFingerprint, !fp.isEmpty {
@@ -255,6 +257,7 @@ extension CompanionConnectionManager {
                 let channel = s.scopedDeviceFiles
                 s.scopedDeviceFiles = nil
                 s.scopedNotificationItems.removeAll()
+                s.hostShares.removeAll()
                 s.isAuthenticated = false
                 s.connectionState = .disconnected
                 let prevTop = s.hostTopApp

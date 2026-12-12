@@ -5,6 +5,7 @@ import OpalDeskCore
 struct DeviceNotificationsView: View {
     @Bindable var model: AppModel
     @State private var failure = false
+    @State private var activeShares = Set<String>()
 
     var body: some View {
         let _ = model.backgroundNotificationRevision
@@ -27,6 +28,63 @@ struct DeviceNotificationsView: View {
             .padding(OpalSpacing.md)
             .opalGlassSurface(.panel, cornerRadius: OpalRadius.card)
 
+            ForEach(devices) { device in
+                if let manager = model.deviceConnections.existing(device.id), let snapshot = manager.scopedNotifications() {
+                    let status = manager.latestDeviceState
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(device.name).font(.subheadline.weight(.semibold))
+                            if status.chargingState != nil {
+                                let battery = (0...100).contains(status.batteryPct) ? "\(status.batteryPct)%" : "—"
+                                let charging = status.chargingState == 1 ? " · " + OpalL10n.text("hub.device.status_charging") : ""
+                                Text(battery + charging + " · " + (status.networkType ?? "—")).font(.caption).foregroundStyle(.secondary)
+                                if let free = status.storageFreeBytes, let total = status.storageTotalBytes, free >= 0, total >= free {
+                                    Text(ByteCountFormatter.string(fromByteCount: free, countStyle: .file) + " / " + ByteCountFormatter.string(fromByteCount: total, countStyle: .file)).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            if let media = manager.scopedMediaState(fingerprint: snapshot.fingerprint, generation: snapshot.generation), media.active {
+                                Text(media.title.isEmpty ? media.appLabel : media.title).font(.caption).lineLimit(1)
+                                HStack {
+                                    ForEach([MediaActionOp.previous, media.playing ? .pause : .play, .next], id: \.self) { op in
+                                        Button {
+                                            if !manager.sendScopedMedia(.init(op: op), fingerprint: snapshot.fingerprint, generation: snapshot.generation) { failure = true }
+                                        } label: { Image(systemName: op == .previous ? "backward.fill" : op == .next ? "forward.fill" : op == .pause ? "pause.fill" : "play.fill") }
+                                    }
+                                }
+                            }
+                        }
+                        Spacer()
+                        Button {
+                            _ = manager.sendScopedNotification(.init(op: .deviceStatus), fingerprint: snapshot.fingerprint, generation: snapshot.generation)
+                            _ = manager.sendScopedNotification(.sync(), fingerprint: snapshot.fingerprint, generation: snapshot.generation)
+                        } label: { Image(systemName: "arrow.clockwise") }
+                    }
+                    .padding(OpalSpacing.md)
+                    .opalGlassSurface(.card, cornerRadius: OpalRadius.tile)
+                    ForEach(manager.hostFileInvitations(generation: snapshot.generation, fingerprint: snapshot.fingerprint)) { invitation in
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(invitation.url?.absoluteString ?? invitation.name).font(.subheadline.weight(.semibold)).lineLimit(2)
+                                Text(device.name + (invitation.url == nil ? " · " + ByteCountFormatter.string(fromByteCount: invitation.size, countStyle: .file) : ""))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(OpalL10n.text(invitation.url == nil ? "hub.device.share_receive" : "hub.device.share_open_link")) {
+                                if let url = invitation.url {
+                                    guard manager.hostFileInvitations(generation: snapshot.generation, fingerprint: snapshot.fingerprint).contains(invitation),
+                                          NSWorkspace.shared.open(url) else { failure = true; return }
+                                    _ = manager.finishHostFileInvitation(invitation.id, accepted: true, fingerprint: snapshot.fingerprint, generation: snapshot.generation)
+                                } else { receive(invitation, manager: manager, snapshot: snapshot) }
+                            }.disabled(activeShares.contains(invitation.id) || model.fileBrowserTransfers.contains { $0.remotePath == invitation.path && !$0.state.isTerminal })
+                            Button(OpalL10n.text("hub.device.share_decline")) {
+                                _ = manager.finishHostFileInvitation(invitation.id, accepted: false, fingerprint: snapshot.fingerprint, generation: snapshot.generation)
+                            }.disabled(activeShares.contains(invitation.id) || model.fileBrowserTransfers.contains { $0.remotePath == invitation.path && !$0.state.isTerminal })
+                        }
+                        .padding(OpalSpacing.md)
+                        .opalGlassSurface(.card, cornerRadius: OpalRadius.tile)
+                    }
+                }
+            }
             if model.preferences.clipboardSyncEnabled {
                 ForEach(devices) { device in
                     if let manager = model.deviceConnections.existing(device.id),
@@ -34,6 +92,13 @@ struct DeviceNotificationsView: View {
                         HStack(spacing: OpalSpacing.sm) {
                             Text(device.name).font(.subheadline.weight(.semibold)).lineLimit(1)
                             Spacer()
+                            Button(OpalL10n.text(model.backgroundClipboardFingerprint == snapshot.fingerprint ? "hub.device.clipboard_auto_off" : "hub.device.clipboard_auto_on")) {
+                                model.toggleBackgroundClipboard(snapshot.fingerprint, generation: snapshot.generation)
+                            }.disabled(model.isAuthenticated || model.isCastTransitionInProgress || !model.popoutManager.controllers.isEmpty)
+                            Button {
+                                if !manager.refreshScopedClipboard(fingerprint: snapshot.fingerprint, generation: snapshot.generation) { failure = true }
+                            } label: { Image(systemName: "arrow.clockwise") }
+                            .help(OpalL10n.text("hub.device.clipboard_refresh"))
                             Button(OpalL10n.text("hub.device.clipboard_receive")) {
                                 guard let value = manager.scopedClipboardText(fingerprint: snapshot.fingerprint,
                                     generation: snapshot.generation) else { failure = true; return }
@@ -69,6 +134,12 @@ struct DeviceNotificationsView: View {
                                           generation: snapshot.generation) else { failure = true; return }
                             }
                             .buttonStyle(OpalLiquidButtonStyle(variant: .prominent, size: .small, isPill: true))
+                            Button(OpalL10n.text("hub.device.share_open_on_host")) {
+                                guard let raw = NSPasteboard.general.string(forType: .string), let url = HostFileInvitation.validatedWebLink(raw) else { failure = true; return }
+                                let panel = NSAlert(); panel.messageText = device.name; panel.informativeText = url.absoluteString
+                                panel.addButton(withTitle: OpalL10n.text("hub.device.share_open_link")); panel.addButton(withTitle: "Cancel")
+                                if panel.runModal() == .alertFirstButtonReturn && !manager.openScopedWebLink(raw, fingerprint: snapshot.fingerprint, generation: snapshot.generation) { failure = true }
+                            }
                         }
                         .padding(.horizontal, OpalSpacing.md)
                         .padding(.vertical, 10)
@@ -135,6 +206,22 @@ struct DeviceNotificationsView: View {
             Button("OK", role: .cancel) {}
         }
     }
+
+    @MainActor private func receive(_ offer: HostFileInvitation, manager: CompanionConnectionManager,
+                                    snapshot: CompanionConnectionManager.ScopedNotificationSnapshot) {
+        guard activeShares.insert(offer.id).inserted else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = offer.name
+        panel.canCreateDirectories = true
+        panel.begin { result in
+            Task { @MainActor in
+                defer { activeShares.remove(offer.id) }
+                guard result == .OK, let url = panel.url else { return }
+                model.receiveHostInvitation(offer, manager: manager, snapshot: snapshot, destination: url)
+            }
+        }
+    }
+
 }
 
 private struct ScopedNotificationRow: View {

@@ -14,6 +14,10 @@ public struct DeviceStatePayload: Decodable, Sendable, Equatable {
     public var rotation: Int
     public var bitrateKbps: Int
     public var batteryPct: Int
+    public var chargingState: Int? = nil
+    public var networkType: String? = nil
+    public var storageFreeBytes: Int64? = nil
+    public var storageTotalBytes: Int64? = nil
     public var blackout: Bool
     public var audioEnabled: Bool
     public var injectStatus: Int
@@ -85,6 +89,7 @@ public struct DeviceStatePayload: Decodable, Sendable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case deviceName, sinkType, displayMode, width, height, dpi, fps, rotation
         case bitrateKbps, batteryPct, blackout, audioEnabled, injectStatus
+        case chargingState, networkType, storageFreeBytes, storageTotalBytes
         case adaptiveSingleEnabled, defaultSingleWidthDp, activeLayoutMode
         case topAppPackage, topAppLabel, tilingSlots, tilingRatios, fullscreenWindowTitle
         case hostTopAppPackage, hostTopAppLabel
@@ -119,6 +124,10 @@ public struct DeviceStatePayload: Decodable, Sendable, Equatable {
             hostTopAppPackage: try c.decodeIfPresent(String.self, forKey: .hostTopAppPackage) ?? "",
             hostTopAppLabel: try c.decodeIfPresent(String.self, forKey: .hostTopAppLabel) ?? ""
         )
+        chargingState = try c.decodeIfPresent(Int.self, forKey: .chargingState)
+        networkType = try c.decodeIfPresent(String.self, forKey: .networkType)
+        storageFreeBytes = try c.decodeIfPresent(Int64.self, forKey: .storageFreeBytes)
+        storageTotalBytes = try c.decodeIfPresent(Int64.self, forKey: .storageTotalBytes)
     }
 
     public static func decode(from data: Data) throws -> DeviceStatePayload {

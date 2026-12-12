@@ -234,6 +234,7 @@ public enum OpalCastKeyAction: UInt8, Sendable, CaseIterable {
 public enum OpalCastInputTextMode: UInt8, Sendable, CaseIterable {
     case commitTextPaste = 0
     case setClipboardOnly = 1
+    case autoClipboardOnly = 2
 
     public static let setClipboardImageOnly: OpalCastInputTextMode = .setClipboardOnly
 }
