@@ -213,6 +213,7 @@ object OpalSentry {
         daemonLogText: String,
         kind: FeedbackKind = FeedbackKind.BUG,
         includeLogs: Boolean = (kind == FeedbackKind.BUG),
+        usageScene: FeedbackUsageScene? = null,
         onComplete: (ManualReportOutcome) -> Unit,
     ) {
         val appCtx = ctx.applicationContext
@@ -258,6 +259,7 @@ object OpalSentry {
                     daemonLogText = daemonLogText,
                     generatedAtText = generatedAt,
                     env = env,
+                    usageScene = usageScene,
                 )
                 gzipBytes = DiagnosticSanitizer.gzipCompress(sanitizedReport)
                 helperLogCount = helperEntries.size.coerceAtMost(DiagnosticSanitizer.DEFAULT_MAX_HELPER_ENTRIES)
@@ -291,6 +293,7 @@ object OpalSentry {
                 includeLogs = includeLogs,
                 buildBatch = BuildConfig.OPAL_BUILD_BATCH,
                 daemonBuild = status.daemonJarSha256?.takeIf { it.matches(Regex("[0-9a-fA-F]{64}")) }?.take(16).orEmpty(),
+                usageScene = usageScene,
             )
 
             val uploadResult = SentryEnvelopeTransport.sendEnvelope(

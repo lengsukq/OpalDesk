@@ -92,6 +92,7 @@ android {
             if (!officialPluginBuild) java.directories.add("../plugins/ipv6/helper/src")
             kotlin.directories.clear()
             kotlin.directories.add("src")
+            kotlin.directories.add("../shared/feedback/src")
             res.directories.clear()
             res.directories.add("res")
             jniLibs.directories.clear()

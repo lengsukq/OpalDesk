@@ -6,8 +6,9 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.nio.charset.StandardCharsets
-import java.time.Instant
-import java.time.format.DateTimeFormatter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.TimeZone
 import java.util.Locale
 import java.util.UUID
 
@@ -17,6 +18,18 @@ data class ParsedSentryDsn(
     val projectId: String,
     val envelopeEndpointUrl: String,
 )
+
+enum class FeedbackUsageScene(val wireValue: String, val supportsCastReport: Boolean = false) {
+    LOCAL("local"),
+    WIRED_DISPLAY("wired_display"),
+    WIRELESS_DISPLAY("wireless_display"),
+    CAST_WINDOWS("cast_windows", true),
+    CAST_MACOS("cast_macos", true),
+    CAST_WEB("cast_web", true),
+    CAST_ANDROID("cast_android", true),
+    MOONLIGHT("moonlight"),
+    OTHER("other"),
+}
 
 data class ManualReportPayload(
     val eventId: String = UUID.randomUUID().toString().replace("-", ""),
@@ -35,11 +48,15 @@ data class ManualReportPayload(
     val daemonLogCount: Int,
     val attachmentFilename: String,
     val compressedLogBytes: ByteArray,
-    val sentAtIso: String = DateTimeFormatter.ISO_INSTANT.format(Instant.now()),
+    val sentAtIso: String = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date()),
     val kind: FeedbackKind = FeedbackKind.BUG,
     val includeLogs: Boolean = true,
     val buildBatch: String = "",
     val daemonBuild: String = "",
+    val usageScene: FeedbackUsageScene? = null,
+    val clientPlatform: String = "",
+    val relatedFeedbackCode: String = "",
+    val releaseName: String = "io.github.lengsukq.opaldesk",
 )
 
 sealed class ManualUploadResult {
@@ -101,11 +118,12 @@ object SentryEnvelopeTransport {
         payload: ManualReportPayload,
     ): ByteArray {
         val cleanEventId = payload.eventId.replace("-", "").lowercase(Locale.ROOT)
-        val cleanReporter = DiagnosticSanitizer.sanitizeText(payload.reporterName.trim())
+        val cleanReporter = FeedbackTextSanitizer.sanitizeText(payload.reporterName.trim())
             .ifEmpty { "anonymous" }
             .take(64)
-        val cleanDescription = DiagnosticSanitizer.sanitizeText(payload.problemDescription.trim())
+        val cleanDescription = FeedbackTextSanitizer.sanitizeText(payload.problemDescription.trim())
             .take(2000)
+        val relatedCode = payload.relatedFeedbackCode.trim().uppercase(Locale.ROOT).takeIf { it.matches(Regex("[0-9A-F]{8}")) }
         val isFeature = payload.kind == FeedbackKind.FEATURE
         val hasLogAttachment = payload.includeLogs && payload.compressedLogBytes.isNotEmpty()
         val headline = when {
@@ -127,7 +145,7 @@ object SentryEnvelopeTransport {
             append("\"event_id\":").append(jsonString(cleanEventId)).append(',')
             append("\"dsn\":").append(jsonString(dsn)).append(',')
             append("\"sent_at\":").append(jsonString(payload.sentAtIso)).append(',')
-            append("\"sdk\":{\"name\":\"opaldesk.android.manual\",\"version\":")
+            append("\"sdk\":{\"name\":").append(jsonString(if (payload.clientPlatform == "android") "opalcast.android.manual" else "opaldesk.android.manual")).append(",\"version\":")
                 .append(jsonString(payload.appVersion)).append('}')
             append('}')
         }
@@ -139,12 +157,12 @@ object SentryEnvelopeTransport {
             append("\"level\":").append(jsonString(eventLevel)).append(',')
             append("\"platform\":\"java\",")
             append("\"logger\":\"opaldesk.manual_report\",")
-            append("\"release\":").append(jsonString("io.github.lengsukq.opaldesk@${payload.appVersion}+${payload.appVersionCode}")).append(',')
+            append("\"release\":").append(jsonString("${payload.releaseName}@${payload.appVersion}+${payload.appVersionCode}")).append(',')
             append("\"environment\":").append(jsonString(payload.environment)).append(',')
-            if (isFeature) {
+            if (isFeature || payload.clientPlatform == "android") {
                 // Keep each feature suggestion isolated in its own Sentry issue so maintainer replies
                 // and implementation versions stay scoped per user request.
-                append("\"fingerprint\":[\"opaldesk-feature\",").append(jsonString(cleanEventId)).append("],")
+                append("\"fingerprint\":[").append(jsonString(if (isFeature) "opaldesk-feature" else "opalcast-android-report")).append(',').append(jsonString(cleanEventId)).append("],")
             }
             append("\"message\":{\"formatted\":").append(jsonString(headline)).append("},")
             append("\"user\":{")
@@ -162,6 +180,9 @@ object SentryEnvelopeTransport {
             append("\"daemon_connected\":").append(jsonString(payload.daemonConnected.toString()))
             if (payload.buildBatch.isNotBlank()) append(",\"build_batch\":").append(jsonString(payload.buildBatch))
             if (payload.daemonBuild.isNotBlank()) append(",\"daemon_build\":").append(jsonString(payload.daemonBuild))
+            payload.usageScene?.let { append(",\"usage_scene\":").append(jsonString(it.wireValue)) }
+            if (payload.clientPlatform.isNotBlank()) append(",\"client_platform\":").append(jsonString(payload.clientPlatform))
+            relatedCode?.let { append(",\"related_feedback_code\":").append(jsonString(it)) }
             append("},")
             append("\"contexts\":{")
             append("\"device\":{")
@@ -185,6 +206,7 @@ object SentryEnvelopeTransport {
             append("\"user_description\":").append(jsonString(cleanDescription.ifEmpty { "(未填写)" })).append(',')
             append("\"logs_attached\":").append(hasLogAttachment).append(',')
             append("\"helper_log_count\":").append(if (hasLogAttachment) payload.helperLogCount else 0).append(',')
+            if (payload.clientPlatform.isNotBlank()) append("\"client_log_count\":").append(if (hasLogAttachment) payload.helperLogCount else 0).append(',')
             append("\"daemon_log_count\":").append(if (hasLogAttachment) payload.daemonLogCount else 0).append(',')
             append("\"log_gzip_bytes\":").append(if (hasLogAttachment) payload.compressedLogBytes.size else 0).append(',')
             append("\"screenshot_attached\":false")

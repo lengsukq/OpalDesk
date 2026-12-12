@@ -1303,4 +1303,17 @@
     <string name="app_performance_hud_hint">Show presented window FPS and device telemetry only while this app is focused.</string>
     <string name="app_hud_presented_fps">Presented FPS</string>
     <string name="app_hud_device_metrics">Device-wide metrics</string>
+    <string name="report_scene_label">Usage scenario / casting target</string>
+    <string name="report_scene_local">On device</string>
+    <string name="report_scene_wired">Wired display</string>
+    <string name="report_scene_wireless">Wireless display</string>
+    <string name="report_scene_windows">Windows</string>
+    <string name="report_scene_macos">macOS</string>
+    <string name="report_scene_web">Web</string>
+    <string name="report_scene_android">Android Cast</string>
+    <string name="report_scene_moonlight">Moonlight</string>
+    <string name="report_scene_other">Other / unsure</string>
+    <string name="report_scene_required">Select the usage scenario where the issue occurred.</string>
+    <string name="report_scene_cast_hint">Please also submit a diagnostic report from the OpalCast receiver after reproducing the issue. Logs from both ends help us investigate.</string>
+    <string name="report_scene_cast_success_hint">When submitting the OpalCast receiver report, include this feedback code: %1$s.</string>
 </resources>

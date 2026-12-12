@@ -44,6 +44,7 @@ import io.github.lengsukq.opaldesk.R
 import io.github.lengsukq.opaldesk.diagnostics.DaemonPostmortemCollector
 import io.github.lengsukq.opaldesk.diagnostics.DiagnosticSanitizer
 import io.github.lengsukq.opaldesk.diagnostics.FeedbackKind
+import io.github.lengsukq.opaldesk.diagnostics.FeedbackUsageScene
 import io.github.lengsukq.opaldesk.diagnostics.FeedbackQuotaSnapshot
 import io.github.lengsukq.opaldesk.diagnostics.FeedbackRateLimiter
 import io.github.lengsukq.opaldesk.diagnostics.ManualReportOutcome
@@ -84,6 +85,8 @@ fun ReportIssueModal(
     var includeLogs by remember(initialKind) { mutableStateOf(initialKind == FeedbackKind.BUG) }
     var reporterName by remember { mutableStateOf(AppPrefs.getFeedbackUsername(ctx)) }
     var problemDescription by remember { mutableStateOf("") }
+    var usageScene by remember { mutableStateOf<FeedbackUsageScene?>(null) }
+    var lastSubmittedScene by remember { mutableStateOf<FeedbackUsageScene?>(null) }
     var submitting by remember { mutableStateOf(false) }
     var awaitingVersionCheck by remember { mutableStateOf(false) }
     var showOutdatedConfirm by remember { mutableStateOf(false) }
@@ -158,6 +161,7 @@ fun ReportIssueModal(
         if (reporterName.trim().isEmpty() || trimmedDesc.isEmpty()) return
         val submitKind = selectedKind
         val submitWithLogs = includeLogs
+        val submitScene = if (submitKind == FeedbackKind.BUG) usageScene else null
         validationError = ""
         showOutdatedConfirm = false
         submitting = true
@@ -174,12 +178,14 @@ fun ReportIssueModal(
             daemonLogText = daemonLogText,
             kind = submitKind,
             includeLogs = submitWithLogs,
+            usageScene = submitScene,
         ) { outcome ->
             submitting = false
             lastOutcome = outcome
             if (outcome.success) {
                 lastSubmittedDescription = trimmedDesc
                 lastSubmittedKind = submitKind
+                lastSubmittedScene = submitScene
             }
             onQuotaChanged(outcome.quota)
         }
@@ -218,6 +224,10 @@ fun ReportIssueModal(
         if (!submitAllowed) return
         if (reporterName.trim().isEmpty()) {
             validationError = ctx.getString(R.string.report_err_name)
+            return
+        }
+        if (!isFeature && usageScene == null) {
+            validationError = ctx.getString(R.string.report_scene_required)
             return
         }
         val trimmedDesc = problemDescription.trim()
@@ -369,6 +379,51 @@ fun ReportIssueModal(
                             .fillMaxWidth()
                             .heightIn(min = 96.dp),
                     )
+                }
+
+                if (!isFeature) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OpalText(
+                            text = stringResource(R.string.report_scene_label),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = OpalPalette.TextSecondary,
+                        )
+                        val groups = listOf(
+                            listOf(
+                                FeedbackUsageScene.LOCAL to R.string.report_scene_local,
+                                FeedbackUsageScene.WIRED_DISPLAY to R.string.report_scene_wired,
+                                FeedbackUsageScene.WIRELESS_DISPLAY to R.string.report_scene_wireless,
+                            ),
+                            listOf(
+                                FeedbackUsageScene.CAST_WINDOWS to R.string.report_scene_windows,
+                                FeedbackUsageScene.CAST_MACOS to R.string.report_scene_macos,
+                                FeedbackUsageScene.CAST_WEB to R.string.report_scene_web,
+                            ),
+                            listOf(
+                                FeedbackUsageScene.CAST_ANDROID to R.string.report_scene_android,
+                                FeedbackUsageScene.MOONLIGHT to R.string.report_scene_moonlight,
+                                FeedbackUsageScene.OTHER to R.string.report_scene_other,
+                            ),
+                        )
+                        groups.forEach { group ->
+                            OpalSegmentedRow(
+                                options = group.map { stringResource(it.second) },
+                                selectedIndex = group.indexOfFirst { it.first == usageScene },
+                                onSelect = { index ->
+                                    usageScene = group[index].first
+                                    validationError = ""
+                                },
+                                disabledIndices = if (isBusy) group.indices.toSet() else emptySet(),
+                            )
+                        }
+                        if (usageScene?.supportsCastReport == true) {
+                            StatusNoticeBox(
+                                text = stringResource(R.string.report_scene_cast_hint),
+                                accent = OpalPalette.AccentBlue,
+                            )
+                        }
+                    }
                 }
 
                 OpalSwitchRow(
@@ -532,6 +587,14 @@ fun ReportIssueModal(
                                     filled = false,
                                     accent = OpalPalette.AccentEmerald,
                                     onClick = { copyEventIdToClipboard(ctx, outcome.eventId, outcome.shortCode) },
+                                )
+                            }
+                            if (lastSubmittedScene?.supportsCastReport == true) {
+                                OpalText(
+                                    text = stringResource(R.string.report_scene_cast_success_hint, outcome.shortCode),
+                                    fontSize = 12.sp,
+                                    color = OpalPalette.TextSecondary,
+                                    lineHeight = 17.sp,
                                 )
                             }
                         }

@@ -3,9 +3,6 @@ package io.github.lengsukq.opaldesk.diagnostics
 import io.github.lengsukq.opaldesk.protocol.CompositorScene
 import io.github.lengsukq.opaldesk.protocol.DaemonStatus
 import io.github.lengsukq.opaldesk.protocol.RemoteStreamStatus
-import java.io.ByteArrayOutputStream
-import java.nio.charset.StandardCharsets
-import java.util.zip.GZIPOutputStream
 
 /**
  * Pure JVM-testable diagnostic log sanitizer and GZIP compressor.
@@ -64,6 +61,7 @@ object DiagnosticSanitizer {
         maxHelperEntries: Int = DEFAULT_MAX_HELPER_ENTRIES,
         maxDaemonLines: Int = DEFAULT_MAX_DAEMON_LINES,
         env: DiagnosticEnvironmentSnapshot = DiagnosticEnvironmentSnapshot(),
+        usageScene: FeedbackUsageScene? = null,
     ): String {
         val recentHelper = if (helperEntries.size > maxHelperEntries) {
             helperEntries.takeLast(maxHelperEntries)
@@ -90,6 +88,7 @@ object DiagnosticSanitizer {
             appendLine("=== 用户反馈信息 ===")
             appendLine("用户名: ${reporterName.trim().ifEmpty { "(未填写)" }}")
             appendLine("问题描述: ${problemDescription.trim().ifEmpty { "(未填写)" }}")
+            usageScene?.let { appendLine("使用场景: ${it.wireValue}") }
             appendLine()
         }
         return sanitizeText(header + baseReport)
@@ -132,28 +131,6 @@ object DiagnosticSanitizer {
                 line.contains("Error")
             )
 
-    fun gzipCompress(
-        text: String,
-        maxCompressedBytes: Int = DEFAULT_MAX_GZIP_BYTES,
-    ): ByteArray {
-        val limit = maxCompressedBytes.coerceAtLeast(1024)
-        var candidate = text
-        var compressed = gzipRaw(candidate.toByteArray(StandardCharsets.UTF_8))
-        var attempts = 0
-        while (compressed.size > limit && candidate.length > 512 && attempts < 6) {
-            val keepChars = (candidate.length * 0.65).toInt().coerceAtLeast(512)
-            candidate = "[... truncated to fit upload size limit ...]\n" + candidate.takeLast(keepChars)
-            compressed = gzipRaw(candidate.toByteArray(StandardCharsets.UTF_8))
-            attempts++
-        }
-        return compressed
-    }
-
-    private fun gzipRaw(bytes: ByteArray): ByteArray {
-        val out = ByteArrayOutputStream((bytes.size / 3).coerceAtLeast(256))
-        GZIPOutputStream(out).use { gz ->
-            gz.write(bytes)
-        }
-        return out.toByteArray()
-    }
+    fun gzipCompress(text: String, maxCompressedBytes: Int = DEFAULT_MAX_GZIP_BYTES): ByteArray =
+        FeedbackTextSanitizer.gzipCompress(text, maxCompressedBytes)
 }

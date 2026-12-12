@@ -1,6 +1,8 @@
 package io.github.lengsukq.opaldesk.diagnostics
 
-import java.time.LocalDate
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * Persistence abstraction for anonymous installation identity and per-day upload counters.
@@ -32,7 +34,7 @@ data class FeedbackQuotaSnapshot(
 class FeedbackRateLimiter(
     private val storage: FeedbackQuotaStorage,
     private val maxDailyReports: Int = MAX_DAILY_REPORTS,
-    private val dateProvider: () -> String = { LocalDate.now().toString() },
+    private val dateProvider: () -> String = { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) },
 ) {
     companion object {
         const val MAX_DAILY_REPORTS = 5

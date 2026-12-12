@@ -1303,4 +1303,17 @@
     <string name="app_performance_hud_hint">仅在当前应用获得焦点时显示窗口呈现帧率及设备性能指标。</string>
     <string name="app_hud_presented_fps">呈现 FPS</string>
     <string name="app_hud_device_metrics">整机性能指标</string>
+    <string name="report_scene_label">使用场景 / 投屏接收端</string>
+    <string name="report_scene_local">本机使用</string>
+    <string name="report_scene_wired">有线外接屏</string>
+    <string name="report_scene_wireless">无线外接屏</string>
+    <string name="report_scene_windows">Windows</string>
+    <string name="report_scene_macos">macOS</string>
+    <string name="report_scene_web">Web</string>
+    <string name="report_scene_android">安卓 Cast</string>
+    <string name="report_scene_moonlight">Moonlight</string>
+    <string name="report_scene_other">其他 / 不确定</string>
+    <string name="report_scene_required">请选择问题发生时的使用场景。</string>
+    <string name="report_scene_cast_hint">建议复现问题后，同时在 OpalCast 接收端提交诊断日志，方便结合两端日志排查。</string>
+    <string name="report_scene_cast_success_hint">提交 OpalCast 接收端反馈时，请附上本次反馈码：%1$s。</string>
 </resources>

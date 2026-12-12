@@ -148,6 +148,7 @@ class SentryFeedbackTest {
             daemonLogCount = 1,
             attachmentFilename = "opaldesk_diag_20261124_120001.log.gz",
             compressedLogBytes = gzBytes,
+            usageScene = io.github.lengsukq.opaldesk.diagnostics.FeedbackUsageScene.CAST_WINDOWS,
         )
 
         val envelopeStr = String(
@@ -158,6 +159,7 @@ class SentryFeedbackTest {
         assertTrue(envelopeStr.contains("\"feedback_code\":\"A1B2C3D4\""))
         assertTrue(envelopeStr.contains("\"username\":\"leo\""))
         assertTrue(envelopeStr.contains("\"report_source\":\"manual_user_report\""))
+        assertTrue(envelopeStr.contains("\"usage_scene\":\"cast_windows\""))
         assertTrue(envelopeStr.contains("\"screenshot_attached\":false"))
         assertTrue(envelopeStr.contains("\"filename\":\"opaldesk_diag_20261124_120001.log.gz\""))
         assertTrue(envelopeStr.contains("\"content_type\":\"application/gzip\""))
