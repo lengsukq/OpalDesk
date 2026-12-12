@@ -237,9 +237,9 @@ public final class DiscoveryCoordinator {
         lastPort: UInt16?
     ) -> String? {
         let normalizedFp = FingerprintUtil.normalize(certFingerprint)
-        guard !normalizedFp.isEmpty, !authToken.isEmpty else { return nil }
+        guard FingerprintUtil.isValidFullHex(normalizedFp), !authToken.isEmpty else { return nil }
         let record = TrustedDevice(
-            id: String(normalizedFp.prefix(FingerprintUtil.minimumPrefixHexLength)),
+            id: normalizedFp,
             deviceName: deviceName.isEmpty ? OpalL10n.text("common.android_device") : deviceName,
             model: model,
             certFingerprint: normalizedFp,

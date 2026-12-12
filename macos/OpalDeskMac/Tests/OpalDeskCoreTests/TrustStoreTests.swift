@@ -58,11 +58,22 @@ struct TrustStoreTests {
 
         // Lookup by 16-char prefix, full fingerprint, and host/port
         #expect(store2.find(byFingerprint: String(fp.prefix(16)))?.authToken == "secret-token-xyz")
+        // Legacy 12-character advertisements are only discovery hints. The
+        // full TLS probe can still recover the saved token without re-pairing.
+        #expect(store2.find(byFingerprint: String(fp.prefix(12))) == nil)
+        #expect(store2.find(byFingerprint: fp)?.authToken == "secret-token-xyz")
         #expect(store2.find(byFingerprint: fp)?.deviceName == "Xiaomi 15")
-        #expect(store2.find(byHost: "192.168.31.105", port: 27849)?.id == "dev-xiaomi-15")
+        #expect(store2.find(byHost: "192.168.31.105", port: 27849)?.id == fp)
+        var moved = device
+        moved.lastHost = "192.168.31.199"
+        moved.authToken = ""
+        try store2.upsert(moved)
+        #expect(store2.find(byFingerprint: fp)?.authToken == "secret-token-xyz")
+        #expect(store2.find(byHost: "192.168.31.105", port: 27849) == nil)
+        #expect(store2.find(byFingerprint: String(repeating: "cd", count: 32)) == nil)
 
         // Revoke single device and verify persistence
-        try store2.revoke(id: "dev-xiaomi-15")
+        try store2.revoke(id: fp)
         #expect(store2.allDevices().isEmpty)
 
         let store3 = TrustStore(storageURL: url)
@@ -198,7 +209,7 @@ struct TrustStoreTests {
             lastPort: 19877
         ))
         #expect(store.allDevices().count == 1)
-        #expect(merged.id == "dev-original")
+        #expect(merged.id == fp)
         #expect(merged.deviceName == "Xiaomi 15")
         #expect(merged.model == "24129PN74C")
         #expect(merged.authToken == "initial-token")
@@ -211,7 +222,7 @@ struct TrustStoreTests {
         try Data("lock".utf8).write(to: url.appendingPathComponent("occupied"))
 
         #expect(throws: Error.self) {
-            try store.revoke(id: "dev-original")
+            try store.revoke(id: fp)
         }
         #expect(store.allDevices().count == 1)
 

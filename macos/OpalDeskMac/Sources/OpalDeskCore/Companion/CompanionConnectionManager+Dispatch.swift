@@ -252,7 +252,7 @@ extension CompanionConnectionManager {
         guard let resolvedTarget else { return }
 
         // Persist refreshed permanent token if Android rotated it.
-        if !auth.authToken.isEmpty && !resolvedTarget.certFingerprint.isEmpty {
+        if auth.permanent && !auth.authToken.isEmpty && !resolvedTarget.certFingerprint.isEmpty {
             let updated = TrustedDevice(
                 id: resolvedTarget.deviceId,
                 deviceName: resolvedTarget.deviceName,

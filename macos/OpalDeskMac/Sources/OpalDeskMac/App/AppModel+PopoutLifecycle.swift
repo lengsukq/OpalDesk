@@ -147,7 +147,6 @@ extension AppModel {
             )
         case .usbTether(let dev):
             let trusted = discovery.trustStore.find(byFingerprint: dev.certFingerprint)
-                ?? discovery.trustStore.find(byHost: dev.host, port: dev.port)
             let fp = trusted?.certFingerprint ?? dev.certFingerprint
             return RemoteAppPickerContext(
                 target: target,
@@ -272,10 +271,11 @@ extension AppModel {
             return (ep, dev.isWirelessAdb ? .wifiAdb : .usb, "", "", dev.serial, nil, nil)
 
         case .bonjour(let dev):
-            let trusted = discovery.trustStore.find(byFingerprint: dev.fingerprintPrefix)
+            var trusted = discovery.trustStore.find(byFingerprint: dev.fingerprintPrefix)
             var pin = trusted?.certFingerprint ?? dev.fingerprintPrefix
             if pin.count < FingerprintUtil.minimumPrefixHexLength {
                 pin = try await OpalCastSession.probeCertificateFingerprint(nwEndpoint: dev.nwEndpoint)
+                trusted = discovery.trustStore.find(byFingerprint: pin)
             }
             let ep = OpalCastEndpoint(
                 target: .bonjour(serviceName: dev.serviceName, domain: dev.domain),
@@ -286,7 +286,6 @@ extension AppModel {
 
         case .usbTether(let dev):
             let trusted = discovery.trustStore.find(byFingerprint: dev.certFingerprint)
-                ?? discovery.trustStore.find(byHost: dev.host, port: dev.port)
             let pin = trusted?.certFingerprint ?? dev.certFingerprint
             let ep = OpalCastEndpoint(
                 target: .hostPort(host: dev.host, port: dev.port),

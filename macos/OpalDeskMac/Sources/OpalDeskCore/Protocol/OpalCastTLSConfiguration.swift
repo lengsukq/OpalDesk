@@ -162,12 +162,6 @@ public enum OpalCastTLSConfiguration {
         {
             return knownByFp.certFingerprint
         }
-        if case let .hostPort(host, port) = endpoint.target,
-           let knownByHost = trustStore.find(byHost: host, port: port),
-           FingerprintUtil.isValidFullHex(knownByHost.certFingerprint)
-        {
-            return knownByHost.certFingerprint
-        }
         return normalized
     }
 

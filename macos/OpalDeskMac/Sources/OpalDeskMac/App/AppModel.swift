@@ -365,6 +365,15 @@ public final class AppModel {
             return
         }
         deviceConnections.remove(device.certFingerprint)
+        if activeConnection.map({ FingerprintUtil.normalize($0.fingerprint) == FingerprintUtil.normalize(device.certFingerprint) }) == true {
+            forceDisconnectAndReturnHome()
+        }
+        for controller in popoutManager.controllers where Self.castKeyMatchesFingerprint(controller.deviceKey, device.certFingerprint) {
+            popoutManager.closeWindow(id: controller.id, sendDisconnect: true)
+        }
+        if companionManager.activeTarget?.certFingerprint == device.certFingerprint {
+            companionManager.disconnect()
+        }
         backgroundAdbForwards.removeValue(forKey: device.certFingerprint)
         cleanupUnusedPopoutAdbForwards()
         refreshBackgroundDevices()
@@ -376,6 +385,8 @@ public final class AppModel {
         }
         deviceConnections.disconnectAll()
         companionManager.disconnect()
+        popoutManager.closeAll(sendDisconnect: true)
+        if activeConnection != nil { forceDisconnectAndReturnHome() }
         releaseBackgroundAdbForwards()
         refreshBackgroundDevices()
     }
@@ -471,7 +482,7 @@ public final class AppModel {
             )
             return
         }
-        if device.fingerprintPrefix.count < FingerprintUtil.minimumPrefixHexLength {
+        if device.fingerprintPrefix.count < FingerprintUtil.fullHexLength {
             Task { await probeAndPromptBonjour(device) }
             return
         }
@@ -487,10 +498,6 @@ public final class AppModel {
         bannerError = nil
         let source = PairingPromptContext.Source.manualHostPort(host: device.host, port: device.port)
         if let trusted = discovery.trustStore.find(byFingerprint: device.certFingerprint), !trusted.authToken.isEmpty {
-            openTrustedWirelessSession(source: source, trusted: trusted)
-            return
-        }
-        if let trusted = discovery.trustStore.find(byHost: device.host, port: device.port), !trusted.authToken.isEmpty {
             openTrustedWirelessSession(source: source, trusted: trusted)
             return
         }
@@ -510,11 +517,6 @@ public final class AppModel {
         }
         bannerError = nil
         let source = PairingPromptContext.Source.manualHostPort(host: trimmedHost, port: port)
-        if let trusted = discovery.trustStore.find(byHost: trimmedHost, port: port), !trusted.authToken.isEmpty {
-            openTrustedWirelessSession(source: source, trusted: trusted)
-            return
-        }
-
         isProbingManualHost = true
         statusMessage = OpalL10n.format("app.manual.probing_fmt", trimmedHost, Int(port))
         defer {
@@ -723,6 +725,10 @@ public final class AppModel {
         }
         do {
             let fp = try await OpalCastSession.probeCertificateFingerprint(nwEndpoint: device.nwEndpoint)
+            if let trusted = discovery.trustStore.find(byFingerprint: fp), !trusted.authToken.isEmpty {
+                openTrustedWirelessSession(source: .bonjour(device), trusted: trusted)
+                return
+            }
             pairingContext = PairingPromptContext(
                 source: .bonjour(device),
                 displayName: device.displayName,

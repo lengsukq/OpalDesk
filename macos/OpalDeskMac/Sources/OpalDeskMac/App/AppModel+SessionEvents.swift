@@ -294,7 +294,7 @@ extension AppModel {
         } else if let forward = activeAdbForward {
             activeConnection?.fingerprint = Self.adbManagementID(serial: forward.serial, fingerprint: "")
         }
-        if !auth.authToken.isEmpty {
+        if auth.permanent && !auth.authToken.isEmpty {
             discovery.upsertTrustedDevice(
                 deviceName: resolvedName,
                 model: pendingAuth.deviceModel,

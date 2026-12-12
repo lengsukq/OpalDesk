@@ -295,8 +295,13 @@ extension AppModel {
         }) ?? (preferredDeviceKey == nil ? discovery.bonjourDevices.first(where: { discovery.isTrusted($0) }) : nil)
 
         if let bonjour = bonjourMatch {
-            let trusted = discovery.trustStore.find(byFingerprint: bonjour.fingerprintPrefix)
-            let pin = trusted?.certFingerprint ?? bonjour.fingerprintPrefix
+            var trusted = discovery.trustStore.find(byFingerprint: bonjour.fingerprintPrefix)
+            var pin = trusted?.certFingerprint ?? bonjour.fingerprintPrefix
+            if pin.count < FingerprintUtil.minimumPrefixHexLength,
+               let probed = try? await OpalCastSession.probeCertificateFingerprint(nwEndpoint: bonjour.nwEndpoint) {
+                pin = probed
+                trusted = discovery.trustStore.find(byFingerprint: probed)
+            }
             if pin.count >= FingerprintUtil.minimumPrefixHexLength {
                 let ep = OpalCastEndpoint(
                     target: .bonjour(serviceName: bonjour.serviceName, domain: bonjour.domain),
@@ -527,12 +532,18 @@ extension AppModel {
             if let fp = entry.certFingerprint, !fp.isEmpty, !dev.fingerprintPrefix.isEmpty {
                 if FingerprintUtil.matches(actualFullHex: fp, expected: dev.fingerprintPrefix) { return true }
             }
-            if let svc = entry.bonjourServiceName, !svc.isEmpty, dev.serviceName == svc && dev.domain == entry.bonjourDomain && (entry.certFingerprint?.isEmpty != false) { return true }
+            if let svc = entry.bonjourServiceName, !svc.isEmpty, dev.serviceName == svc && dev.domain == entry.bonjourDomain {
+                return entry.certFingerprint?.isEmpty != false || dev.fingerprintPrefix.count < FingerprintUtil.minimumPrefixHexLength
+            }
             return false
         }) {
-            let trusted = discovery.trustStore.find(byFingerprint: bonjour.fingerprintPrefix)
+            var trusted = discovery.trustStore.find(byFingerprint: bonjour.fingerprintPrefix)
                 ?? (entry.certFingerprint.flatMap { discovery.trustStore.find(byFingerprint: $0) })
-            let pin = trusted?.certFingerprint ?? entry.certFingerprint ?? bonjour.fingerprintPrefix
+            var pin = trusted?.certFingerprint ?? entry.certFingerprint ?? bonjour.fingerprintPrefix
+            if pin.count < FingerprintUtil.minimumPrefixHexLength {
+                pin = try await OpalCastSession.probeCertificateFingerprint(nwEndpoint: bonjour.nwEndpoint)
+                trusted = discovery.trustStore.find(byFingerprint: pin)
+            }
             guard pin.count >= FingerprintUtil.minimumPrefixHexLength else {
                 throw NSError(domain: "OpalDeskPopout", code: -10, userInfo: [
                     NSLocalizedDescriptionKey: OpalL10n.text("app.popout.bad_fp")

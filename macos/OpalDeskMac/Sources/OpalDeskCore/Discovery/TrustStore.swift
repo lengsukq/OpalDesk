@@ -149,9 +149,10 @@ public final class TrustStore: Sendable {
         let normalized = FingerprintUtil.normalize(fingerprint)
         guard normalized.count >= FingerprintUtil.minimumPrefixHexLength else { return nil }
         return state.withLock { snapshot in
-            snapshot.devices.first { device in
+            let matches = snapshot.devices.filter { device in
                 FingerprintUtil.matches(actualFullHex: device.certFingerprint, expected: normalized)
             }
+            return matches.count == 1 ? matches[0] : nil
         }
     }
 
@@ -165,14 +166,19 @@ public final class TrustStore: Sendable {
     public func upsert(_ device: TrustedDevice) throws -> TrustedDevice {
         var incoming = device
         incoming.certFingerprint = FingerprintUtil.normalize(device.certFingerprint)
+        guard FingerprintUtil.isValidFullHex(incoming.certFingerprint) else {
+            throw NSError(domain: "OpalDeskTrust", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "Full certificate fingerprint required"])
+        }
+        incoming.id = incoming.certFingerprint
         incoming.lastConnectedAt = Date()
 
         return try commitMutation { snapshot in
             if let index = snapshot.devices.firstIndex(where: {
-                $0.id == incoming.id
-                    || (!incoming.certFingerprint.isEmpty && $0.certFingerprint == incoming.certFingerprint)
+                !incoming.certFingerprint.isEmpty && $0.certFingerprint == incoming.certFingerprint
             }) {
                 var existing = snapshot.devices[index]
+                existing.id = incoming.id
                 existing.deviceName = incoming.deviceName.isEmpty ? existing.deviceName : incoming.deviceName
                 existing.model = incoming.model.isEmpty ? existing.model : incoming.model
                 if !incoming.certFingerprint.isEmpty {
@@ -199,7 +205,7 @@ public final class TrustStore: Sendable {
 
     public func revoke(id: String) throws {
         try commitMutation { snapshot in
-            snapshot.devices.removeAll { $0.id == id }
+            snapshot.devices.removeAll { $0.id == id || $0.certFingerprint == id }
         }
     }
 
@@ -244,11 +250,26 @@ public final class TrustStore: Sendable {
         decoder.dateDecodingStrategy = .iso8601
         do {
             var decoded = try decoder.decode(TrustStoreSnapshot.self, from: data)
+            var migrated = false
+            var identities = Set<String>()
+            let canonical = decoded.devices.sorted { $0.lastConnectedAt > $1.lastConnectedAt }.compactMap { device -> TrustedDevice? in
+                var record = device
+                let fp = FingerprintUtil.normalize(record.certFingerprint)
+                guard FingerprintUtil.isValidFullHex(fp), identities.insert(fp).inserted else {
+                    migrated = true
+                    return nil
+                }
+                if record.id != fp || record.certFingerprint != fp { migrated = true }
+                record.id = fp
+                record.certFingerprint = fp
+                return record
+            }
+            if migrated { decoded.devices = canonical }
             if decoded.clientId.isEmpty {
                 decoded.clientId = UUID().uuidString.lowercased()
                 return (decoded, true)
             }
-            return (decoded, false)
+            return (decoded, migrated)
         } catch {
             OpalDeskLog.trust.error(
                 "Corrupt trust store JSON at \(url.path, privacy: .public): \(error.localizedDescription, privacy: .public); backing up before reset"
