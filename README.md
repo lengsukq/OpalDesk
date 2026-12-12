@@ -4,7 +4,15 @@
 
 > [3D 产品舞台](https://lengsukq.github.io/OpalDesk/) · [真机画廊与交互式布局示意](https://lengsukq.github.io/OpalDesk/overview.html) · [Web 接收端与局域网激活](https://lengsukq.github.io/OpalDesk/cast/) · [下载 Releases](https://github.com/lengsukq/OpalDesk/releases/latest) · [更新日志](CHANGELOG.md)
 
-OpalDesk 是面向 Android 手机、平板和外接屏的桌面工作站。它在标准全屏应用任务与独立 VirtualDisplay 上管理窗口，由 OpalDesk 客户端绘制窗口边框、Dock、工作区和任务视图。项目优先使用 Wireless Debugging、Shizuku 或 ADB 启动 shell 守护进程，不要求常规使用 Root，也不依赖厂商私有 Freeform 窗口模式。
+OpalDesk 是面向 Android 手机、平板和外接屏的桌面工作站。它在标准全屏应用任务与独立 VirtualDisplay 上管理窗口，由 OpalDesk 客户端绘制窗口边框、Dock、工作区和任务视图。项目优先使用 Shizuku/Sui、Wireless Debugging 或 ADB 启动 shell 守护进程，不要求常规使用 Root，也不依赖厂商私有 Freeform 窗口模式。
+
+## 把 Android 设备变成真正的桌面工作站
+
+- **一部手机，多种使用方式**：在手机/平板本机运行多窗口桌面，也可以连接 USB-C 外屏，或从另一台 Android 设备、Mac、Windows 和浏览器远程操作。
+- **投屏之外的设备互联**：使用 OpalCast 连接设备、访问文件、同步剪贴板与通知；投屏结束后仍可保留后台连接（依平台支持）。
+- **独立窗口，而非单纯镜像**：应用拥有独立虚拟屏，支持窗口布局、任务组、单应用显示配置及资源调度。
+
+正式版：[1.0.38](https://github.com/lengsukq/OpalDesk/releases/tag/v1.0.38) · 内测版：[1.0.39-r2](https://github.com/Su163/OpalDesk/releases/tag/beta-v1.0.39-r2)（建议主机与控制端使用同一版本并重新激活引擎）。
 
 ## 两种工作模式，一套窗口引擎
 
@@ -27,7 +35,7 @@ OpalDesk 是面向 Android 手机、平板和外接屏的桌面工作站。它�
 | OpalCast Web 控制端 | 支持所需 WebCodecs 的现代浏览器 | 无需安装桌面客户端；通过局域网连接 OpalDesk |
 | Linux / 平板浏览器 | 支持所需 WebCodecs 的现代浏览器 | 使用 Web 接收端；具体编解码能力取决于浏览器和设备 |
 
-主机端 Android 版本与 OpalCast 接收端的 Android 版本要求不同。外接显示器、无线显示、高刷新率、编码器和跨屏输入支持均取决于设备、ROM、连接方式与目标应用。
+主机端 Android 版本与 OpalCast 接收端的 Android 版本要求不同。暂不提供鸿蒙系统专项适配。外接显示器、无线显示、高刷新率、编码器和跨屏输入支持均取决于设备、ROM、连接方式与目标应用。
 
 ## 真机截图
 
@@ -54,19 +62,32 @@ OpalDesk 是面向 Android 手机、平板和外接屏的桌面工作站。它�
 - **桌面工具**：包括统一应用搜索、Dock 与桌面快捷方式、窗口布局保存、桌面小组件、通知中心、控制中心及深浅主题。
 - **免 Root 优先**：可通过设备内 Wireless Debugging、Shizuku/Sui 或电脑 ADB 激活。通过 Root 启动时，守护进程会在注册服务前尝试降权至 Android shell 身份；Root 增强设置为可选项。
 
-### 当前开发版（尚未正式发布）
+### 已发布功能（1.0.37–1.0.38）
 
-- **官方插件中心**：Moonlight 与 IPv6 公网远程控制采用独立签名插件、独立版本和声明式设置；正式发布模式需先完成两个插件的公开资产验证。
+- **官方插件中心**：Moonlight 与 IPv6 公网远程控制采用独立签名插件、独立版本和声明式设置；插件独立安装和更新，普通局域网投屏无需安装插件。
 - **多设备工作台**：一个 OpalCast 可维护多个后台设备连接，任一时刻只选择一台作为投屏目标。文件、通知和剪贴板操作按已验证设备归属；不同平台的连接方式与功能范围有所差异。
 - **桌面体验**：窗口动效速度、关闭收缩幅度和玻璃通透度可调；增加区域截图、显示器名片与 Dock 计数器等工具。
-- **传输与更新**：强化断点恢复和下载防覆盖，Android、macOS、Windows 接收端增加手动检查更新入口（Web 无安装器更新）。Windows 原生构建、正式插件发布和多设备真机验收仍待完成。
+- **传输与更新**：强化断点恢复和下载防覆盖，Android、macOS、Windows 接收端增加手动检查更新入口（Web 无安装器更新）。Windows 已提供安装包，具体功能和多设备真机兼容性仍因平台及设备而异。
+
+- **原生输入与画质**：保留 Android 原生触摸、键盘、滚轮及手写笔事件语义；H.264/HEVC 默认，支持可选 AV1 硬件串流预览（依设备和接收端能力协商）。
+- **独立息屏**：使用投屏内的息屏功能，硬件息屏失败时可使用伪息屏；不等同于系统锁屏。
+- **AI 自动化（预览）**：本机 MCP 接口支持授权后的状态查询、窗口控制、截图和调试；通过 ADB 转发连接，详见 [MCP 使用说明](docs/automation-mcp-plan.md)。
+
+### 1.0.39 内测新增
+
+- **窗口与桌面**：单应用固定渲染分辨率与 DPI、窗口和实例布局记忆、窗口性能 HUD、Dock 顺序稳定、Pogo-Pin 触控板识别、任务组与 Helper 恢复优化。
+- **跨设备互联**：设备独立工作台、USB 后台连接、投屏目标切换、设备归属隔离、统一文件任务与断点续传；Windows 新增内置 ADB 和便携 ZIP。
+- **连接可靠性**：Moonlight 发现和低延迟优化；协商失败处理；原生接收端按完整证书身份保存信任，地址变化不等于新设备。纯 Web 端仍需要重新授权。
+- **激活与反馈**：按实际 UID 检查启动目录，修复输入法组合输入与重复重启问题，反馈新增使用场景，Android 控制端也支持诊断日志和反馈关联。
+
+上述为内测功能，不代表已通过所有设备的真机验收。具体变化见 [更新日志](CHANGELOG.md)。
 
 ## 快速开始
 
 **手机 A 被控制，手机 B 控制 A：** A 安装 `OpalDesk_v<版本>.apk`，B 安装 `OpalCast_v<版本>.apk`。电脑控制 A 时安装 `OpalCast_v<版本>-macos.zip` 或 `OpalCast_v<版本>-windows-x64-setup.exe` / `.msi`，也可打开 [OpalCast Web](https://lengsukq.github.io/OpalDesk/cast/)。旧版电脑客户端曾使用 OpalDesk 名称；Android 两个包的名称不变。
 
 1. 从 [GitHub Releases](https://github.com/lengsukq/OpalDesk/releases/latest) 下载 Android 主机 APK 并安装。
-2. 打开 OpalDesk，按激活引导启动引擎。首次使用可选设备内 Wireless Debugging；也可用 Shizuku/Sui 或电脑 ADB。设备重启后通常需要重新激活。
+2. 打开 OpalDesk，按激活引导启动引擎。已配置 Shizuku/Sui 时优先使用；也可选择设备内 Wireless Debugging 或电脑 ADB。设备重启后通常需要重新激活。
 3. 在 OpalDesk 控制台进入桌面工作站，打开应用并通过 Dock、窗口菜单或键盘快捷键管理窗口。
    - 窗口可自由拉伸、吸附、最大化或全屏；如文字过大或过小，可在标题栏的百分比按钮中调整应用界面缩放。
    - 若应用在尺寸变化后未及时更新布局，可通过窗口菜单的「重新加载应用」或关闭后重新打开；具体是否支持动态单双栏切换取决于应用。
@@ -130,6 +151,11 @@ Android JVM 单元测试：`./gradlew :bridge:test :helper:testDebugUnitTest`。
 - [官方插件注册与开发指南](plugins/REGISTRATION.md)
 - [OpalCast 应用内更新](docs/OPALCAST_IN_APP_UPDATE.md)
 - [OpalCast 四端布局与验收](docs/OPALCAST_UI_OPTIMIZATION_PLAN.md)
+- [跨设备互联架构](docs/INTERCONNECT_ARCHITECTURE.md)
+- [设备身份与信任](docs/device-trust.md)
+- [原生输入路由](docs/native-peripheral-routing.md)
+- [AV1 串流预览](docs/av1-beta.md)
+- [AI MCP 自动化预览](docs/automation-mcp-plan.md)
 - [更新日志](CHANGELOG.md)
 - [Windows 客户端开发说明](windows/README.md)
 - [第三方组件声明](THIRD_PARTY_NOTICES.md)

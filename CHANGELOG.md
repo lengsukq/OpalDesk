@@ -8,6 +8,19 @@ All notable changes to **OpalDesk** will be documented in this file.
 
 ## [Unreleased]
 
+## [1.0.39-r2 preview] - 2026-12-12
+
+- **Desktop and windows:** add pinned per-app render resolutions, per-window performance HUD, instance layout persistence and safer session restoration; stabilize Dock ordering and recognize native Pogo-Pin touchpads.
+- **Interconnect:** consolidate companion sessions, device-scoped clipboard and file operations, persistent/resumable transfer tasks and background connections; improve cancellation and ownership across Android, macOS, Windows and Web.
+- **Streaming:** retry Moonlight LAN discovery, bound video bursts, propagate codec choices and handle HELLO failures.
+- **Windows:** bundle verified ADB, support portable ZIP packaging, and improve native bridge trust and session routing.
+- **Trust:** bind native credentials to verified certificate identity rather than address; preserve trust on address changes; require fresh consent in pure Web sessions.
+- **Activation and input:** unify UID-aware bootstrap and validate runtime storage, preserve IME composition and avoid redundant restarts.
+- **Diagnostics:** capture casting usage scenarios, share diagnostics and link Android receiver feedback.
+- **Plugins:** pin the official trust anchor and verify packaged hosts.
+
+[Preview release and platform assets](https://github.com/Su163/OpalDesk/releases/tag/beta-v1.0.39-r2). These changes are not part of stable 1.0.38; hardware-specific behavior still requires device validation.
+
 ## [1.0.38]
 
 - Preserve native Android motion and key events, separate remote protocol input from physical peripherals, and share guarded direct input routing between OpalCast and Moonlight.
