@@ -20,12 +20,26 @@ import java.util.Locale
  */
 object DaemonBootstrapScripts {
     const val STORAGE_ROOT = "/data/local/tmp/opaldesk"
-    private val STORAGE_GUARD = listOf("", "/bin", "/config", "/logs", "/cache", "/backup")
-        .joinToString(" && ") { suffix ->
+    private val STORAGE_DIRECTORIES = listOf("", "/bin", "/config", "/logs", "/cache", "/backup")
+
+    // The daemon always runs as shell (2000), even when activated by root adbd/Sui.
+    // Check the numeric owner rather than test -O (not supported by every vendor shell).
+    // Root may repair only the known runtime directories, never symlinks or arbitrary owners.
+    internal fun buildStorageGuard(allowRootRepair: Boolean = false): String =
+        STORAGE_DIRECTORIES.joinToString(" && ") { suffix ->
             val path = STORAGE_ROOT + suffix
-            "test ! -L $path && (mkdir -m 700 $path 2>/dev/null || test -d $path) && " +
-                "test -d $path && test -O $path && chmod 700 $path"
+            val shellOwned = "stat -c %u $path 2>/dev/null | grep -qx 2000"
+            val ownership = if (allowRootRepair) {
+                "(($shellOwned) || ((id -u | grep -qx 0) && " +
+                    "(stat -c %u $path 2>/dev/null | grep -qx 0) && " +
+                    "(stat -c %a $path 2>/dev/null | grep -Eq '^[0-7][0145][0145]$') && " +
+                    "chmod 700 $path && chown -h 2000:2000 $path))"
+            } else "($shellOwned)"
+            "(test ! -L $path && (mkdir -m 700 $path 2>/dev/null || test -d $path) && " +
+                "test ! -L $path && test -d $path && $ownership && " +
+                "($shellOwned) && chmod 700 $path || { echo ERR_STORAGE_DIR:$path >&2; false; })"
         }
+    private val STORAGE_GUARD = buildStorageGuard()
     private const val TAG = "OpalBootstrapScript"
     private const val ASSET_JAR_NAME = "opaldesk.jar"
     private const val HELPER_PKG = "io.github.lengsukq.opaldesk"
@@ -183,7 +197,7 @@ object DaemonBootstrapScripts {
         } else {
             "rm -f '$qTmp' 2>/dev/null; $fallbackExtract; "
         }
-        return ensureStaged + buildShellSwapAndLaunchScript("'$qTmp'", expectedSha256)
+        return ensureStaged + buildUidAwareLaunchScript(qTmp, expectedSha256)
     }
 
     /** ADB may return rc=0 with missing/truncated stdout; only a new Binder proves success. */
@@ -199,7 +213,7 @@ object DaemonBootstrapScripts {
         return "if ! (umask 022; set -C; : > '$tmpPath') 2>/dev/null || [ -L '$tmpPath' ]; then " +
             "rm -f '$tmpPath' 2>/dev/null; echo ERR_TMP_SYMLINK; exit 21; fi; " +
             buildMultiApkUnzipFallback(userId, "'$tmpPath'") + "; " +
-            buildShellSwapAndLaunchScript("'$tmpPath'", expectedSha256)
+            buildUidAwareLaunchScript(tmpPath, expectedSha256)
     }
 
     /**
@@ -233,19 +247,25 @@ object DaemonBootstrapScripts {
         } else {
             "rm -f '$qTmp' 2>/dev/null; $fallbackExtract; "
         }
+        return ensureStaged + buildUidAwareLaunchScript(qTmp, expectedSha256)
+    }
+
+    private fun buildUidAwareLaunchScript(qTmp: String, expectedSha256: String): String {
         val prepInner = buildShellPrepScript("'$qTmp'", expectedSha256)
         val qPrepInner = prepInner.replace("'", "'\\''")
-        val qFullInner = buildShellSwapAndLaunchScript("'$qTmp'", expectedSha256).replace("'", "'\\''")
+        val fullInner = buildShellSwapAndLaunchScript("'$qTmp'", expectedSha256)
         val rootLaunch = buildDaemonProcessLaunchScript(rootEnhance = false, preserveRootGroupsDropInDaemon = true)
-        return ensureStaged +
-            "UID_NOW=\$(id -u 2>/dev/null || echo 2000); " +
+        return "UID_NOW=\$(id -u 2>/dev/null || echo -1); " +
             "if [ \"\$UID_NOW\" = \"0\" ]; then " +
-            "chmod 444 '$qTmp' 2>/dev/null; chown -h 2000:2000 '$qTmp' 2>/dev/null || true; " +
+            "(${buildStorageGuard(allowRootRepair = true)}) || { rm -f '$qTmp'; exit 20; }; " +
+            "chmod 444 '$qTmp' && chown -h 2000:2000 '$qTmp' " +
+            "|| { rm -f '$qTmp'; echo ERR_STAGE_CHOWN; exit 21; }; " +
             buildRunAsShellHelper() +
             "run_as_shell '$qPrepInner'; RC=\$?; " +
             "if [ \"\$RC\" -eq 0 ]; then $rootLaunch; RC=\$?; fi; " +
-            "else " +
-            "/system/bin/sh -c '$qFullInner'; RC=\$?; " +
+            "elif [ \"\$UID_NOW\" = \"2000\" ]; then " +
+            "($fullInner); RC=\$?; " +
+            "else echo ERR_BOOTSTRAP_UID:\$UID_NOW; RC=20; " +
             "fi; " +
             "rm -f '$qTmp' 2>/dev/null; exit \$RC"
     }
@@ -292,6 +312,7 @@ object DaemonBootstrapScripts {
             "chmod 444 '$rootTmp' && chown -h 2000:2000 '$rootTmp' " +
             "|| { rm -f '$rootTmp' 2>/dev/null; echo ERR_STAGE_CHOWN; exit 21; }; " +
             preDropEnhance +
+            "(${buildStorageGuard(allowRootRepair = true)}) || { rm -f '$rootTmp'; exit 20; }; " +
             buildRunAsShellHelper() +
             "run_as_shell '$qPrepInner'; RC=\$?; " +
             "if [ \"\$RC\" -eq 0 ]; then $rootLaunch; RC=\$?; fi; " +

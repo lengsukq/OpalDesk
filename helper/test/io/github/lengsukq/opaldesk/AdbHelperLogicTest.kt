@@ -218,6 +218,41 @@ class AdbHelperLogicTest {
     }
 
     @Test
+    fun storageGuardUsesShellOwnerAndOnlyAllowsExplicitRootRepair() {
+        val shell = DaemonBootstrapScripts.buildStorageGuard()
+        val root = DaemonBootstrapScripts.buildStorageGuard(allowRootRepair = true)
+        for (path in listOf("", "/bin", "/config", "/logs", "/cache", "/backup")) {
+            val dir = DaemonBootstrapScripts.STORAGE_ROOT + path
+            assertTrue(shell.contains("test ! -L $dir"))
+            assertTrue(shell.contains("stat -c %u $dir 2>/dev/null | grep -qx 2000"))
+            assertTrue(shell.contains("ERR_STORAGE_DIR:$dir"))
+            assertTrue(root.contains("chown -h 2000:2000 $dir"))
+        }
+        assertFalse(shell.contains("test -O"))
+        assertFalse(shell.contains("chown"))
+        assertTrue(root.contains("id -u | grep -qx 0"))
+        assertTrue(root.contains("stat -c %a"))
+        assertFalse(root.contains("chown -R"))
+    }
+
+    @Test
+    fun uidAwareActivationScriptsAreShellSyntaxValid() {
+        val sha = "0123456789abcdef".repeat(4)
+        val scripts = listOf(
+            DaemonBootstrapScripts.buildPcAdbCommand().removePrefix("adb shell \"").removeSuffix("\""),
+            DaemonBootstrapScripts.buildWirelessPostPushScript("/data/local/tmp/opd_test.jar", true, 0, sha),
+            DaemonBootstrapScripts.buildWirelessAdbBootstrapScript(sha, 0),
+            DaemonBootstrapScripts.buildShizukuLaunchScript("/data/local/tmp/opd_test.jar", true, sha, 0),
+            DaemonBootstrapScripts.buildRootBootstrapScript("/data/user/0/opaldesk/stage.jar", sha, 0),
+        )
+        for (script in scripts) {
+            val process = ProcessBuilder("sh", "-n", "-c", script).redirectErrorStream(true).start()
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            org.junit.Assert.assertEquals(output, 0, process.waitFor())
+        }
+    }
+
+    @Test
     fun wirelessShizukuAndRootBootstrapScriptsPreservePrivilegeDropAndOptionalRootEnhance() {
         val validSha = "0123456789abcdef".repeat(4)
 
@@ -233,6 +268,9 @@ class AdbHelperLogicTest {
         val postPush = DaemonBootstrapScripts.buildWirelessPostPushScript("/data/local/tmp/opd_1234.jar", pushedOk = true, userId = 0, expectedSha256 = validSha)
         assertTrue(postPush.contains("'/data/local/tmp/opd_1234.jar'"))
         assertTrue(postPush.contains("pm path --user 0 io.github.lengsukq.opaldesk"))
+        assertTrue(postPush.contains("UID_NOW="))
+        assertTrue(postPush.contains("ERR_STAGE_CHOWN"))
+        assertTrue(postPush.contains("ERR_BOOTSTRAP_UID"))
         assertFalse(postPush.contains("unzip -tq"))
 
         val shizukuStage = DaemonBootstrapScripts.buildShizukuStageScript("/data/local/tmp/opd_abcd.jar")
