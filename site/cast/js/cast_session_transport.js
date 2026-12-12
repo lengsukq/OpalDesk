@@ -42,7 +42,6 @@ import { resolvePopoutLaunchGeometry } from './standalone_prefs.js';
 import {
   detectBrowserName,
   FILE_CHUNK_SIZE,
-  getSavedToken,
   isSafariBrowser,
 } from './cast_storage.js';
 import { flushPendingCustomAdbPath } from './cast_desktop_discovery.js';
@@ -126,7 +125,7 @@ export async function ensureDesktopTlsTunnel(app, host, port, wsPath, explicitPi
       displayName: evalRes.mdnsDevice?.displayName || host,
       model: evalRes.mdnsDevice?.model || '',
       certFingerprint: evalRes.actualFingerprint,
-      authToken: app.desktop.getTrustedToken(host, port) || getSavedToken(host, port),
+      authToken: '',
       permanent: false,
       lastConnectedAtMs: Date.now(),
     });
@@ -282,9 +281,11 @@ export async function openCastWebSocket(app, wsUrl, host, port, isUsb, audioOver
   });
 
   const reqSpec = computeInitialStreamSpec(app);
-  const savedToken = isUsb
+  let savedToken = isUsb
     ? ''
-    : ((app.desktop.enabled && app.desktop.getTrustedToken(host, port)) || getSavedToken(host, port));
+    : (app.desktop.enabled
+        ? app.desktop.getTrustedToken(app.activeVerifiedFingerprint)
+        : '');
   const wantAudio = shouldRequestSessionAudio(app.sessionRole, audioOverride ?? Boolean($('castAudioCheck')?.checked));
   app.audio.setMuted(!wantAudio);
   app.enterStageView(host, !savedToken && !isUsb);
@@ -296,6 +297,11 @@ export async function openCastWebSocket(app, wsUrl, host, port, isUsb, audioOver
     && Boolean($('reversePairingCheck')?.checked) && qrCanvas && qrCard;
 
   const sendHello = async () => {
+    if (!isUsb && app.desktop.enabled && app.sessionRole === SESSION_ROLE_STANDALONE_APP && app.desktop.takeCastHandover) {
+      const handover = await app.desktop.takeCastHandover(app.activeVerifiedFingerprint).catch(() => '');
+      if (app.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+      if (handover) savedToken = handover;
+    }
     let commitment = '';
     if (qrRequested) {
       try {
@@ -313,6 +319,7 @@ export async function openCastWebSocket(app, wsUrl, host, port, isUsb, audioOver
       }
     } else if ($('approvalDesc')) {
       $('approvalDesc').hidden = false;
+      $('approvalDesc').textContent = t(app.desktop.enabled ? 'stage.approvalDesc' : 'stage.approvalDescBrowser');
     }
     if (app.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
     const chosenCodec = codecOverride || $('castCodecSelect')?.value || 'h264';

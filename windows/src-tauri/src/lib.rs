@@ -343,6 +343,8 @@ pub fn run() {
             commands::device::list_trusted_devices,
             commands::device::upsert_trusted_device,
             commands::device::revoke_trusted_device,
+            commands::device::stage_cast_handover,
+            commands::device::take_cast_handover,
             commands::device::probe_tls_certificate,
             commands::device::start_tls_ws_tunnel,
             commands::device::get_adb_status,

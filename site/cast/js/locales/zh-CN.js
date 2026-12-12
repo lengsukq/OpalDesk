@@ -626,6 +626,7 @@ export default Object.freeze({
   'stage.dropCard': '释放鼠标即可将文件发送至手机 Download/OpalDesk 目录',
   'stage.approvalTitle': '等待手机端确认连接…',
   'stage.approvalDesc': '请在手机通知栏或 OpalDesk 弹窗中点击「永久允许」或「仅本次允许」。',
+  'stage.approvalDescBrowser': '请在手机端点击「仅本次允许」。浏览器无法验证持久化设备证书；如需记住信任，请使用原生接收端。',
   'stage.cancelConnectBtn': '取消连接',
   'stage.qualityTitleHead': '画质与分辨率',
   'stage.presetAuto': '自适应窗口',

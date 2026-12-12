@@ -186,7 +186,15 @@ export function loadSavedDevices() {
   try {
     const raw = localStorage.getItem(STORAGE_DEVICES);
     const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    // Browser history is not a trust store: JavaScript cannot inspect the
+    // TLS peer certificate. Remove legacy address-bound bearer credentials.
+    const routes = parsed.filter((d) => d && typeof d === 'object' && typeof d.host === 'string')
+      .map(({ authToken, permanent, ...route }) => route);
+    if (routes.length !== parsed.length || parsed.some((d) => d && typeof d === 'object' && ('authToken' in d || 'permanent' in d))) {
+      try { localStorage.setItem(STORAGE_DEVICES, JSON.stringify(routes)); } catch {}
+    }
+    return routes;
   } catch {
     return [];
   }
@@ -195,16 +203,12 @@ export function loadSavedDevices() {
 export function saveDeviceRecord(rec) {
   try {
     const list = loadSavedDevices().filter((d) => !(d.host === rec.host && d.port === rec.port));
-    list.unshift({ ...rec, updatedAt: Date.now() });
+    const { authToken, permanent, ...route } = rec;
+    list.unshift({ ...route, updatedAt: Date.now() });
     localStorage.setItem(STORAGE_DEVICES, JSON.stringify(list.slice(0, 8)));
   } catch {
     // Ignore storage quota errors
   }
-}
-
-export function getSavedToken(host, port) {
-  const found = loadSavedDevices().find((d) => d.host === host && Number(d.port) === Number(port));
-  return found?.authToken || '';
 }
 
 export function detectBrowserName() {

@@ -37,7 +37,7 @@ import {
   TYPE_VIDEO_FRAME,
   VIDEO_CODEC_AV1,
 } from './protocol.js';
-import { getSavedToken, saveDeviceRecord } from './cast_storage.js';
+import { saveDeviceRecord } from './cast_storage.js';
 import { t } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
@@ -154,16 +154,15 @@ export function handleDownlinkFrame(app, frame) {
 
       if (app.transportMode !== 'usb') {
         const prevToken =
-          (app.desktop.enabled && app.desktop.getTrustedToken(app.activeHost, app.activePort)) ||
-          getSavedToken(app.activeHost, app.activePort);
+          app.desktop.enabled
+            ? app.desktop.getTrustedToken(app.activeVerifiedFingerprint)
+            : '';
         saveDeviceRecord({
           host: app.activeHost,
           port: app.activePort,
           deviceName: auth.deviceName || app.activeHost,
-          authToken: auth.authToken || prevToken,
-          permanent: auth.permanent || Boolean(prevToken),
         });
-        if (app.desktop.enabled && app.activeVerifiedFingerprint) {
+        if (auth.permanent && app.desktop.enabled && app.activeVerifiedFingerprint) {
           app.desktop
             .upsertTrustedDevice({
               host: app.activeHost,
@@ -171,8 +170,8 @@ export function handleDownlinkFrame(app, frame) {
               displayName: auth.deviceName || app.activeHost,
               model: '',
               certFingerprint: app.activeVerifiedFingerprint,
-              authToken: auth.authToken || prevToken,
-              permanent: auth.permanent || Boolean(prevToken),
+              authToken: auth.authToken || '',
+              permanent: Boolean(auth.permanent),
               lastConnectedAtMs: Date.now(),
             })
             .then(() => app.renderRecentDevices())

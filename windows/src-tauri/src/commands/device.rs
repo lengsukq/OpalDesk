@@ -44,11 +44,34 @@ pub fn revoke_trusted_device(
     state: tauri::State<'_, DesktopState>,
     id: String,
 ) -> Result<(), String> {
+    let identities: Vec<String> = state.trust_store.list_devices().into_iter()
+        .filter(|device| device.id == id || device.cert_fingerprint == id)
+        .map(|device| device.cert_fingerprint).collect();
     state.trust_store.revoke(&id)?;
+    for fp in identities {
+        state.tls_bridges.close_identity(&fp);
+    }
     state
         .log_store
         .info("Trust", &format!("Revoked trusted device {id}"));
     Ok(())
+}
+
+#[tauri::command]
+pub fn stage_cast_handover(
+    state: tauri::State<'_, DesktopState>,
+    fingerprint: String,
+    token: String,
+) -> Result<(), String> {
+    state.trust_store.stage_handover(&fingerprint, token)
+}
+
+#[tauri::command]
+pub fn take_cast_handover(
+    state: tauri::State<'_, DesktopState>,
+    fingerprint: String,
+) -> String {
+    state.trust_store.take_handover(&fingerprint)
 }
 
 #[tauri::command]

@@ -518,6 +518,22 @@ impl TlsBridgeRegistry {
         count
     }
 
+    pub fn close_identity(&self, verified_fingerprint: &str) -> usize {
+        let fp = fingerprint::normalize(verified_fingerprint);
+        if fp.len() != fingerprint::FULL_SHA256_HEX_LENGTH { return 0; }
+        let Ok(mut guard) = self.tunnels.lock() else { return 0; };
+        let keys: Vec<TunnelKey> = guard.iter()
+            .filter(|(_, tunnel)| tunnel.verified_fingerprint == fp)
+            .map(|(key, _)| key.clone()).collect();
+        let count = keys.len();
+        for key in keys {
+            if let Some(tunnel) = guard.remove(&key) {
+                let _ = tunnel.shutdown_tx.send(true);
+            }
+        }
+        count
+    }
+
     pub fn active_tunnel_count(&self) -> usize {
         self.tunnels.lock().map(|g| g.len()).unwrap_or(0)
     }

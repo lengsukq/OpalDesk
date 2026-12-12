@@ -626,6 +626,7 @@ export default Object.freeze({
   'stage.dropCard': 'Drop files here to send to phone Download/OpalDesk',
   'stage.approvalTitle': 'Waiting for Phone Approval…',
   'stage.approvalDesc': 'Tap "Always Allow" or "Allow Once" on your phone notification or OpalDesk dialog.',
+  'stage.approvalDescBrowser': 'Tap "Allow Once" on your phone. Browser casting cannot verify a persistent device certificate; use a native receiver for remembered trust.',
   'stage.cancelConnectBtn': 'Cancel Connection',
   'stage.qualityTitleHead': 'Quality & Resolution',
   'stage.presetAuto': 'Fit Window',

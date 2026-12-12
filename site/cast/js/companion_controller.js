@@ -11,7 +11,7 @@
 
 import { formatEndpointAuthority } from './endpoint.js';
 import { OpalFileBrowserClient } from './file_browser_client.js';
-import { getSavedToken, saveDeviceRecord } from './cast_storage.js';
+import { saveDeviceRecord } from './cast_storage.js';
 import { CompanionDevicePool } from './companion_device_pool.js';
 import {
   TYPE_HELLO,
@@ -508,9 +508,9 @@ export class OpalCompanionController {
     const trusted = this.desktop.trustedDevices || [];
     let found = false;
     for (const dev of mdns) {
-      const match = trusted.find((item) => item.authToken &&
-        ((item.host === dev.host && Number(item.port) === Number(dev.port || 19878)) ||
-         (dev.fingerprintPrefix && item.certFingerprint?.startsWith(dev.fingerprintPrefix))));
+      const match = trusted.find((item) => item.permanent && item.authToken &&
+        dev.fingerprintPrefix && /^[0-9a-f]{16,64}$/i.test(dev.fingerprintPrefix) &&
+        item.certFingerprint?.toLowerCase().startsWith(dev.fingerprintPrefix.toLowerCase()));
       if (!match) continue;
       found = true;
       await this.connectTarget({
@@ -594,8 +594,9 @@ export class OpalCompanionController {
           : `wss://${formatEndpointAuthority(target.host, target.port || 19878)}/ws`;
       }
       const authToken = isUsb ? '' :
-        ((this.desktop.enabled && this.desktop.getTrustedToken(target.host, target.port || 19878)) ||
-          getSavedToken(target.host, target.port || 19878));
+        (this.desktop.enabled
+          ? this.desktop.getTrustedToken(entry.target.certFingerprint)
+          : '');
       if (!current()) return;
       const ws = new WebSocket(wsUrl);
       ws.binaryType = 'arraybuffer';
@@ -728,16 +729,14 @@ export class OpalCompanionController {
       if (reported) entry.target.certFingerprint = reported;
       if (entry.target.transport !== 'usb') {
         const { host, port, deviceName, certFingerprint } = entry.target;
-        const token = auth.authToken ||
-          (this.desktop.enabled && this.desktop.getTrustedToken(host, port)) || getSavedToken(host, port);
-        if (token) {
-          entry.retryAllowed = true;
-          saveDeviceRecord({ host, port, deviceName, authToken: token, permanent: Boolean(auth.permanent) });
-        }
-        if (auth.authToken && this.desktop.enabled && certFingerprint) {
+        const token = auth.permanent && this.desktop.enabled
+          ? (auth.authToken || this.desktop.getTrustedToken(certFingerprint)) : '';
+        entry.retryAllowed = Boolean(token);
+        saveDeviceRecord({ host, port, deviceName });
+        if (auth.permanent && token && this.desktop.enabled && certFingerprint) {
           this.desktop.upsertTrustedDevice({
             host, port, displayName: deviceName || host, model: '',
-            certFingerprint, authToken: auth.authToken, permanent: Boolean(auth.permanent),
+            certFingerprint, authToken: auth.authToken || '', permanent: true,
             lastConnectedAtMs: Date.now(),
           }).catch(() => {});
         }

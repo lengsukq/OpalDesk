@@ -758,7 +758,7 @@ export class OpalStandaloneController {
       }
       const authToken = resolved.isUsb
         ? ''
-        : (this.desktop.enabled && this.desktop.getTrustedToken(target.host, target.port || 19878)) || '';
+        : (this.desktop.enabled && this.desktop.getTrustedToken(this.lobbyCatalogTarget?.certFingerprint)) || '';
       fetchAppCatalogOverWs(this, resolved.wsUrl, resolved.isUsb, authToken);
     } catch (err) {
       if ($('lobbyAppsStatusText')) {

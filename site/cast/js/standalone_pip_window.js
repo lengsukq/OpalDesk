@@ -330,7 +330,8 @@ export function fetchAppCatalogOverWs(ctrl, wsUrl, isUsb, authToken) {
     ws.send(encodeFrame(TYPE_HELLO, 0, undefined, hello));
   };
 
-  ws.onmessage = (ev) => {
+  ws.onmessage = async (ev) => {
+    if (ctrl.lobbyCatalogWs !== ws) return;
     if (!(ev.data instanceof ArrayBuffer)) return;
     let frame;
     try {
@@ -350,8 +351,8 @@ export function fetchAppCatalogOverWs(ctrl, wsUrl, isUsb, authToken) {
       if (auth.deviceName && ctrl.lobbyCatalogTarget) {
         ctrl.lobbyCatalogTarget.deviceName = auth.deviceName;
       }
-      if (!isUsb && auth.authToken && ctrl.desktop.enabled && ctrl.lobbyCatalogTarget?.certFingerprint) {
-        ctrl.desktop
+      if (!isUsb && auth.permanent && auth.authToken && ctrl.desktop.enabled && ctrl.lobbyCatalogTarget?.certFingerprint) {
+        await ctrl.desktop
           .upsertTrustedDevice({
             host: ctrl.lobbyCatalogTarget.host,
             port: ctrl.lobbyCatalogTarget.port || 19878,
@@ -363,7 +364,10 @@ export function fetchAppCatalogOverWs(ctrl, wsUrl, isUsb, authToken) {
             lastConnectedAtMs: Date.now(),
           })
           .catch(() => {});
+      } else if (!isUsb && !auth.permanent && auth.authToken && ctrl.desktop.enabled && ctrl.lobbyCatalogTarget?.certFingerprint) {
+        await ctrl.desktop.stageCastHandover(ctrl.lobbyCatalogTarget.certFingerprint, auth.authToken).catch(() => {});
       }
+      if (ctrl.lobbyCatalogWs !== ws || ws.readyState !== WebSocket.OPEN) return;
       ws.send(encodeFrame(TYPE_LIST_APPS));
     } else if (frame.type === TYPE_APP_LIST) {
       ctrl.lobbyCatalogApps = decodeAppList(frame.payload);

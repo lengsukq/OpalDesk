@@ -16,6 +16,20 @@ test('scanUsbTetherDevices stays no-op outside Tauri desktop environment', async
   assert.deepEqual(res, []);
 });
 
+test('permanent token follows verified certificate across IP changes, never a reused address', () => {
+  const bridge = new OpalDesktopBridge({});
+  const fingerprint = 'a'.repeat(64);
+  bridge.trustedDevices = [
+    { host: '192.168.1.10', port: 19878, certFingerprint: fingerprint, authToken: 'permanent', permanent: true },
+    { host: '192.168.1.11', port: 19878, certFingerprint: 'b'.repeat(64), authToken: 'one-use', permanent: false },
+  ];
+  assert.equal(bridge.getTrustedToken(fingerprint), 'permanent');
+  assert.equal(bridge.getTrustedToken('c'.repeat(64)), '');
+  assert.equal(bridge.getTrustedToken(fingerprint.slice(0, 12)), '');
+  assert.equal(bridge.getTrustedToken('192.168.1.10'), '');
+  assert.equal(bridge.getTrustedToken('b'.repeat(64)), '');
+});
+
 test('scanUsbTetherDevices invokes native Tauri command in desktop environment', async () => {
   const calls = [];
   const fakeWin = {

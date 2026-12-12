@@ -26,6 +26,14 @@ export class OpalDesktopBridge {
     this.pollTimer = null;
   }
 
+  async stageCastHandover(fingerprint, token) {
+    return this.invoke('stage_cast_handover', { fingerprint, token });
+  }
+
+  async takeCastHandover(fingerprint) {
+    return this.invoke('take_cast_handover', { fingerprint });
+  }
+
   async suspendFileDownload({ sessionId }) {
     return this.invoke('suspend_file_download', { sessionId: String(sessionId || '') });
   }
@@ -101,13 +109,12 @@ export class OpalDesktopBridge {
     return this.trustedDevices;
   }
 
-  getTrustedToken(host, port) {
-    const cleanHost = String(host || '').trim();
-    const numPort = Number(port) || 19878;
-    const hit = this.trustedDevices.find(
-      (d) => d.host === cleanHost && Number(d.port) === numPort && d.authToken
-    );
-    return hit?.authToken || '';
+  getTrustedToken(verifiedFingerprint = '') {
+    const verified = String(verifiedFingerprint || '').toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(verified)) return '';
+    return this.trustedDevices.find((d) =>
+      d.permanent && d.authToken && String(d.certFingerprint || '').toLowerCase() === verified
+    )?.authToken || '';
   }
 
   async upsertTrustedDevice(device) {
