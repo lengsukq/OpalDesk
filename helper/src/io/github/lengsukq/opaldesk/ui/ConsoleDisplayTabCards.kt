@@ -270,7 +270,7 @@ internal fun ConsolePerAppDpiCard(
             OpalNumericControl(
                 value = workingProfile.globalCustomDpi.toFloat(),
                 range = ProfileConfigStore.MIN_DPI.toFloat()..ProfileConfigStore.MAX_DPI.toFloat(),
-                defaultValue = 240f, suffix = " DPI", step = 1f,
+                defaultValue = 240f, suffix = " DPI", step = 1f, exactDpi = true,
 
                 onCommit = { BridgeClient.setGlobalCustomDpiAsync(ctx, it.roundToInt()) },
             )

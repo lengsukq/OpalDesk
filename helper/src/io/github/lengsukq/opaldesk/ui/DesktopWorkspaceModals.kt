@@ -330,7 +330,10 @@ fun PerAppDpiEditorModal(
                 ) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         OpalText(stringResource(R.string.app_display_editor_scale), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        OpalText("${(draft ?: scale.toFloat()).roundToInt()}%", fontSize = 13.sp,
+                        val label = if (draft == null && currentCustomDpi > 0) {
+                            ProfileConfigStore.appDisplayPreferenceLabel(currentCustomDpi)
+                        } else "${(draft ?: scale.toFloat()).roundToInt()}%"
+                        OpalText(label, fontSize = 13.sp,
                             fontWeight = FontWeight.Bold, color = OpalPalette.AccentBlue)
                     }
                     OpalText(stringResource(R.string.app_display_editor_scale_hint),
@@ -340,10 +343,12 @@ fun PerAppDpiEditorModal(
                         onDraft = { draft = it }, modifier = Modifier.fillMaxWidth())
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         listOf(75, 100, 125, 150).forEach { preset ->
-                            OpalButton(label = "$preset%", compact = true, filled = currentCustomDpi > 0 && scale == preset,
+                            OpalButton(label = "$preset%", compact = true,
+                                filled = currentCustomDpi == ProfileConfigStore.encodeAppScalePercent(preset),
                                 enabled = isOpen, onClick = { commit(preset) }, modifier = Modifier.weight(1f))
                         }
                     }
+                    AppDpiInput(pkg, currentCustomDpi, isOpen, onChange)
                     if (currentCustomDpi == 0) {
                         OpalText(stringResource(R.string.app_display_editor_follow_global),
                             fontSize = 11.sp, color = OpalPalette.TextSecondary)
@@ -554,7 +559,7 @@ private fun GlobalDpiControlCard(
         if (isCustomGlobal) {
             OpalNumericControl(
                 value = globalCustomDpi.toFloat(), range = ProfileConfigStore.MIN_DPI.toFloat()..ProfileConfigStore.MAX_DPI.toFloat(),
-                defaultValue = 240f, suffix = " DPI", step = 1f,
+                defaultValue = 240f, suffix = " DPI", step = 1f, exactDpi = true,
 
                 onCommit = { onCommitDpi(it.roundToInt()) },
             )
@@ -630,7 +635,7 @@ private fun OpenWindowDpiControlCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 OpalText(
-                    text = "$effectiveScale%",
+                    text = if (customDpi > 0) ProfileConfigStore.appDisplayPreferenceLabel(customDpi) else "$effectiveScale%",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
@@ -654,8 +659,11 @@ private fun OpenWindowDpiControlCard(
             value = effectiveScale.toFloat(),
             range = 50f..200f,
             defaultValue = 100f, suffix = "%", step = 5f,
+            // A matching percentage still replaces a fixed DPI with a responsive preference.
+            commitUnchanged = customDpi in ProfileConfigStore.MIN_DPI..ProfileConfigStore.MAX_DPI,
             onCommit = { onCommitDpi(ProfileConfigStore.encodeAppScalePercent(it.roundToInt())) },
         )
+        AppDpiInput(win.pkg, customDpi, onCommit = onCommitDpi)
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(
                 modifier = Modifier

@@ -591,7 +591,7 @@ internal fun DexDisplayCastSettingsSection(bridge: BridgeClient, isZh: Boolean) 
         )
         if (curGlobalDpi > 0) io.github.lengsukq.opaldesk.ui.OpalNumericControl(
             value = curGlobalDpi.toFloat(), range = ProfileConfigStore.MIN_DPI.toFloat()..ProfileConfigStore.MAX_DPI.toFloat(),
-            defaultValue = 240f, suffix = " DPI", step = 1f,
+            defaultValue = 240f, suffix = " DPI", step = 1f, exactDpi = true,
             onCommit = { bridge.setGlobalCustomDpiAsync(ctx, it.roundToInt()) },
         )
 
