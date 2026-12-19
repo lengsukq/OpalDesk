@@ -1,0 +1,29 @@
+[package]
+name = "opal-video"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "AnnexB H.264/HEVC decoding (VAAPI → dmabuf, software → SHM) for the OpalDesk Linux client (owner: agent V)."
+
+# Allowed dependency set: docs/LINUX_AGENT_TASK_SPLIT.md §5.2.
+[dependencies]
+opal-contract = { path = "../opal-contract" }
+
+# ffmpeg-sys-next baseline: the lowest crate version whose generated-bindgen
+# build supports BOTH targets this crate must compile on:
+#   - ubuntu-24.04 CI: FFmpeg 6.1 / libavcodec 60
+#   - dev machine:     FFmpeg 8   / libavcodec 62
+# (crate 6.x/7.x unconditionally include libavcodec/avfft.h in the bindgen
+# header set, which FFmpeg 8 removed — they cannot build on the dev machine;
+# 8.1.0 conditionally includes version-skew headers, so one dependency line
+# covers both. The crate probes the *detected* system headers at build time
+# and sets per-version cfg flags.) opal-video sources must not call any API
+# introduced after FFmpeg 6.1 (docs/LINUX_AGENT_TASK_SPLIT.md §5.2).
+#
+# System dev packages required at build time: libavcodec-dev, libavutil-dev,
+# libswscale-dev, plus libclang + clang resource headers for bindgen (any
+# `apt install clang` provides them). libva is linked transitively through
+# libavutil; no direct libva-rust dependency is needed because the dmabuf
+# export path reads the AV_FRAME_DATA_DRM_PRIME descriptor that libav already
+# attaches to VAAPI frames.
+ffmpeg-sys-next = { version = "8", default-features = false, features = ["avcodec", "swscale"] }
