@@ -160,6 +160,44 @@ public final class BridgeBinderService extends Binder {
                 }
                 return true;
             }
+            case BridgeProtocol.TX_MOUSE_CROSSING_GLOBAL: {
+                if (reply == null || data.dataAvail() < 36) return false;
+                boolean enable = data.readInt() != 0;
+                int external = data.readInt(), device = data.readInt();
+                String descriptor = data.readString();
+                int side = data.readInt(), hostW = data.readInt(), hostH = data.readInt(),
+                        extW = data.readInt(), extH = data.readInt(), offsetPx = data.readInt();
+                if (data.dataAvail() != 0 || mouseRouter == null) {
+                    reply.writeInt(0);
+                    return true;
+                }
+                if (!enable) {
+                    long identity = Binder.clearCallingIdentity();
+                    try {
+                        mouseRouter.configureGlobalMouseCrossing(false, -1, -1, "", 0, 0, 0, 0, 0, 0, false);
+                        reply.writeInt(0);
+                    } finally {
+                        Binder.restoreCallingIdentity(identity);
+                    }
+                    return true;
+                }
+                if (descriptor == null || descriptor.isEmpty() || descriptor.length() > 256
+                        || external <= 0 || device <= 0
+                        || DesktopOwnership.INSTANCE.activePhysicalRendererDisplayId() != external) {
+                    reply.writeInt(0);
+                    return true;
+                }
+                boolean castActive = remoteBridge != null && remoteBridge.hasAnyActiveSession();
+                long identity = Binder.clearCallingIdentity();
+                try {
+                    boolean ok = mouseRouter.configureGlobalMouseCrossing(
+                            true, external, device, descriptor, side, hostW, hostH, extW, extH, offsetPx, castActive);
+                    reply.writeInt(ok ? 1 : 0);
+                } finally {
+                    Binder.restoreCallingIdentity(identity);
+                }
+                return true;
+            }
             case BridgeProtocol.TX_REMOTE_INPUT_HIT_MAP: {
                 int source = data.readInt();
                 boolean enabled = data.readInt() != 0;

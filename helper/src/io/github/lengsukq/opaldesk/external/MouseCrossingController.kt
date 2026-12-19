@@ -33,6 +33,9 @@ internal object MouseCrossingController {
         val displayId: Int? = null,
         val side: MonitorSide = MonitorSide.RIGHT,
         val layout: DisplayPairLayout = DisplayPairLayout.DEFAULT,
+        val globalRequested: Boolean = false,
+        val globalActive: Boolean = false,
+        val globalUnavailable: Boolean = false,
         val failed: Boolean = false,
     )
 
@@ -53,7 +56,17 @@ internal object MouseCrossingController {
         active?.apply {
             cancelDwell()
             policy = MouseCrossingPolicy(layout.side, layout)
+            if (state.value.globalRequested) syncGlobal(true)
         }
+    }
+
+    fun setGlobalEnabled(enabled: Boolean) {
+        mutable.value = mutable.value.copy(
+            globalRequested = enabled,
+            globalActive = if (enabled) mutable.value.globalActive else false,
+            globalUnavailable = false,
+        )
+        active?.syncGlobal(enabled)
     }
 
     fun select(context: Context, device: InputDevice) {
@@ -67,14 +80,24 @@ internal object MouseCrossingController {
         }
         val session = Session(context.applicationContext, grant, ext.epoch, ext.session.displayId, device.id, device.descriptor)
         active = session
-        mutable.value = State(device.id, side = state.value.side, layout = state.value.layout)
+        mutable.value = State(
+            device.id,
+            side = state.value.side,
+            layout = state.value.layout,
+            globalRequested = state.value.globalRequested,
+        )
         if (!session.start()) stop(failed = true)
     }
 
     fun stop(failed: Boolean = false) {
         val session = active ?: return
         active = null
-        mutable.value = State(side = state.value.side, layout = state.value.layout, failed = failed)
+        mutable.value = State(
+            side = state.value.side,
+            layout = state.value.layout,
+            globalRequested = state.value.globalRequested,
+            failed = failed,
+        )
         session.close()
     }
 
@@ -166,6 +189,49 @@ internal object MouseCrossingController {
             if (updated != previous) {
                 cancelDwell()
                 previous.set(updated.x, updated.y)
+                if (state.value.globalRequested) syncGlobal(true)
+            }
+        }
+
+        fun syncGlobal(enable: Boolean) {
+            val geometry = if (enable && hostSize.x >= 100 && outerSize.x >= 100) {
+                DisplayPairLayoutPolicy.resolve(hostSize.x, hostSize.y, outerSize.x, outerSize.y, state.value.layout)
+            } else null
+            BridgeClient.desktopControlExec.execute {
+                if (!DesktopSessionCoordinator.isCurrent(grant)) return@execute
+                val ok = if (enable && geometry != null && active === this && valid()) {
+                    BridgeClient.transact(grant.daemon, BridgeProtocol.Tx.MOUSE_CROSSING_GLOBAL, false, { p ->
+                        p.writeDesktopGrant(grant)
+                        p.writeInt(1)
+                        p.writeInt(external)
+                        p.writeInt(id)
+                        p.writeString(descriptor)
+                        p.writeInt(geometry.side.ordinal)
+                        p.writeInt(geometry.hostRect.width)
+                        p.writeInt(geometry.hostRect.height)
+                        p.writeInt(geometry.externalRect.width)
+                        p.writeInt(geometry.externalRect.height)
+                        p.writeInt(geometry.effectiveOffsetPx)
+                    }) { it.dataAvail() >= 4 && it.readInt() == 1 } ?: false
+                } else {
+                    BridgeClient.transact(grant.daemon, BridgeProtocol.Tx.MOUSE_CROSSING_GLOBAL, false, { p ->
+                        p.writeDesktopGrant(grant)
+                        p.writeInt(0)
+                        p.writeInt(external)
+                        p.writeInt(id)
+                        p.writeString(descriptor)
+                        p.writeInt(0); p.writeInt(0); p.writeInt(0); p.writeInt(0); p.writeInt(0); p.writeInt(0)
+                    }) { true }
+                    false
+                }
+                BridgeClient.mainHandler.post {
+                    if (active === this) {
+                        mutable.value = state.value.copy(
+                            globalActive = enable && ok,
+                            globalUnavailable = enable && !ok,
+                        )
+                    }
+                }
             }
         }
 
@@ -223,6 +289,7 @@ internal object MouseCrossingController {
                     } else {
                         mutable.value = state.value.copy(displayId = target)
                         pending = false
+                        if (state.value.globalRequested) syncGlobal(true)
                     }
                 }
             }
@@ -244,7 +311,19 @@ internal object MouseCrossingController {
             observer?.cancel()
             runCatching { input?.unregisterInputDeviceListener(this) }
             runCatching { displays?.unregisterDisplayListener(this) }
-            BridgeClient.desktopControlExec.execute { transact(MouseCrossing.CLEAR) }
+            BridgeClient.desktopControlExec.execute {
+                if (DesktopSessionCoordinator.isCurrent(grant)) {
+                    BridgeClient.transact(grant.daemon, BridgeProtocol.Tx.MOUSE_CROSSING_GLOBAL, false, { p ->
+                        p.writeDesktopGrant(grant)
+                        p.writeInt(0)
+                        p.writeInt(external)
+                        p.writeInt(id)
+                        p.writeString(descriptor)
+                        p.writeInt(0); p.writeInt(0); p.writeInt(0); p.writeInt(0); p.writeInt(0); p.writeInt(0)
+                    }) { true }
+                }
+                transact(MouseCrossing.CLEAR)
+            }
         }
     }
 }

@@ -20,4 +20,8 @@
     <string name="mouse_cross_device">%1$s · #%2$d</string>
     <string name="mouse_cross_checking">正在确认系统绑定…</string>
     <string name="mouse_cross_active">鼠标在%1$s</string>
+    <string name="mouse_cross_global_title">全局跨屏（离开 OpalDesk 也生效）· 实验</string>
+    <string name="mouse_cross_global_hint">可选功能，默认关闭。仅监听所选实体鼠标的原始事件，不影响未启用时的行为。</string>
+    <string name="mouse_cross_global_active">全局监听已启用；拔出鼠标、断开外屏或息屏时自动停止。</string>
+    <string name="mouse_cross_global_fallback">当前设备不支持全局监听，已自动保留窗口内跨屏切换。</string>
 </resources>

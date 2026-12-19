@@ -20,4 +20,8 @@
     <string name="mouse_cross_device">%1$s · #%2$d</string>
     <string name="mouse_cross_checking">Checking the system binding…</string>
     <string name="mouse_cross_active">Mouse on %1$s</string>
+    <string name="mouse_cross_global_title">Global crossing (outside OpalDesk) · Beta</string>
+    <string name="mouse_cross_global_hint">Optional. Uses daemon evdev monitoring for the selected mouse only. Off by default.</string>
+    <string name="mouse_cross_global_active">Global monitoring active. Stops automatically on unplug or screen off.</string>
+    <string name="mouse_cross_global_fallback">Global monitoring unavailable on this device. Keeping in-window crossing active.</string>
 </resources>

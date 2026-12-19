@@ -109,6 +109,20 @@ internal fun MouseCrossingSettings(precision: Boolean) {
                     onSelect = { MouseCrossingController.setLayout(state.layout.withAlignment(PairAlignment.entries[it])) },
                 )
             }
+            if (state.selectedId != null) {
+                Spacer(Modifier.height(6.dp))
+                val globalSubtitle = when {
+                    state.globalActive -> R.string.mouse_cross_global_active
+                    state.globalUnavailable -> R.string.mouse_cross_global_fallback
+                    else -> R.string.mouse_cross_global_hint
+                }
+                OpalSwitchRow(
+                    title = stringResource(R.string.mouse_cross_global_title),
+                    subtitle = stringResource(globalSubtitle),
+                    checked = state.globalRequested,
+                    onCheckedChange = { MouseCrossingController.setGlobalEnabled(it) },
+                )
+            }
         }
     }
 }

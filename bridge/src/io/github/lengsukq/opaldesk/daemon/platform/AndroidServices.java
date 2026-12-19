@@ -68,6 +68,8 @@ public final class AndroidServices {
     public final Method setForcedDisplaySizeMethod;
     public final Method clearForcedDisplaySizeMethod;
     public final Method setForcedDisplayScalingModeMethod;
+    private final Method getCursorPositionInLogicalDisplayMethod;
+    private volatile boolean cursorPositionBinderBlocked = false;
 
     private final AndroidDisplayPowerHelper displayPowerHelper;
     private final AndroidImePolicyHelper imePolicyHelper;
@@ -136,6 +138,8 @@ public final class AndroidServices {
                 ? findMethodOrNull(iWindowManager.getClass(), "clearForcedDisplaySize", int.class) : null;
         this.setForcedDisplayScalingModeMethod = (iWindowManager != null)
                 ? findMethodOrNull(iWindowManager.getClass(), "setForcedDisplayScalingMode", int.class, int.class) : null;
+        this.getCursorPositionInLogicalDisplayMethod = (iInputManager != null)
+                ? findMethodOrNull(iInputManager.getClass(), "getCursorPositionInLogicalDisplay", int.class) : null;
 
         this.displayPowerHelper = new AndroidDisplayPowerHelper(this);
         this.imePolicyHelper = new AndroidImePolicyHelper(this);
@@ -532,6 +536,37 @@ public final class AndroidServices {
                 break;
         }
         return !(res instanceof Boolean) || (Boolean) res;
+    }
+
+    public boolean hasDirectCursorPositionApi() {
+        return iInputManager != null
+                && getCursorPositionInLogicalDisplayMethod != null
+                && !cursorPositionBinderBlocked;
+    }
+
+    /**
+     * Reads the live mouse cursor coordinates on {@code displayId} via AOSP's
+     * {@code IInputManager.getCursorPositionInLogicalDisplay(int)} (Android 16+), or returns
+     * {@code null} when unavailable or denied.
+     */
+    public float[] getDirectCursorPosition(int displayId) {
+        if (displayId < 0 || !hasDirectCursorPositionApi()) return null;
+        try {
+            Object res = getCursorPositionInLogicalDisplayMethod.invoke(iInputManager, displayId);
+            if (res instanceof android.graphics.PointF) {
+                android.graphics.PointF pt = (android.graphics.PointF) res;
+                if (Float.isFinite(pt.x) && Float.isFinite(pt.y)) {
+                    return new float[]{pt.x, pt.y};
+                }
+            }
+        } catch (InvocationTargetException e) {
+            Throwable root = (e.getCause() != null) ? e.getCause() : e;
+            if (root instanceof SecurityException) {
+                cursorPositionBinderBlocked = true;
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+        }
+        return null;
     }
 
     // ---- Multi-User / Cloned & Work Profile delegates ----

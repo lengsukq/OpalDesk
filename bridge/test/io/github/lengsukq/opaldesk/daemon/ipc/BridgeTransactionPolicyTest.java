@@ -21,7 +21,7 @@ public class BridgeTransactionPolicyTest {
             assertTrue(field.getName(), declared.add(code));
             assertNotNull(field.getName(), forCode(code));
         }
-        for (int code = 0; code <= TX_VIRTUAL_GAMEPAD; ++code) {
+        for (int code = 0; code <= TX_MOUSE_CROSSING_GLOBAL; ++code) {
             assertEquals("TX " + code, declared.contains(code), forCode(code) != null);
         }
         for (int code : new int[] { -1, 12, 60, 83, 84, Integer.MAX_VALUE }) {
@@ -35,12 +35,12 @@ public class BridgeTransactionPolicyTest {
                 TX_UPDATE_WINDOW_FRAME, TX_WINDOW_ACTION, TX_CLOSE_ALL_WINDOWS,
                 TX_RESIZE_WINDOW_DISPLAY, TX_PREPARE_WIDGET_ACTION, TX_AUTOMATION_TAP,
                 TX_INJECT_WINDOW_KEY, TX_INJECT_WINDOW_MOTION, TX_INJECT_NATIVE_WINDOW_KEY,
-                TX_INJECT_NATIVE_WINDOW_MOTION, TX_REMOTE_INPUT_HIT_MAP, TX_WORKSPACE_REPLAY, TX_OPEN_STAGE_WINDOW, TX_MOUSE_CROSSING, TX_VIRTUAL_GAMEPAD);
+                TX_INJECT_NATIVE_WINDOW_MOTION, TX_REMOTE_INPUT_HIT_MAP, TX_WORKSPACE_REPLAY, TX_OPEN_STAGE_WINDOW, TX_MOUSE_CROSSING, TX_VIRTUAL_GAMEPAD, TX_MOUSE_CROSSING_GLOBAL);
         Set<Integer> idle = Set.of(TX_OPEN_WINDOW, TX_OPEN_INDEPENDENT_WINDOW, TX_RESTORE_WINDOW_INSTANCE,
                 TX_UPDATE_WINDOW_FRAME, TX_WINDOW_ACTION, TX_CLOSE_ALL_WINDOWS);
         Set<Integer> returnsId = Set.of(TX_OPEN_WINDOW, TX_OPEN_INDEPENDENT_WINDOW,
                 TX_RESTORE_WINDOW_INSTANCE, TX_PREPARE_WIDGET_ACTION, TX_ATTACH_WINDOW_SURFACE, TX_OPEN_STAGE_WINDOW);
-        for (int code = 0; code <= TX_VIRTUAL_GAMEPAD; ++code) {
+        for (int code = 0; code <= TX_MOUSE_CROSSING_GLOBAL; ++code) {
             BridgeTransactionPolicy policy = forCode(code);
             if (policy == null) continue;
             String name = "TX " + code;

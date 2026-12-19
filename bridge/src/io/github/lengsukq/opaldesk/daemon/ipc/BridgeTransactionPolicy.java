@@ -65,6 +65,7 @@ enum BridgeTransactionPolicy {
             case TX_INJECT_NATIVE_WINDOW_KEY:
             case TX_WORKSPACE_REPLAY:
             case TX_MOUSE_CROSSING:
+            case TX_MOUSE_CROSSING_GLOBAL:
             case TX_VIRTUAL_GAMEPAD:
             case TX_REMOTE_INPUT_HIT_MAP:
                 return WINDOW;
