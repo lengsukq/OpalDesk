@@ -171,6 +171,7 @@ public final class BridgeProtocol {
     public static final int TX_SCREENSHOT_CLIP = 124;
     public static final int TX_MOUSE_CROSSING = 125;
     public static final int TX_VIRTUAL_GAMEPAD = 126;
+    public static final int TX_MOUSE_CROSSING_GLOBAL = 127;
     // Transaction 60 retired: old independent-window parcel layout.
     public static final int TX_OPEN_INDEPENDENT_WINDOW = 69;
     public static final int TX_HOLD_RESOURCE_RECLAIM = 61;

@@ -78,4 +78,16 @@ class MouseCrossingPolicyTest {
             assertFalse(move(999f, 520))
         }
     }
+
+    @Test fun staggeredSeamRejectsNonOverlappingRegionAndMapsTargetPoint() {
+        val staggered = DisplayPairLayout(MonitorSide.RIGHT, PairAlignment.CENTER, offsetPx = 400)
+        val p = MouseCrossingPolicy(MonitorSide.RIGHT, staggered)
+        // Host 1000x800, external 1000x800 shifted down 400px -> shared seam is y in [400, 800) on host.
+        assertFalse(p.hover(true, 1000, 800, 500f, 200f, 10L, 1000, 800))
+        assertFalse(p.hover(true, 1000, 800, 999f, 200f, 20L, 1000, 800))
+        assertFalse(p.hover(true, 1000, 800, 500f, 600f, 30L, 1000, 800))
+        assertTrue(p.hover(true, 1000, 800, 999f, 600f, 40L, 1000, 800))
+        assertTrue(p.commit(200L))
+        assertEquals(1f to 200f, p.lastTargetPoint)
+    }
 }
