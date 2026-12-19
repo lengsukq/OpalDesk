@@ -10,6 +10,11 @@
     <string name="mouse_cross_right">Right</string>
     <string name="mouse_cross_above">Above</string>
     <string name="mouse_cross_below">Below</string>
+    <string name="mouse_cross_align">Alignment along shared edge</string>
+    <string name="mouse_cross_align_start">Start</string>
+    <string name="mouse_cross_align_center">Center</string>
+    <string name="mouse_cross_align_end">End</string>
+    <string name="mouse_cross_drag_hint">Drag the monitor rectangle to snap its side and stagger alignment.</string>
     <string name="mouse_cross_host">This device</string>
     <string name="mouse_cross_external">Monitor</string>
     <string name="mouse_cross_device">%1$s · #%2$d</string>

@@ -32,6 +32,7 @@ internal object MouseCrossingController {
         val selectedId: Int? = null,
         val displayId: Int? = null,
         val side: MonitorSide = MonitorSide.RIGHT,
+        val layout: DisplayPairLayout = DisplayPairLayout.DEFAULT,
         val failed: Boolean = false,
     )
 
@@ -44,10 +45,14 @@ internal object MouseCrossingController {
             device.sources, device.keyboardType, device.isVirtual, device.isExternal)
 
     fun setSide(side: MonitorSide) {
-        mutable.value = mutable.value.copy(side = side)
+        setLayout(state.value.layout.withSide(side))
+    }
+
+    fun setLayout(layout: DisplayPairLayout) {
+        mutable.value = mutable.value.copy(side = layout.side, layout = layout)
         active?.apply {
             cancelDwell()
-            policy = MouseCrossingPolicy(side)
+            policy = MouseCrossingPolicy(layout.side, layout)
         }
     }
 
@@ -62,14 +67,14 @@ internal object MouseCrossingController {
         }
         val session = Session(context.applicationContext, grant, ext.epoch, ext.session.displayId, device.id, device.descriptor)
         active = session
-        mutable.value = State(device.id, side = state.value.side)
+        mutable.value = State(device.id, side = state.value.side, layout = state.value.layout)
         if (!session.start()) stop(failed = true)
     }
 
     fun stop(failed: Boolean = false) {
         val session = active ?: return
         active = null
-        mutable.value = State(side = state.value.side, failed = failed)
+        mutable.value = State(side = state.value.side, layout = state.value.layout, failed = failed)
         session.close()
     }
 
@@ -99,7 +104,7 @@ internal object MouseCrossingController {
         private var dwell: Runnable? = null
         private var pending = true
         @Volatile private var gestureEpoch = 0L
-        var policy = MouseCrossingPolicy(state.value.side)
+        var policy = MouseCrossingPolicy(state.value.side, state.value.layout)
 
         private fun valid(): Boolean {
             val status = BridgeClient.statusFlow.value
@@ -176,7 +181,8 @@ internal object MouseCrossingController {
             val source = state.value.displayId ?: return
             if (view.display?.displayId != source) return cancelDwell()
             val bounds = if (source == 0) hostSize else outerSize
-            if (!policy.hover(source == 0, bounds.x, bounds.y, event.rawX, event.rawY, event.eventTime)) return
+            val other = if (source == 0) outerSize else hostSize
+            if (!policy.hover(source == 0, bounds.x, bounds.y, event.rawX, event.rawY, event.eventTime, other.x, other.y)) return
             dwell?.let { BridgeClient.mainHandler.removeCallbacks(it) }
             val task = Runnable {
                 dwell = null

@@ -10,6 +10,11 @@
     <string name="mouse_cross_right">右侧</string>
     <string name="mouse_cross_above">上方</string>
     <string name="mouse_cross_below">下方</string>
+    <string name="mouse_cross_align">边缘对齐方式</string>
+    <string name="mouse_cross_align_start">起始</string>
+    <string name="mouse_cross_align_center">居中</string>
+    <string name="mouse_cross_align_end">末尾</string>
+    <string name="mouse_cross_drag_hint">拖动外屏方块可自由调整方位与错位对齐，绿色边为可跨屏区域。</string>
     <string name="mouse_cross_host">本机</string>
     <string name="mouse_cross_external">外屏</string>
     <string name="mouse_cross_device">%1$s · #%2$d</string>
