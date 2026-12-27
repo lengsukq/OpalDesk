@@ -52,6 +52,7 @@ public final class VirtualDisplayFactory {
     private static Method sSetHomeSupported;
     private static Method sSetDisplayIdToMirror;
     private static Method sSetRequestedRefreshRate;
+    private static Method sSetIgnoreActivitySizeRestrictions;
     private static Method sSetSurface;
     private static Method sBuild;
     private static ResolvedCreateMethod sResolvedCreate;
@@ -113,6 +114,8 @@ public final class VirtualDisplayFactory {
                     sSetHomeSupported = findOptionalMethod(builderCls, "setHomeSupported", boolean.class);
                     sSetDisplayIdToMirror = findOptionalMethod(builderCls, "setDisplayIdToMirror", int.class);
                     sSetRequestedRefreshRate = findOptionalMethod(builderCls, "setRequestedRefreshRate", float.class);
+                    sSetIgnoreActivitySizeRestrictions = findOptionalMethod(
+                            builderCls, "setIgnoreActivitySizeRestrictions", boolean.class);
                     sSetSurface = setSurface;
                     sBuild = build;
                     resolved = candidate;
@@ -164,6 +167,9 @@ public final class VirtualDisplayFactory {
             }
         }
         sSetSurface.invoke(builder, surface);
+        // Window VDs must let appBounds follow canvas resizes. Mirrors use createMirrorDisplay()
+        // and deliberately leave this optional AOSP flag untouched.
+        applyIgnoreActivitySizeRestrictions(sSetIgnoreActivitySizeRestrictions, builder, name);
         Object config = sBuild.invoke(builder);
 
         switch (resolved.mode) {
@@ -453,6 +459,19 @@ public final class VirtualDisplayFactory {
             return cls.getMethod(name, params);
         } catch (NoSuchMethodException ignored) {
             return null;
+        }
+    }
+
+    static boolean applyIgnoreActivitySizeRestrictions(Method setter, Object builder, String name) {
+        if (setter == null) return false;
+        try {
+            setter.invoke(builder, true);
+            System.out.println("OPALDESK_VD_IGNORE_SIZE_RESTRICTIONS OK name=" + name);
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            System.err.println("OPALDESK_VD_IGNORE_SIZE_RESTRICTIONS_WARN name=" + name
+                    + ": " + e.getMessage());
+            return false;
         }
     }
 }

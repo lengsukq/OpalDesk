@@ -4,6 +4,8 @@ import io.github.lengsukq.opaldesk.daemon.contract.DisplayContract;
 
 import org.junit.Test;
 
+import java.lang.reflect.Method;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
@@ -45,6 +47,21 @@ public class VirtualDisplayFactoryTest {
 
     public static final class LegacyOnlyDisplayManager {
         public Object createVirtualDisplay(String name, int w, int h, int dpi, Object surf, int flags) { return null; }
+    }
+
+    public static final class AcceptingConfigBuilder {
+        boolean ignoreActivitySizeRestrictions;
+
+        public AcceptingConfigBuilder setIgnoreActivitySizeRestrictions(boolean enabled) {
+            ignoreActivitySizeRestrictions = enabled;
+            return this;
+        }
+    }
+
+    public static final class RejectingConfigBuilder {
+        public RejectingConfigBuilder setIgnoreActivitySizeRestrictions(boolean enabled) {
+            throw new IllegalArgumentException("unsupported");
+        }
     }
 
     @Test
@@ -123,5 +140,27 @@ public class VirtualDisplayFactoryTest {
                 VirtualDisplayFactory.alwaysUnlockedCandidateFlags(alreadyPreferred, 37));
         assertEquals(-1, VirtualDisplayFactory.alwaysUnlockedCandidateFlags(null, 33));
         assertEquals(-1, VirtualDisplayFactory.alwaysUnlockedCandidateFlags(new int[0], 33));
+    }
+
+    @Test
+    public void ignoreActivitySizeRestrictionsAppliesWhenSetterExists() throws Exception {
+        AcceptingConfigBuilder builder = new AcceptingConfigBuilder();
+        Method setter = AcceptingConfigBuilder.class.getMethod(
+                "setIgnoreActivitySizeRestrictions", boolean.class);
+
+        assertTrue(VirtualDisplayFactory.applyIgnoreActivitySizeRestrictions(setter, builder, "OpalWin-1"));
+        assertTrue(builder.ignoreActivitySizeRestrictions);
+    }
+
+    @Test
+    public void ignoreActivitySizeRestrictionsIsOptionalAndFailureCannotBlockCreation() throws Exception {
+        AcceptingConfigBuilder builder = new AcceptingConfigBuilder();
+        assertFalse(VirtualDisplayFactory.applyIgnoreActivitySizeRestrictions(null, builder, "OpalWin-1"));
+        assertFalse(builder.ignoreActivitySizeRestrictions);
+
+        Method setter = RejectingConfigBuilder.class.getMethod(
+                "setIgnoreActivitySizeRestrictions", boolean.class);
+        assertFalse(VirtualDisplayFactory.applyIgnoreActivitySizeRestrictions(
+                setter, new RejectingConfigBuilder(), "OpalWin-1"));
     }
 }
