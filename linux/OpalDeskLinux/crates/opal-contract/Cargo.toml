@@ -1,0 +1,14 @@
+[package]
+name = "opal-contract"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Frozen interface contract for the OpalDesk Linux Wayland client workspace (owner: agent A0)."
+
+[dependencies]
+bytes = "1"
+# docs/LINUX_AGENT_TASK_SPLIT.md §3 states "bytes + std only", but the
+# authoritative `FrameTransport` signature (§3.4) references
+# `tokio::sync::mpsc::UnboundedReceiver`, so the minimal `sync`-only feature
+# set of tokio is required to compile the signature verbatim.
+tokio = { version = "1", default-features = false, features = ["sync"] }

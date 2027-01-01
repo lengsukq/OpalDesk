@@ -1,0 +1,84 @@
+name: Linux Client CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'linux/**'
+      - '.github/workflows/linux-client.yml'
+  pull_request:
+    branches:
+      - main
+      - master
+    paths:
+      - 'linux/**'
+      - '.github/workflows/linux-client.yml'
+  workflow_dispatch:
+
+# Least-privilege default across all jobs (including pull_request)
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-client-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux-client:
+    name: Check Linux Wayland Client Workspace
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: linux/OpalDeskLinux
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install FFmpeg, VAAPI & ALSA development libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg \
+            libavcodec-dev \
+            libavutil-dev \
+            libswscale-dev \
+            libva-dev \
+            libasound2-dev \
+            libclang-dev \
+            clang \
+            pkg-config
+
+      # ffmpeg-sys-next "8" needs FFmpeg 8 headers; ubuntu-24.04 apt only ships 6.1.
+      # BtbN shared build ships include/ + lib/ (+ pkgconfig) consumable via FFMPEG_DIR.
+      - name: Provide FFmpeg 8 dev prefix
+        run: |
+          curl -fsSL -o /tmp/ffmpeg8.tar.xz \
+            https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-n8.0-latest-linux64-gpl-shared-8.0.tar.xz
+          mkdir -p "$HOME/.ffmpeg8"
+          tar -xJf /tmp/ffmpeg8.tar.xz -C "$HOME/.ffmpeg8" --strip-components=1
+          echo "FFMPEG_DIR=$HOME/.ffmpeg8" >> "$GITHUB_ENV"
+
+      # bindgen cannot resolve glibc's `#include_next <limits.h>` without gcc's header dir.
+      - name: Export bindgen gcc include path
+        run: echo "BINDGEN_EXTRA_CLANG_ARGS=-I/usr/include/x86_64-linux-gnu -I/usr/lib/gcc/x86_64-linux-gnu/$(gcc -dumpversion)/include" >> "$GITHUB_ENV"
+
+      - name: Show Rust toolchain
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Ensure clippy & rustfmt components
+        run: rustup component add clippy rustfmt
+
+      - name: cargo fmt --check
+        run: cargo fmt --check
+
+      - name: cargo clippy
+        run: cargo clippy --workspace -- -D warnings
+
+      - name: cargo test
+        run: cargo test --workspace

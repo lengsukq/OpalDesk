@@ -1,0 +1,16 @@
+[package]
+name = "opal-deskextras"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Clipboard sync & file transfer state machines for the OpalDesk Linux client (owner: agent X)."
+
+# Allowed dependency set: docs/LINUX_AGENT_TASK_SPLIT.md §5.7 (contract only;
+# the bin side performs the actual wlr-data-control / wl_data_device I/O).
+[dependencies]
+opal-contract = { path = "../opal-contract" }
+
+# Test-only: temporary directories for the file transfer state machine tests
+# (sanctioned by task §5.7 "临时目录用 tempfile 依赖").
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,16 @@
+[package]
+name = "opalcast-session"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Session state machine & orchestration for the OpalDesk Linux client (owner: agent S)."
+
+# Allowed dependency set: docs/LINUX_AGENT_TASK_SPLIT.md §5.8.
+[dependencies]
+opal-contract = { path = "../opal-contract" }
+opalcast-protocol = { path = "../opalcast-protocol" }
+opalcast-transport = { path = "../opalcast-transport" }
+opal-video = { path = "../opal-video" }
+opal-audio = { path = "../opal-audio" }
+bytes = "1"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "sync"] }
